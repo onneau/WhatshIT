@@ -4385,7 +4385,9 @@
     const btn = $('#syncbtn');
     const running = !!s?.running;
     btn.classList.toggle('spin', running);
-    $('#syncico').replaceChildren(icon('sync', 18));
+    // The icon is drawn once. On a phone it is what you tap (the text is hidden); drawing it again during the tap would take the tapped
+    // element out of the page before the click reaches the document, and the panel would close at once.
+    if (!$('#syncico').firstChild) $('#syncico').replaceChildren(icon('sync', 18));
     $('#synclabel').textContent = running ? t('Working…') : 'Sync';
 
     const panel = $('#syncpanel');
@@ -4630,7 +4632,9 @@
     $('#scrim').addEventListener('click', closeDrawer);
     $('#syncbtn').addEventListener('click', () => toggleSyncPanel());
     document.addEventListener('click', (e) => {
-      if (!$('#syncpanel').hidden && !e.target.closest('.syncwrap')) toggleSyncPanel(false);
+      // composedPath() is fixed when the click starts, so a button that is redrawn on the way (such as in the panel) still counts as inside.
+      const inside = e.composedPath().some((el) => el.classList?.contains('syncwrap'));
+      if (!$('#syncpanel').hidden && !inside) toggleSyncPanel(false);
     });
     wireQuick();
     document.addEventListener('keydown', (e) => {

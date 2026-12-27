@@ -1,6 +1,6 @@
 {
   "name": "whatshit",
-  "version": "3.11.1",
+  "version": "3.11.2",
   "description": "Fast self-hosted watch tracker for movies and series with multiple users, a release calendar and write-back to Plex and Jellyfin, plus an Android app to open titles; linked to Sonarr and Radarr",
   "license": "AGPL-3.0-only",
   "repository": {
