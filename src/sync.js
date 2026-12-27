@@ -178,7 +178,14 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
         fixed: fixed.slice(0, 40), skipped: skipped.slice(0, 40), no_number: noIds.slice(0, 40),
       });
     }
+    // Titles that are in the library of the server but are not there as a file are left out: a request that has not been downloaded yet
+    // belongs under Requested, not in the library.
+    const noFile = data.noFile || [];
+    if (noFile.length) {
+      log.add('info', 'sync', tn(noFile.length, '{v1}: {n} title without a file is not counted in the library', '{v1}: {n} titles without a file are not counted in the library', { v1: nameOf(source) }), { names: noFile.slice(0, 40) });
+    }
     return t('{matched} of {total} titles linked', { matched: total - unmatched, total })
+      + (noFile.length ? tn(noFile.length, '. {n} title without a file is not counted: {list}', '. {n} titles without a file are not counted: {list}', { list: list(noFile.map((x) => `"${x}"`)) }) : '')
       + (unmatched ? t(', {unmatched} without TMDB link skipped{names}', { unmatched, names: noIds.length ? ` (${list(noIds)})` : '' }) : '')
       + (fixed.length ? tn(fixed.length, '. {n} wrong number fixed from Kodi: {list}', '. {n} wrong numbers fixed from Kodi: {list}', { list: list(fixed) }) : '')
       + (skipped.length ? t('. Skipped because the number from Kodi belongs to another title: {v1}', { v1: list(skipped) }) : '');

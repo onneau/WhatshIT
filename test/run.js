@@ -1755,6 +1755,107 @@ try {
     await b.stop();
   });
 
+  await step('library: only what is there as a file counts; a request that is not downloaded yet stays under Requested', async () => {
+    const b = await startApp({ ...KODI_ENV, RADARR_URL: mocks.urls.radarr, RADARR_API_KEY: KEYS.radarr });
+    const runSync = async () => {
+      assert.equal((await b.post('/api/sync', {})).status, 200);
+      let s;
+      for (let i = 0; i < 300; i++) {
+        s = (await b.get('/api/sync')).data;
+        if (!s.running) break;
+        await new Promise((res) => setTimeout(res, 100));
+      }
+      return s;
+    };
+    const radarrBefore = S.radarrMovies;
+    S.radarrMovies = [{ id: 5, tmdbId: 155, monitored: true, hasFile: false }];
+    // Kodi lists a movie without a file (the Radarr request of the mock, The Dark Knight) and a series without an episode.
+    K.movies[5] = { title: 'The Dark Knight', uniqueid: { tmdb: '155' }, file: '', playcount: 0, lastplayed: '', resume: { position: 0, total: 0 }, runtime: 9120 };
+    K.movies[1].file = '/films/The Matrix (1999).mkv';
+    K.shows[8] = { title: 'Breaking Bad', uniqueid: { tmdb: '1396' }, episode: 0 };
+    K.shows[7].episode = 3;
+    try {
+      let s = await runSync();
+      assert.equal(s.sources.kodi.ok, true, JSON.stringify(s.sources.kodi));
+      assert.match(s.sources.kodi.message, /2 titles without a file are not counted: "The Dark Knight"; "Breaking Bad"/);
+      const inLibrary = async () => ((await b.get('/api/library?limit=100')).data.items || []).map((i) => `${i.type}:${i.tmdb_id}`).sort();
+      assert.deepEqual(await inLibrary(), ['movie:27205', 'movie:603', 'tv:1399'], 'no file, no library');
+      const wanted = (await b.get('/api/library?list=wanted&limit=100')).data.items.map((i) => i.tmdb_id);
+      assert.deepEqual(wanted, [155], 'what is requested and not there is under Requested');
+      assert.equal((await b.get('/api/library/counts')).data.wanted, 1);
+      assert.equal((await b.get('/api/library/counts')).data.library, 3);
+      assert.ok(K.calls.some((c) => c.method === 'VideoLibrary.GetMovies' && (c.params.properties || []).includes('file')), 'Kodi is asked for the file');
+      assert.ok(K.calls.some((c) => c.method === 'VideoLibrary.GetTVShows' && (c.params.properties || []).includes('episode')), 'and for the number of episodes');
+      const lines = (await b.get('/api/log?area=sync')).data.entries.map((e) => e.message).join('\n');
+      assert.match(lines, /2 titles without a file are not counted in the library/);
+
+      // The file comes (Radarr has downloaded it, Kodi has scanned it): the title moves from Requested to the library.
+      K.movies[5].file = '/films/The Dark Knight (2008).mkv';
+      S.radarrMovies[0].hasFile = true;
+      s = await runSync();
+      assert.match(s.sources.kodi.message, /1 title without a file is not counted: "Breaking Bad"/);
+      assert.deepEqual(await inLibrary(), ['movie:155', 'movie:27205', 'movie:603', 'tv:1399']);
+      assert.deepEqual((await b.get('/api/library?list=wanted&limit=100')).data.items, []);
+      // An old Kodi that does not know the fields: everything counts as before.
+      delete K.shows[8].episode;
+      K.movies[5].file = undefined;
+      delete K.movies[5].file;
+      s = await runSync();
+      assert.equal(s.sources.kodi.ok, true);
+      assert.doesNotMatch(s.sources.kodi.message, /without a file/);
+    } finally {
+      delete K.movies[5];
+      delete K.movies[1].file;
+      delete K.shows[8];
+      delete K.shows[7].episode;
+      S.radarrMovies = radarrBefore;
+      await b.stop();
+    }
+  });
+
+  await step('library: a Plex series without episodes and a virtual Jellyfin series are not in the library', async () => {
+    const run = async (b) => {
+      assert.equal((await b.post('/api/sync', {})).status, 200);
+      let s;
+      for (let i = 0; i < 300; i++) {
+        s = (await b.get('/api/sync')).data;
+        if (!s.running) break;
+        await new Promise((res) => setTimeout(res, 100));
+      }
+      return s;
+    };
+    const tvIn = async (b) => ((await b.get('/api/library?limit=100')).data.items || []).filter((i) => i.type === 'tv').map((i) => i.tmdb_id);
+    const plex = await startApp({ TMDB_API_KEY: KEYS.tmdb, PLEX_URL: mocks.urls.plex, PLEX_TOKEN: KEYS.plex });
+    const jelly = await startApp({ TMDB_API_KEY: KEYS.tmdb, JELLYFIN_URL: mocks.urls.jellyfin, JELLYFIN_API_KEY: KEYS.jellyfin, JELLYFIN_USER: 'onno' });
+    try {
+      assert.equal((await run(plex)).sources.plex.ok, true);
+      assert.deepEqual(await tvIn(plex), [1399], 'Plex with episodes: in the library');
+      assert.equal((await run(jelly)).sources.jellyfin.ok, true);
+      assert.deepEqual(await tvIn(jelly), [1399], 'Jellyfin with files: in the library');
+
+      S.plexLeafCount = 0;
+      S.jfVirtual = true;
+      let s = await run(plex);
+      assert.match(s.sources.plex.message, /1 title without a file is not counted: "Game of Thrones"/);
+      assert.deepEqual(await tvIn(plex), [], 'a Plex series without a single episode is not there');
+      s = await run(jelly);
+      assert.match(s.sources.jellyfin.message, /1 title without a file is not counted: "Game of Thrones"/);
+      assert.deepEqual(await tvIn(jelly), [], 'a virtual Jellyfin series (only announced, no file) is not there');
+
+      S.plexLeafCount = 8;
+      S.jfVirtual = false;
+      await run(plex);
+      await run(jelly);
+      assert.deepEqual(await tvIn(plex), [1399]);
+      assert.deepEqual(await tvIn(jelly), [1399]);
+    } finally {
+      delete S.plexLeafCount;
+      delete S.jfVirtual;
+      await plex.stop();
+      await jelly.stop();
+    }
+  });
+
   await step('Kodi: changes go back to Kodi, and playing resumes at the watch position of the app', async () => {
     const b = await startApp(KODI_ENV);
     const syncNow = async () => {

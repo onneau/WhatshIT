@@ -116,14 +116,17 @@ export function createKodi(conf) {
 
     async fetchLibrary(progress = () => {}) {
       // Title and year are used to check the link to TMDB. If an old Kodi does not know one of those fields, we read without (the numbers
-      // from Kodi then count unchecked, as they used to).
-      const read = async (method, key) => {
+      // from Kodi then count unchecked, as they used to). `extra` is what tells us whether there is anything to watch: the file of a movie
+      // and the number of episodes of a series.
+      const read = async (method, key, extra) => {
         const base = ['uniqueid', 'dateadded'];
-        try {
-          return await pageAll(method, key, { properties: [...base, 'title', 'originaltitle', 'year'] });
-        } catch (e) {
-          if (!e.rpc) throw e;
-          return pageAll(method, key, { properties: base });
+        const tries = [[...base, 'title', 'originaltitle', 'year', extra], [...base, 'title', 'originaltitle', 'year'], base];
+        for (let i = 0; ; i++) {
+          try {
+            return await pageAll(method, key, { properties: tries[i] });
+          } catch (e) {
+            if (!e.rpc || i === tries.length - 1) throw e;
+          }
         }
       };
       const named = (x, ref) => ({
@@ -131,12 +134,22 @@ export function createKodi(conf) {
         title: x.title || x.label || null, originalTitle: x.originaltitle || null, year: num(x.year),
       });
       progress(t('Kodi: reading movies'));
-      const movies = await read('VideoLibrary.GetMovies', 'movies');
+      const movies = await read('VideoLibrary.GetMovies', 'movies', 'file');
       progress(t('Kodi: reading series'));
-      const shows = await read('VideoLibrary.GetTVShows', 'tvshows');
+      const shows = await read('VideoLibrary.GetTVShows', 'tvshows', 'episode');
+      // The library of Kodi only counts what is there as a file: a movie without a file and a series without a single episode (for example
+      // an empty folder that Radarr or Sonarr made, or what is left after the files were deleted) are not in the library. If this Kodi does
+      // not tell (an old version), everything counts as it used to.
+      const noFile = [];
+      const has = (x, ok) => {
+        if (ok) return true;
+        noFile.push(x.title || x.label || String(x.movieid ?? x.tvshowid));
+        return false;
+      };
       return {
-        movies: movies.map((m) => named(m, m.movieid)),
-        shows: shows.map((s) => named(s, s.tvshowid)),
+        movies: movies.filter((m) => has(m, !('file' in m) || !!m.file)).map((m) => named(m, m.movieid)),
+        shows: shows.filter((x) => has(x, !(typeof x.episode === 'number') || x.episode > 0)).map((x) => named(x, x.tvshowid)),
+        noFile,
       };
     },
 

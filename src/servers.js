@@ -63,11 +63,16 @@ export function createPlex(conf) {
 
   return {
     async fetchLibrary(progress = () => {}) {
-      const data = { movies: [], shows: [] };
+      const data = { movies: [], shows: [], noFile: [] };
       for (const s of await sections()) {
         if (s.type !== 'movie' && s.type !== 'show') continue;
         progress(t('Plex: reading {v1} from "{v2}"', { v1: s.type === 'movie' ? t('movies') : t('series'), v2: s.title || s.key }));
         for (const m of await pageAll(`/library/sections/${s.key}/all`, { includeGuids: 1 })) {
+          // A series without a single episode is not something to watch (leafCount is the number of episodes).
+          if (s.type === 'show' && m.leafCount === 0) {
+            data.noFile.push(m.title || String(m.ratingKey));
+            continue;
+          }
           const entry = { ref: String(m.ratingKey), ids: plexIds(m), addedAt: secs(m.addedAt) };
           (s.type === 'movie' ? data.movies : data.shows).push(entry);
         }
@@ -247,7 +252,14 @@ export function createJellyfin(conf) {
       progress(t('Jellyfin: reading series'));
       const shows = await items(uid, { IncludeItemTypes: 'Series' });
       const entry = (m) => ({ ref: m.Id, ids: jfIds(m), addedAt: when(m.DateCreated) });
-      return { movies: movies.map(entry), shows: shows.map(entry) };
+      // Virtual items are what Jellyfin knows about but does not have as a file (missing episodes, for example).
+      const noFile = [];
+      const real = (m) => {
+        if (m.LocationType !== 'Virtual') return true;
+        noFile.push(m.Name || m.Id);
+        return false;
+      };
+      return { movies: movies.filter(real).map(entry), shows: shows.filter(real).map(entry), noFile };
     },
 
     async fetchUser(userId, progress = () => {}) {

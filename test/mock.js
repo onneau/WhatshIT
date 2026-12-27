@@ -381,7 +381,7 @@ export async function startMocks() {
     }
     if (p === '/library/sections/2/all') {
       if (q('type') === '4') return json(res, plexPage(filter(PLEX_EPS.map(episode)), url));
-      return json(res, plexPage([withState(PLEX_SHOW.ref, { title: PLEX_SHOW.title, Guid: PLEX_SHOW.guids.map((id) => ({ id })), addedAt: PLEX_SHOW.added })], url));
+      return json(res, plexPage([withState(PLEX_SHOW.ref, { title: PLEX_SHOW.title, Guid: PLEX_SHOW.guids.map((id) => ({ id })), addedAt: PLEX_SHOW.added, ...(state.plexLeafCount !== undefined ? { leafCount: state.plexLeafCount } : {}) })], url));
     }
     let m;
     if ((m = p.match(/^\/library\/metadata\/(\d+)\/allLeaves$/))) {
@@ -414,7 +414,7 @@ export async function startMocks() {
       return { Played: !!x.played, PlaybackPositionTicks: x.pos || 0, LastPlayedDate: x.last };
     };
     const movie = (d, uid) => ({ Id: d.id, Name: d.name, Type: 'Movie', ProviderIds: { Tmdb: d.tmdb, ...(d.imdb ? { Imdb: d.imdb } : {}) }, DateCreated: d.created, RunTimeTicks: ticks(MOVIE_MS), UserData: udata(uid, d.id) });
-    const series = (uid) => ({ Id: JF_SHOW.id, Name: JF_SHOW.name, Type: 'Series', ProviderIds: { Tmdb: JF_SHOW.tmdb, Tvdb: JF_SHOW.tvdb }, DateCreated: JF_SHOW.created, UserData: {} });
+    const series = (uid) => ({ Id: JF_SHOW.id, Name: JF_SHOW.name, Type: 'Series', ProviderIds: { Tmdb: JF_SHOW.tmdb, Tvdb: JF_SHOW.tvdb }, DateCreated: JF_SHOW.created, UserData: {}, ...(state.jfVirtual ? { LocationType: 'Virtual' } : {}) });
     const ep = ([id, s, e], uid) => ({ Id: id, Type: 'Episode', SeriesId: JF_SHOW.id, ParentIndexNumber: s, IndexNumber: e, RunTimeTicks: ticks(EP_MS), UserData: udata(uid, id) });
     const known = (id) => JF_MOVIES.some((d) => d.id === id) || JF_EPS.some((d) => d[0] === id);
     const touch = (uid, id) => {

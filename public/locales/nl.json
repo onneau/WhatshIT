@@ -1291,5 +1291,9 @@
   "Then add this list to your own app: copy the link and choose Lists, Add a list from a link. You decide yourself which changes you take over.": "Voeg deze lijst dan toe aan je eigen app: kopieer de link en kies Lijsten, Toevoegen via link. Je beslist zelf welke wijzigingen je overneemt.",
   "{by} shares a list with you": "{by} deelt een lijst met je",
   "This link does not work": "Deze link werkt niet",
-  "This address points to your own network or to a reserved address. If both installations are in the same network, switch on SHARE_LINKS_ALLOW_PRIVATE in .env.": "Dit adres wijst naar je eigen netwerk of naar een gereserveerd adres. Staan beide installaties in hetzelfde netwerk? Zet dan SHARE_LINKS_ALLOW_PRIVATE aan in .env."
+  "This address points to your own network or to a reserved address. If both installations are in the same network, switch on SHARE_LINKS_ALLOW_PRIVATE in .env.": "Dit adres wijst naar je eigen netwerk of naar een gereserveerd adres. Staan beide installaties in hetzelfde netwerk? Zet dan SHARE_LINKS_ALLOW_PRIVATE aan in .env.",
+  "{v1}: {n} title without a file is not counted in the library": "{v1}: {n} titel zonder bestand telt niet mee in de bibliotheek",
+  "{v1}: {n} titles without a file are not counted in the library": "{v1}: {n} titels zonder bestand tellen niet mee in de bibliotheek",
+  ". {n} title without a file is not counted: {list}": ". {n} titel zonder bestand telt niet mee: {list}",
+  ". {n} titles without a file are not counted: {list}": ". {n} titels zonder bestand tellen niet mee: {list}"
 }

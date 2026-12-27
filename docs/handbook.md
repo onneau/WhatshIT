@@ -17,8 +17,8 @@ Everything you see comes from a local database. That is why it is fast: with 500
 - **Discover, Personal, Lists, Calendar**: search via TMDB and everything from Plex, Jellyfin, Kodi, Sonarr and Radarr. Under **Personal** are your standard lists, each answering one question, as tabs in a second row under the main tabs, with the count behind each tab. They no longer overlap, so a filter is no longer needed to tell them apart:
   - **Watchlist**: what *you* want to watch. You put titles on it yourself (or request them, see below). When you watch a title, it drops off your watchlist by itself and you find it under Watched; if you then put it back on your watchlist, it stays. Every user has their own watchlist.
   - **In progress**: what you are in the middle of: movies you started and series of which you saw part.
-  - **Library**: what you have at home, so what is in Plex, Jellyfin or Kodi or has already arrived at Radarr or Sonarr. Here you can filter on **Still to watch** (nothing watched, or a series of which you saw part) and on source (Plex, Jellyfin, Kodi). This belongs to the whole household.
-  - **Requested**: requested at Radarr or Sonarr and not yet arrived (so it is being downloaded). As soon as it is in Plex, Jellyfin or Kodi, it moves to the library. Also shared by the whole household.
+  - **Library**: what you have at home, meaning what **is present as a file**: in Plex, Jellyfin or Kodi, or already downloaded in Radarr or Sonarr. A title without a file does not count (see *What counts as present* below). Here you can filter on **Still to watch** (nothing seen, or a series you saw part of) and on source (Plex, Jellyfin, Kodi). This is shared by the whole household.
+  - **Requested**: requested in Radarr or Sonarr with nothing downloaded yet (so it is being downloaded). As soon as there is a file, it moves to the library. Also shared by the whole household.
   - **Watched**: what you watched, as titles or **By day** (the former History).
   - **Not interested**: what you hid in Discover. With the plus you put a title back.
   - **Lists** (a tab of its own) are your own lists, such as *Watching with a friend* or *Movie night*, which you can share and fill together. A title may be on several lists at once.
@@ -418,6 +418,7 @@ When adding, WhatshIT uses the first quality profile and the first root folder t
 - **Deleting a user** takes their watch history, watchlist and resume points with it. The last user cannot be deleted.
 - **Titles without a TMDB link** (for example a Plex file that was not recognised) are skipped. The sync reports how many.
 - **Titles that disappear from your media server** also disappear from the library, but the watch history stays.
+- **What counts as present.** The library only holds titles that have a file. A movie or series that exists in Plex, Jellyfin or Kodi but has nothing downloaded is not in the library: a movie in Kodi without a file, a series without a single episode (Kodi and Plex) and an announced series that Jellyfin marks as *virtual*. If that title is in Radarr or Sonarr, it is listed under **Requested** until the first file arrives. It moves by itself at the next sync. The sync message names the titles that were skipped. A series for which Sonarr already has part of the episodes stays in the library.
 
 ## Your own API
 
