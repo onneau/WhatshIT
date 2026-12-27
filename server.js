@@ -28,6 +28,7 @@ import { createLists } from './src/lists.js';
 import { createAppDist } from './src/appdist.js';
 import { createKodiWatch } from './src/kodiwatch.js';
 import { createTvLogin } from './src/tvlogin.js';
+import { createShareLinks } from './src/sharelinks.js';
 import { createLog } from './src/applog.js';
 import brand from './src/brand.js';
 import { t, tn, fmtNum, locale, language, dictionary, renderPage } from './src/i18n.js';
@@ -93,6 +94,8 @@ const watch = createWatch({ db, tmdb, queries, writeback });
 const calendar = createCalendar(db);
 const recap = createRecap({ db, tmdb });
 const lists = createLists({ db, tmdb });
+const shareLinks = createShareLinks({ db, cfg, tmdb, lists, log, brand });
+lists.setExtras((id, mine) => shareLinks.info(id, mine));
 const extras = createExtras({ db, cfg });
 const streamlinks = createStreamLinks({ cfg, enabled });
 // Just before playing on a Kodi: what do the Kodi's say about this title? What is newer than the app knows goes into the app (and from
@@ -512,9 +515,10 @@ route('GET', /^\/api\/users$/, async () => ({ users: users.all().map(adminView) 
 route('POST', /^\/api\/users$/, async ({ body }) => {
   const created = users.create(body);
   log.add('info', 'login', t('Account created: {name}', { name: created.name }));
+  if (created.copied) log.add('info', 'login', t('Account {name} began as a copy of another account', { name: created.name })); // not which one, and not what was in it
   if (cfg.trustedUserHeader) return created;
   const c = auth.issueCode(created.id, 'invite');
-  return { ...adminView(users.get(created.id)), code: c.code, code_expires_at: c.expires_at };
+  return { ...adminView(users.get(created.id)), code: c.code, code_expires_at: c.expires_at, ...(created.copied ? { copied: created.copied } : {}) };
 }, { access: 'admin' });
 
 route('POST', /^\/api\/users\/(\d+)\/code$/, async ({ params }) => {
@@ -538,6 +542,32 @@ route('DELETE', /^\/api\/users\/(\d+)$/, async ({ params, user }) => {
   log.add('info', 'login', t('Account deleted: {name}', { name: gone?.name || t('number {id}', { id: params[0] }) }));
   return { ok: true };
 }, { access: 'admin' });
+
+// Profile picture: everyone can change their own, the admin everyone's. The picture itself (an upload) is served here too: to whoever is
+// logged in, and on a TV to whoever may choose that profile there ("Who is watching?" comes before logging in).
+route('PUT', /^\/api\/users\/(\d+)\/avatar$/, async ({ params, body, user }) => {
+  const id = Number(params[0]);
+  if (id !== Number(user.id) && user.role !== 'admin') throw httpError(403, t('Only the admin may do this.'));
+  const avatar = users.setAvatar(id, body);
+  log.add('info', 'login', t('Profile picture changed: {name}', { name: users.get(id).name }));
+  return { ok: true, avatar };
+});
+
+route('GET', /^\/api\/avatar\/(\d+)$/, async ({ params, user, req, res }) => {
+  const id = Number(params[0]);
+  if (!user && !(AUTH_MODE === 'accounts' && tvLogin.hasProfile(req, id))) throw httpError(401, t('Log in first'));
+  const img = users.avatarImage(id);
+  if (!img) throw httpError(404, t('Not found'));
+  res.writeHead(200, {
+    'Content-Type': img.mime,
+    'Content-Length': img.data.length,
+    // The address carries the number of the upload (?v=), so a new picture is a new address.
+    'Cache-Control': 'private, max-age=604800',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+  });
+  res.end(req.method === 'HEAD' ? undefined : img.data);
+  return RAW;
+}, { access: 'public' });
 
 route('GET', /^\/api\/jellyfin\/users$/, async () => {
   if (!enabled.jellyfin) throw httpError(400, t('Jellyfin has not been set up. Enter the details under Settings, Connections.'));
@@ -748,6 +778,26 @@ function watchAfterStop(body) {
   if (body?.back === true && enabled.kodi) kodiWatch.start(kodiOf(body));
 }
 
+// Plays a movie or episode in the open Jellyfin app (phone or TV). The Jellyfin apps cannot open an item through a link, so the server tells
+// the app what to play. body.device = 'tv' or 'phone' (which app we mean); with body.wait the server waits for the app to show up, because
+// the TV app started Jellyfin just before. Nothing about the title or who watches goes into the log.
+route('POST', /^\/api\/jellyfin\/play$/, async ({ body, user }) => {
+  if (!enabled.jellyfin) throw httpError(400, t('Jellyfin has not been set up.'));
+  const { type, id } = ref(body.type, body.tmdb_id);
+  const season = optInt(body.season);
+  const episode = optInt(body.episode);
+  if (!!season !== !!episode) throw httpError(400, t('Give season and episode together'));
+  const device = body.device === 'tv' || body.device === 'phone' ? body.device : '';
+  try {
+    const out = await sources.playOnJellyfin(user, type, id, season ? { season, episode } : null, { device, waitMs: body.wait === true ? 45000 : 0 });
+    log.add('info', 'app', t('Jellyfin: started playing in the Jellyfin app'));
+    return out;
+  } catch (e) {
+    log.add('warn', 'app', t('Jellyfin: playing in the Jellyfin app failed: {message}', { message: e.message }));
+    throw e;
+  }
+});
+
 // The TV app played something in a video player (Kodi itself, for example, chosen from the list): then we also watch for Stop.
 route('POST', /^\/api\/kodi\/watch$/, async ({ body, user }) => {
   if (!enabled.kodi) throw httpError(400, t('Kodi has not been set up.'));
@@ -879,11 +929,56 @@ route('POST', /^\/api\/lists\/(\d+)\/leave$/, async ({ params, user }) => {
   return { ok: true };
 });
 
+// Sharing a list beyond this installation (src/sharelinks.js). The owner's side: the secret link, and what visitors suggested.
+route('GET', /^\/api\/lists\/(\d+)\/link$/, async ({ params, user }) => shareLinks.status(user.id, listIdOf(params[0])));
+route('POST', /^\/api\/lists\/(\d+)\/link$/, async ({ params, body, user }) => {
+  const out = shareLinks.make(user.id, listIdOf(params[0]), body?.renew === true);
+  log.add('info', 'app', t('A list now has a link to share'));
+  return out;
+});
+route('DELETE', /^\/api\/lists\/(\d+)\/link$/, async ({ params, user }) => {
+  const out = shareLinks.revoke(user.id, listIdOf(params[0]));
+  log.add('info', 'app', t('The link of a list has been switched off'));
+  return out;
+});
+route('POST', /^\/api\/lists\/(\d+)\/suggestions\/(\d+)$/, async ({ params, body, user }) => shareLinks.decide(user.id, listIdOf(params[0]), Number(params[1]), body?.accept === true));
+
+// The recipient's side: a list from a link of someone else, and the updates that wait for approval.
+route('POST', /^\/api\/lists\/subscribe$/, async ({ body, user }) => {
+  const list = await shareLinks.subscribe(user.id, body?.url);
+  log.add('info', 'app', t('A list from a link has been added'));
+  return { list };
+});
+route('GET', /^\/api\/lists\/(\d+)\/updates$/, async ({ params, user }) => ({ updates: shareLinks.updates(user.id, listIdOf(params[0])) }));
+route('POST', /^\/api\/lists\/(\d+)\/updates$/, async ({ params, body, user }) => shareLinks.resolve(user.id, listIdOf(params[0]), body?.action, body?.ids));
+route('POST', /^\/api\/lists\/(\d+)\/refresh$/, async ({ params, user }) => {
+  const id = listIdOf(params[0]);
+  lists.requireOwner(user.id, id);
+  const r = await shareLinks.refresh(id);
+  return { list: lists.get(user.id, id), updates: shareLinks.updates(user.id, id), checked: r };
+});
+
+// What anyone with the link can do, without an account: look, search and suggest (only the one list of that link, and with limits).
+const shareToken = (v) => String(v || '');
+route('GET', /^\/api\/share\/([\w-]{1,100})$/, async ({ params, req, res }) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return shareLinks.view(shareToken(params[0]), auth.clientIp(req));
+}, { access: 'public' });
+route('GET', /^\/api\/share\/([\w-]{1,100})\/search$/, async ({ params, query, req, res }) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return shareLinks.search(shareToken(params[0]), query.get('q'), auth.clientIp(req));
+}, { access: 'public' });
+route('POST', /^\/api\/share\/([\w-]{1,100})\/suggest$/, async ({ params, body, req, res }) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return shareLinks.suggest(shareToken(params[0]), body, auth.clientIp(req), body?.via === 'app' ? 'app' : 'web');
+}, { access: 'public' });
+
 // Put a title in or out of a list: { type, tmdb_id, on }. on:false takes it out. Owner or collaborative.
 route('POST', /^\/api\/lists\/(\d+)\/items$/, async ({ params, body, user }) => {
   const { type, id } = ref(body.type, body.tmdb_id);
   const list = await lists.setItem(user.id, listIdOf(params[0]), type, id, body.on);
-  return { list, state: queries.getState(user.id, type, id) };
+  shareLinks.afterChange(listIdOf(params[0]), type, id, body.on); // a list that follows a link: what you add goes to the owner as a suggestion
+  return { list: lists.get(user.id, listIdOf(params[0])), state: queries.getState(user.id, type, id) };
 });
 
 // Adding to Radarr/Sonarr applies to everyone, not per user.
@@ -1119,7 +1214,7 @@ function renderedFile(file, rel) {
   const hit = rendered.get(rel);
   if (hit) return hit;
   let body;
-  if (rel === '/index.html') body = renderPage(fs.readFileSync(file, 'utf8'));
+  if (rel === '/index.html' || rel === '/share.html') body = renderPage(fs.readFileSync(file, 'utf8'));
   else if (rel === '/manifest.webmanifest') {
     // The web app manifest (the home-screen icon of an iPhone, iPad or Android phone): the file holds the fixed part, the name comes from brand.json.
     body = JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), name: brand.name, short_name: brand.name, lang: language() }, null, 2);
@@ -1156,7 +1251,7 @@ function serveStatic(req, res, pathname) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end(t('Not found'));
       return;
     }
-    if (rel === '/index.html' || rel === '/i18n.js' || rel === '/manifest.webmanifest') {
+    if (rel === '/index.html' || rel === '/share.html' || rel === '/i18n.js' || rel === '/manifest.webmanifest') {
       const { buf, etag } = renderedFile(file, rel);
       const headers = { 'Content-Type': MIME[path.extname(file)], 'Content-Length': buf.length, ETag: etag, 'Cache-Control': 'no-cache' };
       if (req.headers['if-none-match'] === etag) {
@@ -1280,6 +1375,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return void res.writeHead(405).end();
     if (url.pathname.startsWith('/logos/')) return serveLogo(req, res, url.pathname);
     if (url.pathname.startsWith('/iptv/')) return serveIptv(req, res, url);
+    // The page of a list that someone shared with a link: the same page for every link, it fetches the list itself (public/share.js).
+    if (/^\/s\/[\w-]{1,100}\/?$/.test(url.pathname)) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      return serveStatic(req, res, '/share.html');
+    }
     return serveStatic(req, res, url.pathname);
   }
 
@@ -1324,6 +1424,11 @@ server.listen(cfg.port, () => {
   // Changes that did not reach Plex or Jellyfin last time, try again now.
   writeback.flush().catch(() => {});
   sync.start();
+  // Lists that follow a link of someone else: look now and then whether something changed (not when automatic syncing is switched off).
+  if (cfg.syncMinutes > 0) {
+    setTimeout(() => shareLinks.refreshAll().catch(() => {}), 90e3).unref();
+    setInterval(() => shareLinks.refreshAll().catch(() => {}), 6 * 3600e3).unref();
+  }
 });
 
 // An unexpected error: first into the log (which is synchronous), then stop as always; the service restarts itself.

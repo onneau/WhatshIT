@@ -130,27 +130,34 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
 
   /* ---- Jellyfin ---- */
 
+  // Which Jellyfin user are we looking through? The linked user; the admin may use the library user as well. Others are not allowed to
+  // control a device of someone else, so they get null for playing.
+  const jellyfinUser = async (user) => user.jellyfin_user_id || (await jellyfin.adminUserId());
+  const canControlJellyfin = (user) => !!user.jellyfin_user_id || user.role === 'admin';
+
+  // The movie, or the episode (when we know which one and Jellyfin has it), or else the series.
+  async function jellyfinItem(user, type, showRef, target) {
+    if (type === 'movie') return { item: showRef, exact: true };
+    if (!target) return { item: showRef, exact: false };
+    const uid = await jellyfinUser(user);
+    const eps = await episodes(`jf:${uid}:${showRef}`, () => jellyfin.episodes(uid, showRef));
+    const hit = eps.find((e) => e.season === target.season && e.episode === target.episode);
+    return hit ? { item: hit.ref, exact: true } : { item: showRef, exact: false };
+  }
+
   async function jellyfinSource({ user, type, id, target }) {
     const showRef = extOf.get(type, id, 'jellyfin')?.ext_id;
     if (!enabled.jellyfin || !showRef) return null;
     try {
       const serverId = await ids('jellyfin', () => jellyfin.serverId());
-      let item = showRef;
-      let exact = type === 'movie';
-      if (type === 'tv' && target) {
-        const uid = user.jellyfin_user_id || (await jellyfin.adminUserId());
-        const eps = await episodes(`jf:${uid}:${showRef}`, () => jellyfin.episodes(uid, showRef));
-        const hit = eps.find((e) => e.season === target.season && e.episode === target.episode);
-        if (hit) {
-          item = hit.ref;
-          exact = true;
-        }
-      }
+      const { item, exact } = await jellyfinItem(user, type, showRef, target);
       return {
         exact,
-        // The Jellyfin app for Android cannot open a title through a link; the web page of the title can.
+        // The Jellyfin app for Android cannot open a title through a link; the web page of the title can. What does work: the server tells
+        // the open Jellyfin app to play it (play = this account may do that, see playOnJellyfin).
         web_url: `${cfg.jellyfin.publicUrl}/web/index.html#/details?id=${encodeURIComponent(item)}&serverId=${encodeURIComponent(serverId)}`,
         app: { package: 'org.jellyfin.mobile', uri: null, extras: {} },
+        play: canControlJellyfin(user) && (type === 'movie' || (!!target && exact)),
       };
     } catch (e) {
       return { error: t('Jellyfin unreachable ({message})', { message: e.message }) };
@@ -343,6 +350,57 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
         throw kodiError(e, kodiId);
       }
       return { ok: true, label, kodi: kodiName(kodiId), resumed: !!user.kodi, position_ms: user.kodi ? positionMs : 0 };
+    },
+
+    // Tells the open Jellyfin app to play a movie or episode. The Jellyfin apps cannot open an item through a link, but they can be controlled
+    // from the server (the same way a remote does). wanted = { season, episode }, or empty for the next episode. device = 'tv' or 'phone': which
+    // kind of app we mean, so that a phone is never started when you press Play on the TV. waitMs: how long we wait for the app to show up
+    // (the TV app starts Jellyfin first).
+    async playOnJellyfin(user, type, id, wanted, { device = '', waitMs = 0 } = {}) {
+      const showRef = extOf.get(type, id, 'jellyfin')?.ext_id;
+      if (!enabled.jellyfin || !showRef) throw httpError(404, t('This title is not in your Jellyfin library. Sync if you just added it.'));
+      if (!canControlJellyfin(user)) throw httpError(403, t('Your account is not linked to a Jellyfin user. Do that under Settings, Connections.'));
+      const uid = await jellyfinUser(user);
+      const d = await tmdb.details(type, id);
+      const state = queries.getState(user.id, type, id, d.total_episodes);
+      let target = null;
+      let positionMs = 0;
+      let label = d.title;
+      if (type === 'tv') {
+        target = wanted?.season && wanted?.episode ? { ...wanted } : await nextUp(user, id, d, state);
+        if (!target) throw httpError(409, t('You have watched all episodes.'));
+        label = `${d.title} ${ref(type, target.season, target.episode)}`;
+        positionMs = queries.progressEpisodes(user.id, id, target.season).get(target.episode)?.position_ms || 0;
+      } else {
+        positionMs = state.resume?.position_ms || 0;
+      }
+      const { item, exact } = await jellyfinItem(user, type, showRef, target);
+      if (!exact) throw httpError(404, t('Episode {v1} is not on Jellyfin.', { v1: ref(type, target.season, target.episode) }));
+
+      const isTvApp = (s) => /android ?tv|androidtv|fire ?tv|apple ?tv|tvos|webos|tizen|roku|\btv\b/i.test(s.client);
+      const fits = (s) => (device === 'tv' ? isTvApp(s) : device === 'phone' ? !isTvApp(s) : true);
+      const t0 = Date.now();
+      let failure = null;
+      for (;;) {
+        try {
+          for (const s of (await jellyfin.sessions(uid)).filter(fits)) {
+            try {
+              await jellyfin.playOn(s.id, item, positionMs);
+              return { ok: true, label, device: s.device || s.client, position_ms: positionMs };
+            } catch (e) {
+              failure = e; // this app is gone after all; maybe another one, or it is about to come back
+            }
+          }
+        } catch (e) {
+          failure = e;
+        }
+        if (Date.now() - t0 >= waitMs) break;
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+      if (failure && failure.status !== 404) throw httpError(502, t('Jellyfin did not accept the command ({message}).', { message: failure.message }));
+      throw httpError(409, device === 'tv'
+        ? t('Jellyfin is not open on this TV. Open the Jellyfin app on the TV and try again.')
+        : t('Jellyfin is not open on a device. Open the Jellyfin app and try again.'));
     },
 
     // Starts a movie or episode from the IPTV provider on Kodi. Kodi gets an address of the app (origin), not of the provider, so that the

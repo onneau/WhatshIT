@@ -150,6 +150,11 @@ export const cfg = {
   // "Who is watching?" on the TV: remember profiles per TV, the administrator with a code from the phone. 0 = off.
   tvProfiles: !/^(0|false|no|nee|off)$/i.test(trim(env.TV_PROFILES)),
   // Extra allowed origins for requests that write, besides the address with which you open the app (commas).
+  // The address under which this app can be reached from outside, for links to share (PUBLIC_URL=https://app.example.nl). Without it the
+  // link is made with the address you opened the app with.
+  publicUrl: url(env.PUBLIC_URL) || '',
+  // Lists from a link of someone else (3.11.0). In .env only: a wrong value lets someone have this server fetch addresses on your own network.
+  shareLinks: { allowPrivate: /^(1|true|yes|ja|on)$/i.test(trim(env.SHARE_LINKS_ALLOW_PRIVATE)) },
   allowedOrigins: trim(env.ALLOWED_ORIGINS).split(',').map((x) => x.trim().toLowerCase().replace(/\/+$/, '')).filter(Boolean),
   dataDir: trim(env.DATA_DIR) || './data',
   ...derive(),

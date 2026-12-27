@@ -1,6 +1,8 @@
+import crypto from 'node:crypto';
 import { httpError } from './http.js';
 import { tx } from './db.js';
 import { t } from './i18n.js';
+import { parseAvatar } from './avatars.js';
 
 const clean = (v) => (typeof v === 'string' ? v.trim() : v);
 
@@ -24,10 +26,59 @@ export function createUsers({ db, cfg }) {
     has_password: !!u.password_hash,
     can_kodi: u.role === 'admin' || !!u.can_kodi, // may watch through the administrator's Kodi
     can_request: u.role === 'admin' || !!u.can_request, // may request movies and series from Radarr and Sonarr
+    avatar: u.avatar || null, // 'icon:<name>:<colour>' or 'img:<number>', empty = the standard picture
   });
 
   // There must always be at least one administrator who can log in.
   const otherActiveAdmins = (id) => db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND disabled = 0 AND id != ?").get(id).n;
+
+  // Copies everything a person has built up from one user to another: lists (with their titles), lists that others shared with them, the
+  // watchlist, what they watched and where they stopped, what they hid from Discover, and their own IPTV sources (login included; the key
+  // that signs play addresses is new). Not copied: Kodi's watch status (that stays with the original), the queue of changes that still
+  // have to go to Plex or Jellyfin, the password, sessions and what the original shared with others. Everything happens in the caller's
+  // transaction. Returns the numbers, nothing else.
+  function copyData(from, to) {
+    const n = (r) => Number(r.changes);
+    const out = {};
+    out.watched = n(db.prepare('INSERT INTO watched(user_id, type, tmdb_id, season, episode, watched_at, source) SELECT ?, type, tmdb_id, season, episode, watched_at, source FROM watched WHERE user_id = ?').run(to, from));
+    out.progress = n(db.prepare(
+      `INSERT INTO progress(user_id, type, tmdb_id, season, episode, position_ms, duration_ms, updated_at, plex_ms, jellyfin_ms)
+       SELECT ?, type, tmdb_id, season, episode, position_ms, duration_ms, updated_at, plex_ms, jellyfin_ms FROM progress WHERE user_id = ?`).run(to, from));
+    out.watchlist = n(db.prepare('INSERT INTO watchlist(user_id, type, tmdb_id, added_at) SELECT ?, type, tmdb_id, added_at FROM watchlist WHERE user_id = ?').run(to, from));
+    out.dismissed = n(db.prepare('INSERT INTO dismissed(user_id, type, tmdb_id, at) SELECT ?, type, tmdb_id, at FROM dismissed WHERE user_id = ?').run(to, from));
+    // Lists: each one gets a number of its own; the titles go along. A title that the original added is the new owner's own again.
+    out.lists = 0;
+    const addList = db.prepare('INSERT INTO lists(user_id, name, description, created_at, updated_at) VALUES(?, ?, ?, ?, ?)');
+    const addItems = db.prepare(
+      'INSERT INTO list_items(list_id, type, tmdb_id, added_at, added_by) SELECT ?, type, tmdb_id, added_at, CASE WHEN added_by = ? THEN NULL ELSE added_by END FROM list_items WHERE list_id = ?');
+    for (const l of db.prepare('SELECT * FROM lists WHERE user_id = ? ORDER BY id').all(from)) {
+      const id = Number(addList.run(to, l.name, l.description, l.created_at, l.updated_at).lastInsertRowid);
+      addItems.run(id, from, l.id);
+      out.lists++;
+    }
+    // The picture goes along too (an icon is just a value; an uploaded picture is a copy of the bytes).
+    const pic = db.prepare('SELECT avatar FROM users WHERE id = ?').get(from);
+    if (pic?.avatar) {
+      db.prepare('UPDATE users SET avatar = ? WHERE id = ?').run(pic.avatar.startsWith('img:') ? `img:${Date.now()}` : pic.avatar, to);
+      db.prepare('INSERT INTO user_avatars(user_id, mime, data) SELECT ?, mime, data FROM user_avatars WHERE user_id = ?').run(to, from);
+    }
+    out.shared_with_me = n(db.prepare('INSERT INTO list_shares(list_id, user_id, can_edit, created_at) SELECT list_id, ?, can_edit, created_at FROM list_shares WHERE user_id = ?').run(to, from));
+    // IPTV sources of their own: the list we had read goes along, so that the provider is not asked again right away.
+    out.iptv = 0;
+    const addSource = db.prepare(
+      'INSERT INTO iptv_sources(user_id, kind, label, url, username, password, secret, created_at, refreshed_at, status, status_ok) SELECT ?, kind, label, url, username, password, ?, created_at, refreshed_at, status, status_ok FROM iptv_sources WHERE id = ?');
+    const addCatalog = db.prepare(
+      'INSERT INTO iptv_items(source_id, kind, ext_id, name, norm, year, tmdb_id, ext, category, url, seen_at) SELECT ?, kind, ext_id, name, norm, year, tmdb_id, ext, category, url, seen_at FROM iptv_items WHERE source_id = ?');
+    const addEpisodes = db.prepare(
+      'INSERT INTO iptv_episodes(source_id, series_id, season, episode, ep_id, ext, title, url, seen_at) SELECT ?, series_id, season, episode, ep_id, ext, title, url, seen_at FROM iptv_episodes WHERE source_id = ?');
+    for (const src of db.prepare('SELECT id FROM iptv_sources WHERE user_id = ? ORDER BY id').all(from)) {
+      const id = Number(addSource.run(to, crypto.randomBytes(24).toString('hex'), src.id).lastInsertRowid);
+      addCatalog.run(id, src.id);
+      addEpisodes.run(id, src.id);
+      out.iptv++;
+    }
+    return out;
+  }
 
   function checkName(name, ignoreId) {
     if (!name || name.length > 40) throw httpError(400, t('Give a name of 1 to 40 characters'));
@@ -52,10 +103,18 @@ export function createUsers({ db, cfg }) {
       return u;
     },
 
+    // body.copy_from = the number of an existing user: the new user begins as a copy of that one (lists, watch status, settings and
+    // connections). The new user is an ordinary user unless body.role says otherwise, and Kodi's watch status stays where it was.
     create(body) {
       const name = clean(body.name);
       checkName(name);
+      const from = body.copy_from != null && body.copy_from !== '' ? byId.get(Number(body.copy_from)) : null;
+      if (body.copy_from != null && body.copy_from !== '' && !from) throw httpError(404, t('The user to copy from does not exist.'));
       const role = body.role === 'admin' ? 'admin' : 'user';
+      // What is sent along wins; the rest comes from the user that is copied.
+      const jfId = clean(body.jellyfin_user_id) || (from ? from.jellyfin_user_id : null) || null;
+      const jfName = clean(body.jellyfin_user_id) ? clean(body.jellyfin_name) || null : clean(body.jellyfin_name) || (from ? from.jellyfin_name : null) || null;
+      let copied = null;
       const r = tx(db, () => {
         const ins = db
           .prepare(
@@ -63,21 +122,24 @@ export function createUsers({ db, cfg }) {
           )
           .run(
             name,
-            clean(body.plex_token) || null,
-            clean(body.jellyfin_user_id) || null,
-            clean(body.jellyfin_name) || null,
-            body.writeback === false ? 0 : 1,
-            body.kodi ? 1 : 0,
+            clean(body.plex_token) || (from ? from.plex_token : null) || null,
+            jfId,
+            jfName,
+            body.writeback === undefined && from ? (from.writeback ? 1 : 0) : body.writeback === false ? 0 : 1,
+            from ? 0 : body.kodi ? 1 : 0,
             role,
-            body.can_kodi === false ? 0 : 1,
-            body.can_request ? 1 : 0,
+            body.can_kodi === undefined && from ? (from.can_kodi ? 1 : 0) : body.can_kodi === false ? 0 : 1,
+            body.can_request === undefined && from ? (from.can_request ? 1 : 0) : body.can_request ? 1 : 0,
             Date.now(),
           );
+        const id = Number(ins.lastInsertRowid);
         // Kodi has one watch status: it belongs to at most one user.
-        if (body.kodi) db.prepare('UPDATE users SET kodi = 0 WHERE id != ?').run(Number(ins.lastInsertRowid));
+        if (body.kodi && !from) db.prepare('UPDATE users SET kodi = 0 WHERE id != ?').run(id);
+        if (from) copied = copyData(Number(from.id), id);
         return ins;
       });
-      return pub(byId.get(Number(r.lastInsertRowid)));
+      const out = pub(byId.get(Number(r.lastInsertRowid)));
+      return copied ? { ...out, copied } : out;
     },
 
     // Only fields that are sent along change. plex_token "" wipes the token, leaving it out leaves it as it is.
@@ -125,6 +187,26 @@ export function createUsers({ db, cfg }) {
         if (next.kodi) db.prepare('UPDATE users SET kodi = 0 WHERE id != ?').run(id); // Kodi has one watch status
       });
       return pub(byId.get(id));
+    },
+
+    // Changes the profile picture (see src/avatars.js for what is allowed). Returns the new value.
+    setAvatar(id, body) {
+      const u = byId.get(id);
+      if (!u) throw httpError(404, t('User not found'));
+      const { avatar, image } = parseAvatar(body);
+      const value = image ? `img:${Date.now()}` : avatar;
+      tx(db, () => {
+        db.prepare('UPDATE users SET avatar = ? WHERE id = ?').run(value, id);
+        if (image) db.prepare('INSERT OR REPLACE INTO user_avatars(user_id, mime, data) VALUES(?, ?, ?)').run(id, image.mime, image.data);
+        else db.prepare('DELETE FROM user_avatars WHERE user_id = ?').run(id);
+      });
+      return value;
+    },
+
+    // The picture that someone uploaded: { mime, data } or null.
+    avatarImage(id) {
+      const r = db.prepare('SELECT mime, data FROM user_avatars WHERE user_id = ?').get(id);
+      return r ? { mime: r.mime, data: Buffer.from(r.data) } : null;
     },
 
     remove(id) {

@@ -9,7 +9,7 @@ WhatshIT is a **web application**: you use it in the browser of your phone, tabl
 ## What it does
 
 - **Multiple users** with their own watchlist, watched status and resume point. The library is shared.
-- **Lists that each answer one question:** Watchlist (what *you* want to watch), In progress, Library (what you have at home), Requested (being downloaded), Watched and Not interested. On top of that, your own lists that you can share and fill together.
+- **Lists that each answer one question:** WhatshIT (what *you* want to watch), In progress, Library (what you have at home), Requested (being downloaded), Watched and Not interested. In addition, your own lists, which you can share with users and complete together, or share with anyone through a secret link (with suggestions that you approve).
 - **Writing back.** Marking a title as watched also marks it on Plex, Jellyfin and Kodi, with the place where you left off.
 - **Release calendar and where to watch.** New seasons and movies, with the streaming services in the countries you choose (by default the United States, the United Kingdom and the Netherlands, via TMDB).
 - **Watch button.** Finds out where you can watch (Plex, Jellyfin, Kodi, IPTV or a streaming service) and picks the right episode for a series. In the Android app it opens the right app straight away, in a browser the web page of the source.
@@ -98,6 +98,8 @@ The full list with explanations is in [`.env.example`](.env.example). You can on
 | `DEFAULT_USER` | Name of the first user |
 | `TRUST_PROXY` | Set to `1` if WhatshIT is behind a reverse proxy |
 | `ALLOWED_ORIGINS` | Public address, if your proxy changes the `Host` |
+| `PUBLIC_URL` | Public address for the links with which you share lists (for example `https://whatshit.example.com`) |
+| `SHARE_LINKS_ALLOW_PRIVATE` | `1` allows fetching a list from a link at an address on your own network (two installations in the same network) |
 | `TRUSTED_USER_HEADER` | Let a proxy such as Authelia handle logging in (for example `Remote-User`) |
 | `TV_PROFILES` | "Who's watching?" on the TV (1 = on, 0 = off) |
 | `IPTV_USER_SOURCES` | Number of own IPTV sources per user (default 3; 0 = admin only) |

@@ -88,6 +88,69 @@ CREATE TABLE IF NOT EXISTS users (
   created_at INTEGER NOT NULL
 );
 
+-- Sharing a list beyond this installation (src/sharelinks.js).
+-- The owner's side: the secret link of a list (the token is kept so that the owner can see it again; lookups go by its hash), and titles
+-- that a visitor suggested and that wait for the owner's approval.
+CREATE TABLE IF NOT EXISTS list_links (
+  list_id INTEGER PRIMARY KEY REFERENCES lists(id) ON DELETE CASCADE,
+  token TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS list_suggestions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  who TEXT NOT NULL DEFAULT '',     -- the name the visitor gave (free text)
+  via TEXT NOT NULL DEFAULT 'web',  -- 'web' (the page of the link) or 'app' (an installation of their own)
+  created_at INTEGER NOT NULL,
+  UNIQUE (list_id, type, tmdb_id)
+);
+-- The recipient's side: a list that follows a link of someone else. url holds the secret: it never goes into an answer or the log.
+CREATE TABLE IF NOT EXISTS list_subscriptions (
+  list_id INTEGER PRIMARY KEY REFERENCES lists(id) ON DELETE CASCADE,
+  url TEXT NOT NULL,
+  remote_name TEXT NOT NULL,
+  remote_by TEXT NOT NULL DEFAULT '',
+  can_suggest INTEGER NOT NULL DEFAULT 1,
+  checked_at INTEGER,
+  status TEXT,
+  status_ok INTEGER
+);
+-- What the other side had when we last looked and the recipient decided about it, to see what is new.
+CREATE TABLE IF NOT EXISTS list_remote_items (
+  list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  PRIMARY KEY (list_id, type, tmdb_id)
+);
+-- Changes at the other side that wait for the recipient's approval.
+CREATE TABLE IF NOT EXISTS list_pending (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  op TEXT NOT NULL,                 -- 'add' or 'remove'
+  found_at INTEGER NOT NULL,
+  UNIQUE (list_id, type, tmdb_id)
+);
+-- Titles that the recipient put in such a list and that still have to go to the owner as a suggestion.
+CREATE TABLE IF NOT EXISTS list_outbound (
+  list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (list_id, type, tmdb_id)
+);
+
+-- The picture that someone uploaded as their profile picture (users.avatar = 'img:<number>'). See src/avatars.js.
+CREATE TABLE IF NOT EXISTS user_avatars (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  mime TEXT NOT NULL,
+  data BLOB NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS titles (
   type TEXT NOT NULL,
   tmdb_id INTEGER NOT NULL,
@@ -332,6 +395,8 @@ function ensureColumns(db) {
   if (!hasColumn(db, 'users', 'password_hash')) db.exec('ALTER TABLE users ADD COLUMN password_hash TEXT');
   if (!hasColumn(db, 'users', 'role')) db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'");
   if (!hasColumn(db, 'users', 'disabled')) db.exec('ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0');
+  // Profile picture (3.11.0): empty, 'icon:<name>:<colour>' or 'img:<number>' (src/avatars.js).
+  if (!hasColumn(db, 'users', 'avatar')) db.exec('ALTER TABLE users ADD COLUMN avatar TEXT');
   if (!hasColumn(db, 'users', 'can_kodi')) db.exec('ALTER TABLE users ADD COLUMN can_kodi INTEGER NOT NULL DEFAULT 1');
   if (!hasColumn(db, 'users', 'can_request')) {
     db.exec('ALTER TABLE users ADD COLUMN can_request INTEGER NOT NULL DEFAULT 0');

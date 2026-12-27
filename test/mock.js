@@ -164,6 +164,8 @@ export async function startMocks() {
     plexWriteDown: false,
     plexIdentityDown: false,
     jellyfinDown: false,
+    jfSessions: [], // open Jellyfin apps: { id, user, client, device, remote, last }
+    jfPlays: [], // what the server told an app to play
     jfLegacy: false,
     tmdbHits: 0,
     lastAuth: null,
@@ -443,6 +445,21 @@ export async function startMocks() {
     if ((m = p.match(/^\/Shows\/([^/]+)\/Episodes$/))) {
       if (m[1] !== JF_SHOW.id) return json(res, {}, 404);
       return json(res, { Items: JF_EPS.map((d) => ep(d, q('userId'))) });
+    }
+
+    // Open Jellyfin apps, and the command to play something in one of them.
+    if (p === '/Sessions' && req.method === 'GET') {
+      return json(res, state.jfSessions.map((x) => ({
+        Id: x.id, UserId: x.user, Client: x.client, DeviceName: x.device, SupportsRemoteControl: x.remote !== false, IsActive: true,
+        LastActivityDate: new Date(x.last || Date.now()).toISOString(),
+      })));
+    }
+    if ((m = p.match(/^\/Sessions\/([^/]+)\/Playing$/)) && req.method === 'POST') {
+      const x = state.jfSessions.find((z) => z.id === m[1]);
+      if (!x) return json(res, { message: 'no session' }, 404);
+      state.jfPlays.push({ session: x.id, item: q('itemIds'), command: q('playCommand'), ticks: q('startPositionTicks') });
+      res.writeHead(204);
+      return res.end();
     }
 
     // Write actions. New addresses (Jellyfin 10.9 and later) or the old ones, depending on state.jfLegacy.

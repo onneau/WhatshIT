@@ -151,7 +151,7 @@ function friendlyError(e) {
   return Object.assign(httpError(502, msg), { friendly: true });
 }
 
-function once(url, { method, headers, timeoutMs, idleMs, signal, allow }) {
+function once(url, { method, headers, body, timeoutMs, idleMs, signal, allow }) {
   return new Promise((resolve, reject) => {
     const lib = url.protocol === 'https:' ? https : http;
     let settled = false;
@@ -182,21 +182,22 @@ function once(url, { method, headers, timeoutMs, idleMs, signal, allow }) {
       if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort, { once: true });
     }
-    req.end();
+    req.end(body);
   });
 }
 
 // Requests an address and follows redirects. Returns { status, headers, stream }; the caller reads or closes the stream. timeoutMs: how
 // long we wait for the start of the response. idleMs: how long the connection may be silent while we read (with a video that is paused that
 // is long).
-export async function safeRequest(input, { method = 'GET', headers = {}, timeoutMs = 20000, idleMs = timeoutMs, signal, maxRedirects = 3, allowPrivate = false, allowIp } = {}) {
+export async function safeRequest(input, { method = 'GET', headers = {}, body, timeoutMs = 20000, idleMs = timeoutMs, signal, maxRedirects = 3, allowPrivate = false, allowIp } = {}) {
   const policy = { allowPrivate, allowIp };
   const allow = policyOf(policy);
   let url = parseSafeUrl(input, policy);
   for (let hop = 0; ; hop++) {
-    const res = await once(url, { method, headers, timeoutMs, idleMs, signal, allow });
+    const res = await once(url, { method, headers: body === undefined ? headers : { ...headers, 'Content-Length': Buffer.byteLength(body) }, body, timeoutMs, idleMs, signal, allow });
     if (REDIRECTS.includes(res.status) && res.headers.location) {
       res.stream.destroy();
+      if (body !== undefined) throw Object.assign(httpError(502, t('The server redirects to an address that is not allowed')), { friendly: true }); // we do not send a body to another address
       if (hop >= maxRedirects) throw Object.assign(httpError(502, t('The server redirects too often')), { friendly: true });
       try {
         url = parseSafeUrl(new URL(res.headers.location, url).toString(), policy);

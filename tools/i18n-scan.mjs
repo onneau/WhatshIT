@@ -22,7 +22,7 @@ const only = args.filter((a) => !a.startsWith('--'));
 
 const rel = (f) => path.relative(root, f).split(path.sep).join('/');
 const sourceFiles = () => {
-  const out = [path.join(root, 'server.js'), path.join(root, 'public/app.js'), path.join(root, 'public/tv.js')];
+  const out = [path.join(root, 'server.js'), path.join(root, 'public/app.js'), path.join(root, 'public/tv.js'), path.join(root, 'public/share.js')];
   for (const f of fs.readdirSync(path.join(root, 'src'))) if (f.endsWith('.js')) out.push(path.join(root, 'src', f));
   return out.filter((f) => fs.existsSync(f));
 };
@@ -54,14 +54,15 @@ for (const f of only.length ? only.map((o) => path.resolve(o)) : sourceFiles()) 
     }
   }
 }
-// {{t:Text}} in index.html
-const indexFile = path.join(root, 'public/index.html');
-if (fs.existsSync(indexFile) && !only.length) {
+// {{t:Text}} in index.html and share.html
+for (const name of ['index.html', 'share.html']) {
+  const indexFile = path.join(root, 'public', name);
+  if (!fs.existsSync(indexFile) || only.length) continue;
   const html = fs.readFileSync(indexFile, 'utf8');
   html.split('\n').forEach((l, n) => {
-    for (const m of l.matchAll(/\{\{t:((?:[^{}]|\{\w+\})*)\}\}/g)) used.set(m[1], [...(used.get(m[1]) || []), `public/index.html:${n + 1}`]);
+    for (const m of l.matchAll(/\{\{t:((?:[^{}]|\{\w+\})*)\}\}/g)) used.set(m[1], [...(used.get(m[1]) || []), `public/${name}:${n + 1}`]);
     const bare = l.replace(/\{\{.*?\}\}/g, '').replace(/<[^>]*>/g, (tag) => (tag.match(/(?:aria-label|title|placeholder|alt)="([^"]*)"/g) || []).join(' '));
-    if (looksDutch(bare.replace(/<!--.*?-->/g, '')) && !/i18n-ignore/.test(l)) raw.push({ where: `public/index.html:${n + 1}`, text: bare.trim().slice(0, 100) });
+    if (looksDutch(bare.replace(/<!--.*?-->/g, '')) && !/i18n-ignore/.test(l)) raw.push({ where: `public/${name}:${n + 1}`, text: bare.trim().slice(0, 100) });
   });
 }
 

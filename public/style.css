@@ -91,10 +91,16 @@ button { cursor: pointer; }
   font: 600 14px/42px var(--body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 select.who { padding: 0 10px; line-height: normal; cursor: pointer; }
+/* The button with your own picture and name: only the picture on a phone. */
+#userlabel.who { display: inline-flex; align-items: center; gap: 8px; padding: 0 14px 0 6px; line-height: 1; }
+#userlabel .wname { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 719px) {
+  #userlabel.who { width: 42px; max-width: 42px; padding: 0; justify-content: center; }
+  #userlabel .wname { display: none; }
+}
 /* Buttons with only an icon (search, quit, and on a phone also Sync). */
 .iconbtn { width: 44px; padding: 0; flex: none; }
 .iconbtn .ico { display: inline-flex; }
-#exitbtn.confirm { background: var(--coral); border-color: transparent; color: var(--on-coral); }
 @media (max-width: 719px) {
   .iconbtn { width: 42px; min-height: 42px; }
   .who { height: 42px; line-height: 40px; max-width: 84px; padding: 0 11px; }
@@ -186,7 +192,12 @@ select.who { padding: 0 10px; line-height: normal; cursor: pointer; }
   color: var(--text); background: var(--ink); border-color: var(--line);
   box-shadow: inset 0 3px 0 var(--coral); font-weight: 800;
 }
-.tabwrap.has-sub .tabs a[aria-current="page"] { background: var(--panel-2); }
+.tabwrap.has-sub .tabs a[aria-current="page"]:not(:focus) { background: var(--panel-2); }
+/* A page with a second row of tabs: the main tabs scroll away with the page, only the row with the sections stays at the top. That is why
+   the wrapper disappears from the layout (display: contents) and the two bars become siblings in the page. */
+.tabwrap.has-sub { position: static; display: contents; }
+.tabwrap.has-sub .tabs { margin: 0 -16px; }
+.tabwrap.has-sub .subbar { position: sticky; top: 0; z-index: 20; margin: 0 -16px; }
 .subbar {
   background: var(--panel-2);
   border-bottom: 1px solid var(--line);
@@ -428,10 +439,6 @@ select.who { padding: 0 10px; line-height: normal; cursor: pointer; }
 .ulist { display: grid; gap: 10px; margin: 0 0 14px; padding: 0; list-style: none; }
 .urow { display: grid; gap: 12px; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel); }
 .uhead { display: grid; grid-template-columns: 40px 1fr; gap: 6px 12px; align-items: center; }
-.avatar {
-  display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%;
-  background: var(--coral); color: var(--on-coral); font: 800 17px/1 var(--display);
-}
 .uname { min-width: 0; }
 .uname b { font: 700 16px/1.2 var(--display); overflow-wrap: anywhere; }
 .uname small { color: var(--muted); font-size: 13px; }
@@ -446,7 +453,7 @@ select.who { padding: 0 10px; line-height: normal; cursor: pointer; }
 .uact .btn, .uform .btn { min-height: 40px; padding: 0 16px; font-size: 13px; }
 .fh { margin: 0; font: 700 16px/1.2 var(--display); }
 .uform { display: grid; gap: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
-.uform .lbl { display: grid; gap: 6px; font: 600 13px/1.2 var(--body); color: var(--soft); }
+.uform .lbl, .lform .lbl, .sharebox2 .lbl { display: grid; gap: 6px; font: 600 13px/1.2 var(--body); color: var(--soft); }
 .uform .field { width: 100%; height: 44px; font-size: 16px; }
 .uform .hint { color: var(--muted); font: 400 13px/1.4 var(--body); }
 .uform .check { display: flex; align-items: flex-start; gap: 10px; font: 400 14px/1.4 var(--body); color: var(--soft); }
@@ -647,6 +654,8 @@ a.svc:hover { border-color: var(--mint); }
 html.tv { zoom: 1.25; }
 html.tv .shell { padding-left: 40px; padding-right: 40px; padding-bottom: 72px; }
 html.tv .tabwrap { margin: 0 -40px; }
+html.tv .tabwrap.has-sub { margin: 0; }
+html.tv .tabwrap.has-sub .tabs, html.tv .tabwrap.has-sub .subbar { margin: 0 -40px; }
 html.tv .tabs { padding: 10px 20px 0; gap: 3px; }
 html.tv .subnav { padding: 8px 20px 0; gap: 3px; }
 html.tv .top { padding: 12px 0 10px; }
@@ -662,6 +671,11 @@ html.tv .card:focus .frame { outline: 4px solid var(--coral); outline-offset: 3p
 html.tv .tabs a { padding: 12px var(--tabpad, 14px) 11px; font-size: var(--tabfs, 15px); }
 html.tv .tabs a:focus { outline: none; color: var(--on-coral); background: var(--coral); border-color: var(--coral); box-shadow: none; }
 html.tv .tabs a[aria-current="page"]:focus { box-shadow: none; }
+/* The chosen tab that does not have the focus: no coloured edge and no black. On the TV the coral is only for the focus, so that there is
+   always exactly one coral tab; the chosen one is told apart by white bold letters and a white line under it. */
+html.tv .tabwrap .tabs a[aria-current="page"]:not(:focus), html.tv .subnav a[aria-current="page"]:not(:focus) {
+  background: transparent; border-color: transparent; color: var(--text); box-shadow: inset 0 -3px 0 var(--text);
+}
 /* Filled white means "chosen" (filters); the focus is therefore a coral border, also around the button with the coral colour itself white. */
 html.tv .btn:focus, html.tv .chip:focus { border-color: var(--coral); }
 html.tv .btn.primary:focus { outline-color: var(--text); background: #ff8e7c; }
@@ -882,3 +896,77 @@ html.tv .subnav a[aria-current="page"]:focus { box-shadow: none; }
 html.tv .qopt { min-height: 44px; font-size: 14px; }
 html.tv .qopt:focus { outline: none; background: var(--panel-2); box-shadow: inset 0 0 0 3px var(--coral); }
 html.tv .qclose:focus { outline: 3px solid var(--coral); outline-offset: 2px; }
+
+/* A question with two buttons (app.js: askYesNo), shown in the same frame as the quick menu. */
+.dlgbox { padding: 18px 16px calc(16px + env(safe-area-inset-bottom)); }
+.dlgbox .qt { font-size: 19px; }
+.dlgbox .qs { margin-top: 8px; font-size: 15px; line-height: 1.4; }
+.dlgbtns { display: flex; gap: 10px; justify-content: flex-end; margin-top: 18px; }
+.dlgbtns .btn { min-height: 46px; padding: 0 20px; }
+
+/* Profile pictures (app.js: avatarEl and avatarPicker): an uploaded picture, one of our icons, or a letter, on one of six colours. */
+.av, .avopt, .avsw { --avbg: var(--coral); }
+:is(.av, .avopt, .avsw).c1 { --avbg: var(--mint); }
+:is(.av, .avopt, .avsw).c2 { --avbg: var(--sky); }
+:is(.av, .avopt, .avsw).c3 { --avbg: var(--sand); }
+:is(.av, .avopt, .avsw).c4 { --avbg: #c9a7ff; }
+:is(.av, .avopt, .avsw).c5 { --avbg: #ff9fc3; }
+.av {
+  display: inline-grid; place-items: center; flex: none; width: var(--s, 40px); height: var(--s, 40px); border-radius: 50%; overflow: hidden;
+  background: var(--avbg); color: var(--ink); font: 800 calc(var(--s, 40px) * 0.43) / 1 var(--display); user-select: none;
+}
+.av img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.av svg, .avopt svg { width: 64%; height: 64%; fill: currentColor; }
+:is(.av, .avopt) svg .ln { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+:is(.av, .avopt) svg .ln.thin { stroke-width: 1.7; }
+:is(.av, .avopt) svg .cut { fill: none; stroke: var(--avbg); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+:is(.av, .avopt) svg .cut.wide { stroke-width: 4; }
+:is(.av, .avopt) svg .eye { fill: var(--avbg); stroke: none; }
+.avpick { display: grid; gap: 14px; margin-top: 8px; min-width: 0; max-width: 100%; }
+.avcur { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.avact { display: flex; flex-wrap: wrap; gap: 8px; }
+.avact .btn[aria-pressed="true"] { border-color: var(--mint); }
+.avgrid { display: grid; grid-template-columns: repeat(auto-fill, 48px); justify-content: start; gap: 8px; max-width: 100%; }
+.avopt {
+  display: grid; place-items: center; width: 48px; height: 48px; padding: 0; border-radius: 50%; cursor: pointer;
+  border: 2px solid transparent; background: var(--avbg); color: var(--ink);
+}
+.avopt[aria-pressed="true"], .avsw[aria-pressed="true"] { border-color: var(--text); box-shadow: inset 0 0 0 2px var(--panel); }
+.avcolors { display: flex; flex-wrap: wrap; gap: 10px; }
+.avsw { width: 34px; height: 34px; padding: 0; border-radius: 50%; cursor: pointer; border: 2px solid transparent; background: var(--avbg); }
+.avopt:focus-visible, .avsw:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+html.tv .avopt:focus, html.tv .avsw:focus { outline: 3px solid var(--coral); outline-offset: 2px; }
+html.tv .ptile .av { --s: 60px !important; }
+
+/* Sharing a list with a link (public/share.html and share.js, and the link and follow panels in app.js). */
+.sharepage { max-width: 880px; margin: 0 auto; padding: 18px 16px 64px; }
+.sharehead { display: flex; align-items: center; padding: 6px 0 18px; }
+.sharehead .brand { font: 800 30px/1 var(--display); letter-spacing: -0.03em; color: var(--text); }
+.sharehead .brand b { color: var(--coral); font-weight: 800; }
+.sharefrom { margin: 0 0 4px; color: var(--muted); font-size: 14px; }
+.sgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 14px; margin: 14px 0; padding: 0; list-style: none; }
+.stile { display: grid; gap: 4px; align-content: start; min-width: 0; }
+.sposter { aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; background: var(--panel-2); }
+.sposter img, .sposter .ph2 { display: block; width: 100%; height: 100%; object-fit: cover; }
+.stitle { font: 700 13px/1.25 var(--display); overflow-wrap: anywhere; }
+.stile small { color: var(--muted); font-size: 12px; }
+.stile .btn { margin-top: 4px; justify-self: start; }
+.sharebox2 { margin: 26px 0 0; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+.sharebox2 h2 { margin: 0 0 6px; font: 700 18px/1.2 var(--display); }
+.linkrow { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.linkrow .field { flex: 1 1 240px; min-width: 0; }
+.lbtns { display: flex; flex-wrap: wrap; gap: 8px; }
+.suggs { display: grid; gap: 10px; margin: 10px 0 0; padding: 0; list-style: none; }
+.sugg { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 4px 12px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); }
+.sugg .sposter { width: 46px; border-radius: 6px; }
+.sugg .sinfo { display: grid; gap: 2px; min-width: 0; }
+.sugg .sinfo b { font: 700 15px/1.25 var(--display); overflow-wrap: anywhere; }
+.sugg .sinfo small { color: var(--muted); font-size: 12.5px; }
+.sugg .uact { grid-column: 1 / -1; }
+.followbox { display: grid; gap: 10px; margin-top: 12px; max-width: 520px; }
+.followbox .note, .followbox .fh, .sharebox .fh, .sharebox .note { margin: 0; }
+.followbox .uact, .sharebox .uact { margin: 0; }
+.followbox > div { display: grid; gap: 10px; }
+.sharebox2 .lbl { margin: 10px 0 0; }
+.lform .lbl { margin-top: 10px; }
+.lform .lead { margin: 0 0 8px; color: var(--soft); font-size: 13px; }

@@ -87,7 +87,14 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
       if (!enabled()) return { enabled: false, profiles: [] };
       const d = device(req);
       if (!d) return { enabled: true, profiles: [] };
-      return { enabled: true, profiles: profileRows(d.id).map((u) => ({ id: Number(u.id), name: u.name, needs_code: u.role === 'admin' })) };
+      return { enabled: true, profiles: profileRows(d.id).map((u) => ({ id: Number(u.id), name: u.name, needs_code: u.role === 'admin', avatar: u.avatar || null })) };
+    },
+
+    // Is this user one of the profiles on this device? (Whoever may choose that profile may also see its picture.)
+    hasProfile(req, userId) {
+      if (!enabled()) return false;
+      const d = device(req);
+      return !!d && profileRows(d.id).some((u) => Number(u.id) === Number(userId));
     },
 
     // Choose a profile on this device: no password needed. The administrator cannot do this: they go through a code from the phone.

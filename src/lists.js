@@ -68,7 +68,11 @@ export function createLists({ db, tmdb }) {
      WHERE i.list_id = ?`,
   );
 
+  // Extra things that another part adds to every list (see src/sharelinks.js), by list number and whether it is the user's own list.
+  let extras = null;
+
   const shape = (r) => ({
+    ...(extras ? extras(r.id, r.role === 'owner') : {}),
     id: r.id,
     name: r.name,
     description: r.description,
@@ -105,6 +109,11 @@ export function createLists({ db, tmdb }) {
   }
 
   return {
+    setExtras: (fn) => { extras = fn; },
+    // The list row for its owner (404 if it is not theirs to see, 403 if it is only shared with them), or for anyone who may see it.
+    requireOwner: (userId, id) => owned(userId, id),
+    requireAccess: (userId, id) => access(userId, id),
+
     // All lists a user sees: own and shared. With type and tmdb_id, each list says whether the title is in it (`has`).
     all(userId, type = null, tmdbId = null) {
       return overview.all(type || '', Number(tmdbId) || 0, Number(userId)).map((r) => ({ ...shape(r), has: !!r.has }));

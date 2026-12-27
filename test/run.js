@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -3954,8 +3955,20 @@ try {
     assert.equal(peek.prepare('SELECT COUNT(*) AS n FROM tv_profiles').get().n, 1, 'Anna is on it once');
     // with the TV cookie you see the profiles on this TV
     const list = await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie });
-    assert.deepEqual(list.data.profiles, [{ id: annaId, name: 'Anna', needs_code: false }]);
+    assert.deepEqual(list.data.profiles, [{ id: annaId, name: 'Anna', needs_code: false, avatar: null }]);
     assert.equal((await auth.anon.get('/api/me', { Cookie: tvCookie })).status, 401, 'the TV cookie alone is not a login');
+    // The picture of a profile on this TV can be seen before logging in (the TV shows it in "Who is watching?"), nobody else's, and not
+    // without the cookie of the TV.
+    const PNG1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64');
+    assert.equal((await auth.put(`/api/users/${annaId}/avatar`, { kind: 'image', data: PNG1.toString('base64') })).status, 200);
+    const adminPic = Number((await auth.anon.get('/api/me', H)).data.id);
+    assert.equal((await auth.put(`/api/users/${adminPic}/avatar`, { kind: 'image', data: PNG1.toString('base64') })).status, 200);
+    const tvList = await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie });
+    assert.match(tvList.data.profiles[0].avatar, /^img:\d+$/);
+    assert.equal((await auth.anon.get(`/api/avatar/${annaId}`, { Cookie: tvCookie })).status, 200);
+    assert.equal((await auth.anon.get(`/api/avatar/${annaId}`)).status, 401, 'without the cookie of the TV: no');
+    assert.equal((await auth.anon.get(`/api/avatar/${adminPic}`, { Cookie: tvCookie })).status, 401, 'not a profile on this TV');
+    await auth.put(`/api/users/${annaId}/avatar`, { kind: 'default' });
     // Anna chooses herself without a password
     const pick = await auth.anon.post('/api/tv/login', { user_id: annaId }, { Cookie: tvCookie });
     assert.equal(pick.status, 200);
@@ -4691,6 +4704,625 @@ try {
     } finally {
       Object.assign(S.delay, { plex: 0, jellyfin: 0, kodi: 0, iptv: 0, streamlinks: 0 });
       await b.stop();
+    }
+  });
+
+  await step('Jellyfin: the server tells an open Jellyfin app what to play, on the right kind of device and only for your own Jellyfin user', async () => {
+    const b = await startApp({ ...fullEnv });
+    try {
+      await b.post('/api/sync', {});
+      await waitSync(b);
+      const me = b.as((await b.get('/api/users')).data.users[0].id);
+      const now = Date.now();
+
+      // The Watch list says that playing is possible, for an episode that is on Jellyfin.
+      assert.equal((await me.get('/api/sources/movie/603')).data.jellyfin.play, true);
+      assert.equal((await me.get('/api/sources/tv/1399?season=1&episode=3')).data.jellyfin.play, true);
+      assert.equal((await me.get('/api/sources/tv/1399?season=3&episode=1')).data.jellyfin?.play ?? false, false, 'this episode is not on Jellyfin');
+
+      // No app is open: an understandable error, and nothing was sent.
+      let r = await me.post('/api/jellyfin/play', { type: 'movie', tmdb_id: 603 });
+      assert.equal(r.status, 409, JSON.stringify(r.data));
+      assert.match(r.data.error, /Jellyfin is not open/);
+      r = await me.post('/api/jellyfin/play', { type: 'movie', tmdb_id: 603, device: 'tv' });
+      assert.match(r.data.error, /not open on this TV/);
+      assert.deepEqual(S.jfPlays, []);
+
+      S.jfSessions.push(
+        { id: 'sPhone', user: 'u1', client: 'Jellyfin Android', device: 'Pixel', last: now - 5000 },
+        { id: 'sTv', user: 'u1', client: 'Jellyfin Android TV', device: 'Shield', last: now - 20000 },
+        { id: 'sAnna', user: 'u2', client: 'Jellyfin Android TV', device: 'Annas TV', last: now },
+        { id: 'sDead', user: 'u1', client: 'Jellyfin Web', device: 'Browser', remote: false, last: now },
+      );
+      // The kind of app that is meant gets the command, not the phone when you press Play on the TV, and never the app of someone else.
+      r = await me.post('/api/jellyfin/play', { type: 'movie', tmdb_id: 603, device: 'tv' });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.deepEqual([r.data.ok, r.data.device, r.data.position_ms], [true, 'Shield', 0]);
+      assert.deepEqual(S.jfPlays.at(-1), { session: 'sTv', item: 'jm2', command: 'PlayNow', ticks: null });
+      r = await me.post('/api/jellyfin/play', { type: 'movie', tmdb_id: 603, device: 'phone' });
+      assert.equal(r.data.device, 'Pixel');
+      assert.equal(S.jfPlays.at(-1).session, 'sPhone');
+      // Without a choice: the app that was used last (of your own Jellyfin user, and one you can control).
+      r = await me.post('/api/jellyfin/play', { type: 'movie', tmdb_id: 603 });
+      assert.equal(r.data.device, 'Pixel');
+      assert.ok(S.jfPlays.every((x) => x.session !== 'sAnna' && x.session !== 'sDead'));
+
+      // Resuming: your watch position goes along, in ticks.
+      await me.post('/api/progress', { type: 'movie', tmdb_id: 27205, position_seconds: 600 });
+      r = await me.post('/api/jellyfin/play', { type: 'movie', tmdb_id: 27205, device: 'tv' });
+      assert.equal(r.data.position_ms, 600000);
+      assert.deepEqual(S.jfPlays.at(-1), { session: 'sTv', item: 'jm1', command: 'PlayNow', ticks: '6000000000' });
+
+      // A chosen episode, the next episode, and an episode that Jellyfin does not have.
+      r = await me.post('/api/jellyfin/play', { type: 'tv', tmdb_id: 1399, season: 1, episode: 3, device: 'tv' });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.match(r.data.label, /S01E03/);
+      assert.equal(S.jfPlays.at(-1).item, 'je13');
+      await me.post('/api/watched', { type: 'tv', tmdb_id: 1399, watched: false });
+      r = await me.post('/api/jellyfin/play', { type: 'tv', tmdb_id: 1399, device: 'tv' });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.match(r.data.label, /S01E01/);
+      assert.equal(S.jfPlays.at(-1).item, 'je11');
+      r = await me.post('/api/jellyfin/play', { type: 'tv', tmdb_id: 1399, season: 3, episode: 1, device: 'tv' });
+      assert.equal(r.status, 404);
+      assert.match(r.data.error, /is not on Jellyfin/);
+      r = await me.post('/api/jellyfin/play', { type: 'movie', tmdb_id: 155 });
+      assert.equal(r.status, 404);
+      assert.match(r.data.error, /not in your Jellyfin library/);
+      assert.equal((await me.post('/api/jellyfin/play', { type: 'tv', tmdb_id: 1399, season: 1 })).status, 400);
+      assert.equal((await me.post('/api/jellyfin/play', { type: 'boek', tmdb_id: 1 })).status, 400);
+      assert.equal((await b.anon.post('/api/jellyfin/play', { type: 'movie', tmdb_id: 603 })).status, 401);
+
+      // Someone who is not linked to a Jellyfin user may not control a device that is someone else's. Someone who is linked gets their own.
+      const loose = (await b.post('/api/users', { name: 'Zonder', plex_token: KEYS.plexAnna })).data;
+      r = await b.as(loose.id).post('/api/jellyfin/play', { type: 'movie', tmdb_id: 603, device: 'tv' });
+      assert.equal(r.status, 403, JSON.stringify(r.data));
+      assert.equal((await b.as(loose.id).get('/api/sources/movie/603')).data.jellyfin.play, false);
+      const anna = (await b.post('/api/users', { name: 'Anna', plex_token: KEYS.plexAnna, jellyfin_user_id: 'u2', jellyfin_name: 'Anna' })).data;
+      r = await b.as(anna.id).post('/api/jellyfin/play', { type: 'movie', tmdb_id: 603, device: 'tv' });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal(r.data.device, 'Annas TV');
+
+      // The TV app starts Jellyfin first: with wait the server waits until the app has shown up.
+      S.jfSessions.length = 0;
+      setTimeout(() => S.jfSessions.push({ id: 'sLate', user: 'u1', client: 'Jellyfin Android TV', device: 'Shield', last: Date.now() }), 1800);
+      const t0 = Date.now();
+      r = await me.post('/api/jellyfin/play', { type: 'movie', tmdb_id: 603, device: 'tv', wait: true });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.ok(Date.now() - t0 >= 1500 && Date.now() - t0 < 8000, `waited ${Date.now() - t0} ms`);
+      assert.equal(S.jfPlays.at(-1).session, 'sLate');
+
+      // Jellyfin does not answer: that is said, and the server keeps going.
+      S.jellyfinDown = true;
+      r = await me.post('/api/jellyfin/play', { type: 'movie', tmdb_id: 603, device: 'tv' });
+      assert.equal(r.status, 502, JSON.stringify(r.data));
+      S.jellyfinDown = false;
+
+      // The log says that it happened (or failed), not what it was about.
+      const lines = (await me.get('/api/log?area=app')).data.entries.map((e) => e.message).join('\n');
+      assert.match(lines, /Jellyfin: started playing in the Jellyfin app/);
+      assert.match(lines, /Jellyfin: playing in the Jellyfin app failed/);
+      none(lines, 'Matrix', 'Inception', 'Game of Thrones');
+    } finally {
+      S.jfSessions.length = 0;
+      S.jfPlays.length = 0;
+      S.jellyfinDown = false;
+      await b.stop();
+    }
+  });
+
+  await step('accounts: a new user can begin as a copy of another one, with everything except what has to stay with the original', async () => {
+    const b = await startApp({ ...fullEnv });
+    const peek = (sql, ...args) => {
+      const d = new DatabaseSync(path.join(b.dir, DB_FILE));
+      try { return d.prepare(sql).all(...args); } finally { d.close(); }
+    };
+    try {
+      const ik = (await b.get('/api/users')).data.users[0];
+      const me = b.as(ik.id);
+      // Something of everything for the original: Plex token, Jellyfin link, Kodi link, rights, lists, watch status, an IPTV source of its own.
+      assert.equal((await b.put(`/api/users/${ik.id}`, { name: 'Ik', plex_token: 'plex-token-van-ik', jellyfin_user_id: 'u1', jellyfin_name: 'Onno', writeback: false, kodi: true, can_request: true })).status, 200);
+      await me.post('/api/watched', { type: 'movie', tmdb_id: 603, watched: true });
+      await me.post('/api/progress', { type: 'movie', tmdb_id: 27205, position_seconds: 600 });
+      await me.post('/api/watchlist', { type: 'movie', tmdb_id: 155 });
+      await me.post('/api/dismiss', { type: 'movie', tmdb_id: 27205 });
+      const lijst = (await me.post('/api/lists', { name: 'Filmavond' })).data.list;
+      await me.post(`/api/lists/${lijst.id}/items`, { type: 'movie', tmdb_id: 603 });
+      const anna = (await b.post('/api/users', { name: 'Anna' })).data;
+      const metIk = (await b.as(anna.id).post('/api/lists', { name: 'Van Anna voor Ik' })).data.list;
+      await b.as(anna.id).put(`/api/lists/${metIk.id}/shares`, { shares: [{ user_id: ik.id, can_edit: true }] });
+      const now = Date.now();
+      const d = new DatabaseSync(path.join(b.dir, DB_FILE));
+      d.prepare("INSERT INTO iptv_sources(user_id, kind, label, url, username, password, secret, created_at, refreshed_at, status, status_ok) VALUES(?, 'xtream', 'Mijn IPTV', 'http://iptv.example:8080', 'nepgebruiker', 'neppass', 'oud', ?, ?, 'ok', 1)").run(ik.id, now, now);
+      d.prepare("INSERT INTO iptv_items(source_id, kind, ext_id, name, norm, seen_at) VALUES((SELECT id FROM iptv_sources), 'movie', 5, 'The Matrix', 'matrix', ?)").run(now);
+      d.prepare("INSERT OR REPLACE INTO outbox(user_id, server, type, tmdb_id, created_at) VALUES(?, 'plex', 'movie', 603, ?)").run(ik.id, now);
+      d.close();
+
+      // Nobody to copy from, or a wrong number: refused. A name that is taken: refused, and nothing is left half-copied.
+      assert.equal((await b.post('/api/users', { name: 'Onno', copy_from: 9999 })).status, 404);
+      assert.equal((await b.post('/api/users', { name: 'Anna', copy_from: ik.id })).status, 409);
+      assert.equal(peek('SELECT COUNT(*) AS n FROM lists WHERE user_id NOT IN (SELECT id FROM users)')[0].n, 0);
+
+      const r = await b.post('/api/users', { name: 'Onno', copy_from: ik.id });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      const o = r.data;
+      assert.deepEqual([o.role, o.admin, o.kodi], ['user', false, false], 'an ordinary user, and Kodi stays with the original');
+      assert.deepEqual([o.has_plex, o.jellyfin_user_id, o.jellyfin_name, o.writeback, o.can_request], [true, 'u1', 'Onno', false, true]);
+      assert.ok(o.code, 'an invitation code, as with any new user');
+      assert.deepEqual(r.data.copied, { watched: 1, progress: 1, watchlist: 1, dismissed: 1, lists: 1, shared_with_me: 1, iptv: 1 });
+      assert.equal(JSON.stringify(r.data).includes('plex-token-van-ik'), false, 'no token in the answer');
+      assert.equal(JSON.stringify(r.data).includes('neppass'), false);
+      const ik2 = (await b.get('/api/users')).data.users.find((x) => x.id === ik.id);
+      assert.deepEqual([ik2.admin, ik2.kodi], [true, true], 'the original keeps everything: admin and Kodi');
+
+      // What is in it, as the new user sees it.
+      const onno = b.as(o.id);
+      assert.equal((await onno.get('/api/title/movie/603')).data.state.status, 'seen');
+      assert.equal((await onno.get('/api/title/movie/27205')).data.state.resume?.position_ms, 600000);
+      assert.equal((await onno.get('/api/title/movie/155')).data.state.watchlist, true);
+      const lijsten = (await onno.get('/api/lists')).data.lists.map((l) => l.name).sort();
+      assert.deepEqual(lijsten, ['Filmavond', 'Van Anna voor Ik']);
+      assert.equal((await onno.get('/api/lists')).data.lists.find((l) => l.name === 'Filmavond').count, 1);
+      // Its own copy: changing it does not change the original.
+      await onno.post('/api/watched', { type: 'movie', tmdb_id: 603, watched: false });
+      assert.equal((await me.get('/api/title/movie/603')).data.state.status, 'seen');
+      await onno.post('/api/lists', { name: 'Alleen Onno' });
+      assert.equal((await me.get('/api/lists')).data.lists.some((l) => l.name === 'Alleen Onno'), false);
+
+      // IPTV: the login and the list went along, with a key of its own; the original keeps its own.
+      const src = peek('SELECT id, user_id, username, password, secret FROM iptv_sources ORDER BY id');
+      assert.equal(src.length, 2);
+      assert.deepEqual([src[1].user_id, src[1].username, src[1].password], [o.id, 'nepgebruiker', 'neppass']);
+      assert.notEqual(src[1].secret, src[0].secret);
+      assert.equal(peek('SELECT COUNT(*) AS n FROM iptv_items WHERE source_id = ?', src[1].id)[0].n, 1);
+      // The queue of changes for Plex does not go along, and nothing about this goes into the log.
+      assert.equal(peek('SELECT COUNT(*) AS n FROM outbox WHERE user_id = ?', o.id)[0].n, 0);
+      const lines = (await me.get('/api/log?area=login')).data.entries.map((e) => e.message).join('\n');
+      assert.match(lines, /Account Onno began as a copy of another account/);
+      none(lines, 'plex-token-van-ik', 'neppass', 'nepgebruiker', 'Filmavond', 'Matrix');
+
+      // Without a copy it stays as before: empty, and what you send along is used.
+      const leeg = (await b.post('/api/users', { name: 'Leeg', writeback: false, can_kodi: false })).data;
+      assert.deepEqual([leeg.has_plex, leeg.writeback, leeg.can_kodi, leeg.copied], [false, false, false, undefined]);
+      assert.equal((await b.as(leeg.id).get('/api/lists')).data.lists.length, 0);
+
+      // A copy that also gets a Plex token of its own, or is made an admin on purpose.
+      const eigen = (await b.post('/api/users', { name: 'Eigen', copy_from: ik.id, plex_token: 'eigen-plex-token', role: 'admin' })).data;
+      assert.deepEqual([eigen.role, eigen.has_plex], ['admin', true]);
+      assert.equal(peek('SELECT plex_token FROM users WHERE id = ?', eigen.id)[0].plex_token, 'eigen-plex-token');
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('profile pictures: a standard one, our own icons or an upload, with strict checks, and only for yourself (the admin for everyone)', async () => {
+    const b = await startApp({ ...fullEnv });
+    const peek = (sql, ...args) => {
+      const d = new DatabaseSync(path.join(b.dir, DB_FILE));
+      try { return d.prepare(sql).all(...args); } finally { d.close(); }
+    };
+    // Smallest possible pictures of each kind (1 x 1 pixel), and a png that claims to be huge.
+    const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64');
+    const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=', 'base64');
+    const WEBP = Buffer.from('UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==', 'base64');
+    const HUGE = Buffer.from(PNG);
+    HUGE.writeUInt32BE(5000, 16);
+    HUGE.writeUInt32BE(5000, 20);
+    const image = (buf) => ({ kind: 'image', data: buf.toString('base64') });
+    const bytes = async (uid, id) => {
+      const res = await fetch(`${b.base}/api/avatar/${id}`, { headers: { Cookie: b.cookieFor(uid) } });
+      return { status: res.status, type: res.headers.get('content-type'), csp: res.headers.get('content-security-policy'), nosniff: res.headers.get('x-content-type-options'), buf: Buffer.from(await res.arrayBuffer()) };
+    };
+    try {
+      const ik = (await b.get('/api/users')).data.users[0];
+      const anna = (await b.post('/api/users', { name: 'Anna' })).data;
+      const me = b.as(ik.id);
+      const her = b.as(anna.id);
+      assert.equal(ik.avatar, null, 'standard: nothing stored');
+      assert.equal((await me.get('/api/me')).data.avatar, null);
+
+      // Icons: one of ours, with one of six colours. Anything else is refused.
+      let r = await me.put(`/api/users/${ik.id}/avatar`, { kind: 'icon', icon: 'star', color: 2 });
+      assert.deepEqual([r.status, r.data.avatar], [200, 'icon:star:2'], JSON.stringify(r.data));
+      assert.equal((await me.get('/api/me')).data.avatar, 'icon:star:2');
+      assert.equal((await b.get('/api/users')).data.users.find((x) => x.id === ik.id).avatar, 'icon:star:2');
+      for (const bad of [{ kind: 'icon', icon: 'netflix', color: 1 }, { kind: 'icon', icon: '../x', color: 1 }, { kind: 'icon', icon: 'star', color: 6 }, { kind: 'icon', icon: 'star', color: -1 }, { kind: 'icon', icon: 'star' }, { kind: 'rare' }, {}]) {
+        assert.equal((await me.put(`/api/users/${ik.id}/avatar`, bad)).status, 400, JSON.stringify(bad));
+      }
+
+      // Upload: png, jpeg and webp, served with their own type and as an image only.
+      for (const [buf, type] of [[PNG, 'image/png'], [JPEG, 'image/jpeg'], [WEBP, 'image/webp']]) {
+        r = await me.put(`/api/users/${ik.id}/avatar`, image(buf));
+        assert.equal(r.status, 200, `${type}: ${JSON.stringify(r.data)}`);
+        assert.match(r.data.avatar, /^img:\d+$/);
+        const got = await bytes(ik.id, ik.id);
+        assert.deepEqual([got.status, got.type, got.nosniff], [200, type, 'nosniff']);
+        assert.match(got.csp, /sandbox/);
+        assert.ok(got.buf.equals(buf), `${type}: the same bytes`);
+      }
+      // Someone else who is logged in sees it too; someone who is not logged in does not.
+      assert.equal((await bytes(anna.id, ik.id)).status, 200);
+      assert.equal((await b.anon.get(`/api/avatar/${ik.id}`)).status, 401);
+      assert.equal((await bytes(ik.id, anna.id)).status, 404, 'no picture of its own: nothing to fetch');
+
+      // What is not a picture, or not safe or not small, is refused, and the picture from before stays.
+      const before = (await me.get('/api/me')).data.avatar;
+      const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'.padEnd(60, ' '));
+      const html = Buffer.from('<html><body>GIF89a not a picture at all</body></html>'.padEnd(60, ' '));
+      const gif = Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(40)]);
+      for (const [name, buf, status] of [['svg', svg, 400], ['html', html, 400], ['gif', gif, 400], ['too many pixels', HUGE, 400], ['too many bytes', Buffer.concat([PNG, Buffer.alloc(201 * 1024)]), 413], ['empty', Buffer.alloc(0), 400], ['truncated', PNG.subarray(0, 20), 400]]) {
+        r = await me.put(`/api/users/${ik.id}/avatar`, image(buf));
+        assert.equal(r.status, status, `${name}: ${JSON.stringify(r.data)}`);
+      }
+      assert.equal((await me.put(`/api/users/${ik.id}/avatar`, { kind: 'image', data: 'dit is geen base64!' })).status, 400);
+      assert.equal((await me.put(`/api/users/${ik.id}/avatar`, { kind: 'image' })).status, 400);
+      assert.equal((await me.get('/api/me')).data.avatar, before);
+
+      // Only for yourself; the admin may do it for everyone.
+      assert.equal((await her.put(`/api/users/${ik.id}/avatar`, { kind: 'icon', icon: 'moon', color: 1 })).status, 403);
+      assert.equal((await her.put(`/api/users/${anna.id}/avatar`, { kind: 'icon', icon: 'moon', color: 1 })).status, 200);
+      assert.equal((await me.put(`/api/users/${anna.id}/avatar`, { kind: 'icon', icon: 'owl', color: 4 })).data.avatar, 'icon:owl:4');
+      assert.equal((await me.put('/api/users/99999/avatar', { kind: 'default' })).status, 404);
+      assert.equal((await b.anon.put(`/api/users/${anna.id}/avatar`, { kind: 'default' })).status, 401);
+
+      // An icon replaces an upload (and removes its bytes); standard removes everything.
+      assert.equal(peek('SELECT COUNT(*) AS n FROM user_avatars')[0].n, 1);
+      await me.put(`/api/users/${ik.id}/avatar`, { kind: 'icon', icon: 'rocket', color: 0 });
+      assert.equal(peek('SELECT COUNT(*) AS n FROM user_avatars')[0].n, 0);
+      await me.put(`/api/users/${ik.id}/avatar`, image(PNG));
+      r = await me.put(`/api/users/${ik.id}/avatar`, { kind: 'default' });
+      assert.equal(r.data.avatar, null);
+      assert.equal(peek('SELECT COUNT(*) AS n FROM user_avatars')[0].n, 0);
+      assert.equal((await bytes(ik.id, ik.id)).status, 404);
+
+      // A copy takes the picture along (an upload as a copy of the bytes); deleting a user takes their picture with them.
+      await me.put(`/api/users/${ik.id}/avatar`, image(JPEG));
+      const kopie = (await b.post('/api/users', { name: 'Kopie', copy_from: ik.id })).data;
+      const own = await bytes(kopie.id, kopie.id);
+      assert.deepEqual([own.status, own.type], [200, 'image/jpeg']);
+      assert.equal(peek('SELECT COUNT(*) AS n FROM user_avatars')[0].n, 2);
+      assert.equal((await b.del(`/api/users/${kopie.id}`)).status, 200);
+      assert.equal(peek('SELECT COUNT(*) AS n FROM user_avatars')[0].n, 1);
+
+      // The log says that it happened, not what it was.
+      const lines = (await me.get('/api/log?area=login')).data.entries.map((e) => e.message).join('\n');
+      assert.match(lines, /Profile picture changed: /);
+      none(lines, 'alert(1)', 'rocket', 'base64');
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('sharing a list with a link: the owner decides, a visitor may only look and suggest, the limits hold', async () => {
+    const a = await startApp({ ...fullEnv, PUBLIC_URL: 'https://kijklijst.example' });
+    const peek = (sql, ...args) => {
+      const d = new DatabaseSync(path.join(a.dir, DB_FILE));
+      try { return d.prepare(sql).all(...args); } finally { d.close(); }
+    };
+    try {
+      const ik = (await a.get('/api/users')).data.users[0];
+      const me = a.as(ik.id);
+      const anna = (await a.post('/api/users', { name: 'Anna' })).data;
+      const ann = a.as(anna.id);
+      const lijst = (await me.post('/api/lists', { name: 'Filmavond', description: 'Voor vrijdag' })).data.list;
+      await me.post(`/api/lists/${lijst.id}/items`, { type: 'movie', tmdb_id: 603 });
+      const L = `/api/lists/${lijst.id}`;
+
+      // No link yet. Only the owner can see or make one; someone the list is shared with cannot.
+      let s = await me.get(`${L}/link`);
+      assert.deepEqual([s.status, s.data.link, s.data.base, s.data.suggestions], [200, null, 'https://kijklijst.example', []]);
+      assert.equal((await ann.get(`${L}/link`)).status, 404, 'for someone without access the list does not exist');
+      assert.equal((await ann.post(`${L}/link`, {})).status, 404);
+      await me.put(`${L}/shares`, { shares: [{ user_id: anna.id, can_edit: true }] });
+      assert.equal((await ann.get(`${L}/link`)).status, 403, 'a list shared with you is not yours to hand out');
+      assert.equal((await ann.post(`${L}/link`, {})).status, 403);
+      assert.equal((await ann.del(`${L}/link`)).status, 403);
+      assert.equal((await a.anon.get(`${L}/link`)).status, 401);
+
+      // The link: a long secret, the same one when you ask again, a new one when you ask for that (the old one then stops working at once).
+      s = await me.post(`${L}/link`, {});
+      assert.equal(s.status, 200);
+      const token = s.data.link.token;
+      assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+      assert.equal((await me.post(`${L}/link`, {})).data.link.token, token);
+      assert.equal(peek('SELECT COUNT(*) AS n FROM list_links')[0].n, 1);
+      assert.notEqual(peek('SELECT token_hash FROM list_links')[0].token_hash, token, 'a lookup goes by the hash');
+      const old = token;
+      const token2 = (await me.post(`${L}/link`, { renew: true })).data.link.token;
+      assert.notEqual(token2, old);
+      assert.equal((await a.anon.get(`/api/share/${old}`)).status, 404);
+      const T = token2;
+
+      // What a visitor sees: the list and nothing about people, other lists or the server.
+      const v = await a.anon.get(`/api/share/${T}`);
+      assert.equal(v.status, 200);
+      assert.equal(v.headers.get('cache-control'), 'no-store');
+      assert.deepEqual([v.data.format, v.data.name, v.data.description, v.data.by, v.data.count, v.data.can_suggest], [1, 'Filmavond', 'Voor vrijdag', 'Onno', 1, true]);
+      assert.deepEqual(v.data.items.map((i) => [i.type, i.tmdb_id, i.title]), [['movie', 603, 'The Matrix']]);
+      assert.match(v.data.items[0].poster, /\/w185\/p603\.jpg$/);
+      const vText = JSON.stringify(v.data);
+      none(vText, 'shares', 'user_id', 'Anna', 'iptv', 'plex', anna.code || 'zzzzzz');
+      assert.equal((await a.anon.get(`/api/share/${T}?x=1`)).status, 200);
+      // The page itself: the same page for every link, not to be indexed, and it makes no difference whether the link is right.
+      const page = await fetch(`${a.base}/s/${T}`);
+      assert.equal(page.status, 200);
+      assert.match(page.headers.get('x-robots-tag'), /noindex/);
+      assert.match(page.headers.get('content-type'), /text\/html/);
+      const html = await page.text();
+      assert.match(html, /share\.js/);
+      none(html, T, 'Filmavond');
+      assert.equal((await fetch(`${a.base}/s/${'x'.repeat(200)}`)).status, 404);
+
+      // A visitor may only act on this one list, with searches and suggestions; nothing else is open to them.
+      for (const p of ['/api/lists', `${L}`, '/api/users', '/api/title/movie/603', '/api/search?q=matrix', '/api/discover']) assert.equal((await a.anon.get(p)).status, 401, p);
+      assert.equal((await a.anon.post(`${L}/items`, { type: 'movie', tmdb_id: 27205 })).status, 401);
+      for (const r of [await a.anon.post(`/api/share/${T}/items`, { type: 'movie', tmdb_id: 27205 }), await a.anon.put(`/api/share/${T}`, { name: 'Gekaapt' }), await a.anon.del(`/api/share/${T}`)]) {
+        assert.ok([404, 405].includes(r.status), `a visitor cannot change the list: ${r.status}`);
+      }
+      assert.deepEqual(titlesIn(await me.get(L)), ['movie:603']);
+      assert.equal((await me.get(L)).data.list.name, 'Filmavond');
+      const sr = await a.anon.get(`/api/share/${T}/search?q=matrix`);
+      assert.equal(sr.status, 200);
+      assert.deepEqual(sr.data.results.map((x) => [x.type, x.tmdb_id, x.in_list]), [['movie', 603, true], ['tv', 1399, false]], 'people are not titles');
+      assert.deepEqual((await a.anon.get(`/api/share/${T}/search?q=`)).data.results, []);
+      assert.deepEqual((await a.anon.get(`/api/share/${T}/search?q=niets-bestaats`)).data.results, []);
+
+      // Suggesting: right kind, a title that exists, not twice, not what is in the list already.
+      const sug = (body) => a.anon.post(`/api/share/${T}/suggest`, body);
+      assert.equal((await sug({ type: 'tv', tmdb_id: 1399, who: '  Piet\u202e <b>x</b>\n ' })).data.status, 'sent');
+      assert.equal((await sug({ type: 'tv', tmdb_id: 1399, who: 'Ander' })).data.status, 'waiting');
+      assert.equal((await sug({ type: 'movie', tmdb_id: 603 })).data.status, 'already');
+      for (const bad of [{ type: 'person', tmdb_id: 5 }, { type: 'movie', tmdb_id: -1 }, { type: 'movie', tmdb_id: 'x' }, { type: 'movie' }, {}]) assert.equal((await sug(bad)).status, 400, JSON.stringify(bad));
+      assert.equal((await sug({ type: 'movie', tmdb_id: 424242 })).status, 404);
+      s = await me.get(`${L}/link`);
+      assert.equal(s.data.suggestions.length, 1);
+      const x = s.data.suggestions[0];
+      assert.deepEqual([x.type, x.tmdb_id, x.title, x.via], ['tv', 1399, 'Game of Thrones', 'web']);
+      assert.equal(x.who, 'Piet <b>x</b>', 'a name has no control or direction characters; it is shown as text, never as markup');
+      // The list says that something is waiting, to the owner only.
+      const mine = (await me.get('/api/lists')).data.lists.find((l) => l.id === lijst.id);
+      assert.deepEqual([mine.link, mine.suggestions, mine.subscribed], [true, 1, null]);
+      const theirs = (await ann.get('/api/lists')).data.lists.find((l) => l.id === lijst.id);
+      assert.deepEqual([theirs.link, theirs.suggestions], [false, 0]);
+      assert.equal((await ann.post(`${L}/suggestions/${x.id}`, { accept: true })).status, 403);
+      assert.equal((await a.anon.post(`${L}/suggestions/${x.id}`, { accept: true })).status, 401);
+
+      // Declining takes the suggestion away without adding anything; it may be suggested again. Approving adds it as the owner's own.
+      assert.equal((await me.post(`${L}/suggestions/${x.id}`, { accept: false })).data.suggestions.length, 0);
+      assert.equal((await me.post(`${L}/suggestions/${x.id}`, { accept: false })).status, 404);
+      assert.deepEqual(titlesIn(await me.get(L)), ['movie:603']);
+      await sug({ type: 'tv', tmdb_id: 1399, who: 'Piet' });
+      const y = (await me.get(`${L}/link`)).data.suggestions[0];
+      const done = await me.post(`${L}/suggestions/${y.id}`, { accept: true });
+      assert.equal(done.status, 200);
+      assert.equal(done.data.suggestions.length, 0);
+      assert.deepEqual(titlesIn(await me.get(L)).sort(), ['movie:603', 'tv:1399']);
+      assert.equal((await sug({ type: 'tv', tmdb_id: 1399 })).data.status, 'already');
+
+      // Not too many at once: at 50 waiting, a visitor is asked to try again later.
+      const d = new DatabaseSync(path.join(a.dir, DB_FILE));
+      for (let i = 0; i < 50; i++) d.prepare("INSERT INTO list_suggestions(list_id, type, tmdb_id, who, via, created_at) VALUES(?, 'movie', ?, '', 'web', ?)").run(lijst.id, 9000 + i, Date.now());
+      d.close();
+      assert.equal((await sug({ type: 'movie', tmdb_id: 27205 })).status, 409);
+      const d2 = new DatabaseSync(path.join(a.dir, DB_FILE));
+      d2.prepare('DELETE FROM list_suggestions').run();
+      d2.close();
+
+      // Switching the link off: gone at once, with what was waiting. A deleted list takes its link along.
+      await sug({ type: 'movie', tmdb_id: 27205, who: 'Piet' });
+      assert.equal((await me.del(`${L}/link`)).data.link, null);
+      assert.equal((await a.anon.get(`/api/share/${T}`)).status, 404);
+      assert.equal((await sug({ type: 'movie', tmdb_id: 155 })).status, 404);
+      assert.equal(peek('SELECT COUNT(*) AS n FROM list_suggestions')[0].n, 0);
+      const T3 = (await me.post(`${L}/link`, {})).data.link.token;
+      assert.equal((await me.del(L)).status, 200);
+      assert.equal(peek('SELECT COUNT(*) AS n FROM list_links')[0].n, 0);
+      assert.equal((await a.anon.get(`/api/share/${T3}`)).status, 404);
+
+      // The log says that it happened, not which list, which link or who.
+      const lines = (await me.get('/api/log?area=app')).data.entries.map((e) => e.message).join('\n');
+      assert.match(lines, /A list now has a link to share/);
+      assert.match(lines, /The link of a list has been switched off/);
+      none(lines, T, token, old, T3, 'Filmavond', 'Piet');
+
+      // Guessing links: after too many wrong ones from one address, that address is stopped for a while (also for right ones).
+      let stopped = 0;
+      for (let i = 0; i < 40 && !stopped; i++) {
+        const r = await a.anon.get(`/api/share/${crypto.randomBytes(32).toString('base64url')}`);
+        if (r.status === 429) stopped = i + 1;
+        else assert.equal(r.status, 404);
+      }
+      assert.ok(stopped > 0 && stopped <= 31, `stopped after ${stopped} wrong links`);
+    } finally {
+      await a.stop();
+    }
+  });
+
+  await step('sharing a list with a link: a list from a link of someone else, updates only after approval, suggestions go back', async () => {
+    const a = await startApp({ ...fullEnv, PUBLIC_URL: 'https://kijklijst.example' }); // the owner
+    const b = await startApp({ ...fullEnv, SHARE_LINKS_ALLOW_PRIVATE: '1' }); // someone with an installation of their own, in the same test network
+    const c = await startApp({ ...fullEnv }); // an installation that does not allow addresses on its own network (the default)
+    const peekIn = (app) => (sql, ...args) => {
+      const d = new DatabaseSync(path.join(app.dir, DB_FILE));
+      try { return d.prepare(sql).all(...args); } finally { d.close(); }
+    };
+    const peekB = peekIn(b);
+    // A fake server of someone else, to see how the recipient deals with answers that are not right.
+    let fake = { status: 200, body: {} };
+    let fakeHits = 0;
+    const fakeSrv = http.createServer((req, res) => {
+      fakeHits++;
+      res.writeHead(fake.status, { 'Content-Type': 'application/json' });
+      res.end(typeof fake.body === 'string' ? fake.body : JSON.stringify(fake.body));
+    });
+    await new Promise((r) => fakeSrv.listen(0, '127.0.0.1', r));
+    const fakeBase = `http://127.0.0.1:${fakeSrv.address().port}`;
+    try {
+      const ikA = (await a.get('/api/users')).data.users[0];
+      const meA = a.as(ikA.id);
+      const ikB = (await b.get('/api/users')).data.users[0];
+      await b.put(`/api/users/${ikB.id}`, { name: 'Kees' });
+      const meB = b.as(ikB.id);
+      const ikC = (await c.get('/api/users')).data.users[0];
+      const meC = c.as(ikC.id);
+      const lijst = (await meA.post('/api/lists', { name: 'Filmavond' })).data.list;
+      const L = `/api/lists/${lijst.id}`;
+      for (const id of [603, 27205]) await meA.post(`${L}/items`, { type: 'movie', tmdb_id: id });
+      const T = (await meA.post(`${L}/link`, {})).data.link.token;
+      const url = `${a.base}/s/${T}`;
+      const waitFor = async (fn, what) => {
+        for (let i = 0; i < 60; i++) {
+          const r = await fn();
+          if (r) return r;
+          await new Promise((res) => setTimeout(res, 100));
+        }
+        assert.fail(`waited for: ${what}`);
+      };
+
+      // Wrong input: no link, another kind of address, wrong code, an address of this server itself.
+      for (const bad of ['', 'hoi', 'ftp://x/s/' + 'a'.repeat(43), `${a.base}/s/kort`, `${a.base}/api/lists`, `${a.base}/s/${'a'.repeat(43)}?x=1`, `http://user:pw@127.0.0.1/s/${'a'.repeat(43)}`]) {
+        const r = await meB.post('/api/lists/subscribe', { url: bad });
+        assert.equal(r.status, 400, `${bad}: ${JSON.stringify(r.data)}`);
+      }
+      assert.equal((await meB.post('/api/lists/subscribe', { url: `${a.base}/s/${'a'.repeat(43)}` })).status, 404, 'a link that does not exist (any more)');
+      assert.equal((await b.anon.post('/api/lists/subscribe', { url })).status, 401);
+      // Without the setting an address on the own network is refused (that is how an internet-facing installation is kept from being used
+      // to knock on the doors of its own network), and also other private and reserved addresses.
+      for (const p of [url, `http://169.254.169.254/s/${'a'.repeat(43)}`, `http://10.0.0.5/s/${'a'.repeat(43)}`, `http://[::1]:1/s/${'a'.repeat(43)}`]) {
+        const r = await meC.post('/api/lists/subscribe', { url: p });
+        assert.equal(r.status, 400, p);
+        assert.match(r.data.error, /own network|reserved/, p);
+      }
+      // A name that points to the own machine is refused when connecting: the other server does not even get the request.
+      const viaName = await meC.post('/api/lists/subscribe', { url: `http://localhost:${fakeSrv.address().port}/s/${'b'.repeat(43)}` });
+      assert.ok(viaName.status >= 400, JSON.stringify(viaName.data));
+      assert.equal(fakeHits, 0, 'no request reached the server on the own machine');
+      assert.equal(peekIn(c)('SELECT COUNT(*) AS n FROM lists')[0].n, 0, 'nothing is left behind');
+
+      // Add it: a list of their own with what is in it now (and the posters), that is not shared with anyone and does not hand out the link.
+      const r = await meB.post('/api/lists/subscribe', { url });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      const mineB = r.data.list;
+      assert.equal(mineB.name, 'Filmavond');
+      assert.deepEqual([mineB.mine, mineB.role, mineB.shared_count, mineB.link], [true, 'owner', 0, false]);
+      assert.deepEqual([mineB.subscribed.host, mineB.subscribed.by, mineB.subscribed.can_suggest, mineB.subscribed.ok, mineB.subscribed.pending], [new URL(a.base).host, 'Onno', true, true, 0]);
+      assert.equal('url' in mineB.subscribed, false);
+      const LB = `/api/lists/${mineB.id}`;
+      assert.deepEqual(titlesIn(await meB.get(LB)).sort(), ['movie:27205', 'movie:603']);
+      assert.equal((await meB.post('/api/lists/subscribe', { url })).status, 409, 'not twice');
+      assert.equal((await meB.post('/api/lists/subscribe', { url: `${url}/` })).status, 409, 'a slash at the end is the same link');
+      assert.equal((await meB.post(`${LB}/link`, {})).status, 409, 'a list that follows a link cannot be handed out through a link itself');
+      const all = JSON.stringify([(await meB.get('/api/lists')).data, (await meB.get(LB)).data, (await meB.get(`${LB}/updates`)).data]);
+      none(all, T, '/s/', `127.0.0.1:${new URL(a.base).port}/`);
+      assert.equal((await b.as((await b.post('/api/users', { name: 'Anna' })).data.id).get(LB)).status, 404);
+      const own = await meB.post('/api/lists', { name: 'Vrienden' });
+      const TB = (await meB.post(`/api/lists/${own.data.list.id}/link`, {})).data.link.token;
+      assert.equal((await meB.post('/api/lists/subscribe', { url: `${b.base}/s/${TB}` })).status, 409, 'the link of one of their own lists');
+
+      // The owner adds something and removes something: nothing happens to the other list until it is approved.
+      await meA.post(`${L}/items`, { type: 'tv', tmdb_id: 1399 });
+      await meA.post(`${L}/items`, { type: 'movie', tmdb_id: 603, on: false });
+      const ref = await meB.post(`${LB}/refresh`, {});
+      assert.equal(ref.status, 200, JSON.stringify(ref.data));
+      assert.deepEqual(ref.data.updates.map((u) => [u.op, u.type, u.tmdb_id, u.title]).sort(), [['add', 'tv', 1399, 'Game of Thrones'], ['remove', 'movie', 603, 'The Matrix']]);
+      assert.deepEqual([ref.data.checked.ok, ref.data.checked.pending], [true, 2]);
+      assert.deepEqual(titlesIn(await meB.get(LB)).sort(), ['movie:27205', 'movie:603'], 'nothing changed yet');
+      assert.equal(ref.data.list.subscribed.pending, 2);
+      assert.equal((await meB.post(`${LB}/refresh`, {})).data.updates.length, 2, 'checking again does not pile them up');
+      assert.equal((await meB.post(`${LB}/updates`, { action: 'weg' })).status, 400);
+      assert.equal((await b.as((await b.get('/api/users')).data.users[1].id).post(`${LB}/updates`, { action: 'accept' })).status, 404);
+      // Accept one, ignore the other: an ignored one stays as it is and does not come back.
+      const add = ref.data.updates.find((u) => u.op === 'add');
+      const del = ref.data.updates.find((u) => u.op === 'remove');
+      assert.equal((await meB.post(`${LB}/updates`, { action: 'accept', ids: [add.id] })).data.updates.length, 1);
+      assert.deepEqual(titlesIn(await meB.get(LB)).sort(), ['movie:27205', 'movie:603', 'tv:1399']);
+      assert.equal((await meB.post(`${LB}/updates`, { action: 'ignore', ids: [del.id] })).data.updates.length, 0);
+      assert.deepEqual(titlesIn(await meB.get(LB)).sort(), ['movie:27205', 'movie:603', 'tv:1399']);
+      const again = await meB.post(`${LB}/refresh`, {});
+      assert.deepEqual(again.data.updates, []);
+      assert.equal(again.data.list.subscribed.status, 'Up to date');
+      // Accepting a removal removes it from their list; "all" takes everything that is waiting.
+      await meA.post(`${L}/items`, { type: 'movie', tmdb_id: 27205, on: false });
+      await meA.post(`${L}/items`, { type: 'movie', tmdb_id: 155 });
+      const ref2 = await meB.post(`${LB}/refresh`, {});
+      assert.deepEqual(ref2.data.updates.map((u) => `${u.op}:${u.tmdb_id}`).sort(), ['add:155', 'remove:27205']);
+      assert.equal((await meB.post(`${LB}/updates`, { action: 'accept' })).data.updates.length, 0);
+      assert.deepEqual(titlesIn(await meB.get(LB)).sort(), ['movie:155', 'movie:603', 'tv:1399']);
+      // What the recipient took out themselves does not come back as an update, and what they put in themselves is no update either.
+      await meB.post(`${LB}/items`, { type: 'tv', tmdb_id: 1399, on: false });
+      await meB.post(`${LB}/items`, { type: 'movie', tmdb_id: 603, on: false });
+      assert.deepEqual((await meB.post(`${LB}/refresh`, {})).data.updates, [], 'removed by themselves: nothing to approve');
+
+      // What the recipient adds goes to the owner as a suggestion, from their own app, with the name of the user.
+      await meB.post(`${LB}/items`, { type: 'movie', tmdb_id: 4242 });
+      const got = await waitFor(async () => (await meA.get(`${L}/link`)).data.suggestions.find((q) => q.tmdb_id === 4242), 'the suggestion at the owner');
+      assert.deepEqual([got.via, got.who, got.title], ['app', 'Kees', 'New Movie']);
+      assert.equal(peekB('SELECT COUNT(*) AS n FROM list_outbound')[0].n, 0, 'delivered, so no longer waiting');
+      assert.equal((await meA.post(`${L}/suggestions/${got.id}`, { accept: true })).status, 200);
+      assert.equal((await meB.post(`${LB}/refresh`, {})).data.updates.length, 0, 'what they suggested and the owner approved is no news to them');
+      assert.equal(peekB('SELECT COUNT(*) AS n FROM list_remote_items WHERE tmdb_id = 4242')[0].n, 1);
+      // Adding and taking out again before it was sent: nothing is sent.
+      await meB.post(`${LB}/items`, { type: 'movie', tmdb_id: 4242, on: false });
+      assert.equal(peekB('SELECT COUNT(*) AS n FROM list_outbound')[0].n, 0);
+
+      // If the link is switched off: it is said in the list and the list stays as it is. A title that the recipient adds then goes nowhere.
+      await meA.del(`${L}/link`);
+      await meB.post(`${LB}/items`, { type: 'movie', tmdb_id: 4242 });
+      await new Promise((res) => setTimeout(res, 300));
+      assert.equal(peekB('SELECT COUNT(*) AS n FROM list_outbound')[0].n, 0, 'the owner has no link any more: nothing is kept waiting');
+      const gone = await meB.post(`${LB}/refresh`, {});
+      assert.equal(gone.status, 200);
+      assert.equal(gone.data.checked.ok, false);
+      assert.match(gone.data.checked.message, /no longer works/);
+      assert.deepEqual([gone.data.list.subscribed.ok, gone.data.list.subscribed.status], [false, gone.data.checked.message]);
+      assert.ok(titlesIn(await meB.get(LB)).includes('movie:155'), 'what they have stays');
+      const T2 = (await meA.post(`${L}/link`, {})).data.link.token;
+      assert.notEqual(T2, T);
+      assert.equal((await meB.post(`${LB}/refresh`, {})).data.checked.ok, false, 'the old link stays dead; a new link is a new list for them');
+
+      // Answers that are not right: another kind of answer, a newer format, an error, nothing at all. Each one a clear message, nothing left behind.
+      const fakeUrl = `${fakeBase}/s/${'b'.repeat(43)}`;
+      const lists0 = peekB('SELECT COUNT(*) AS n FROM lists')[0].n;
+      for (const [f, re] of [
+        [{ status: 200, body: '<html>hoi</html>' }, /not a list/],
+        [{ status: 200, body: { hallo: 1 } }, /not a list/],
+        [{ status: 200, body: { format: 99, name: 'X', items: [] } }, /newer version/],
+        [{ status: 500, body: {} }, /answered with an error \(500\)/],
+        [{ status: 404, body: {} }, /no longer works/],
+      ]) {
+        fake = f;
+        const rr = await meB.post('/api/lists/subscribe', { url: fakeUrl });
+        assert.ok(rr.status >= 400, JSON.stringify(f));
+        assert.match(rr.data.error, re);
+      }
+      assert.equal(peekB('SELECT COUNT(*) AS n FROM lists')[0].n, lists0, 'nothing is left behind');
+      // A list with strange contents: only valid titles, double ones once, the name and description cleaned.
+      fake = { status: 200, body: { format: 1, name: '  Gek\u202e \n lijstje  ', description: 'x'.repeat(900), by: 'Piet', can_suggest: false, items: [
+        { type: 'movie', tmdb_id: 603 }, { type: 'movie', tmdb_id: 603 }, { type: 'person', tmdb_id: 5 }, { type: 'tv', tmdb_id: -4 }, { type: 'tv', tmdb_id: 'x' }, null, 5, { type: 'tv', tmdb_id: 1399 }, { type: 'movie', tmdb_id: 424242 },
+      ] } };
+      const odd = await meB.post('/api/lists/subscribe', { url: fakeUrl });
+      assert.equal(odd.status, 200, JSON.stringify(odd.data));
+      assert.equal(odd.data.list.name, 'Gek lijstje');
+      assert.deepEqual(titlesIn(await meB.get(`/api/lists/${odd.data.list.id}`)).sort(), ['movie:603', 'tv:1399'], 'a title that TMDB does not know is left out');
+      assert.equal(odd.data.list.subscribed.can_suggest, false);
+      assert.equal(odd.data.list.description.length <= 500, true);
+      // A list that cannot receive suggestions: nothing is sent.
+      await meB.post(`/api/lists/${odd.data.list.id}/items`, { type: 'movie', tmdb_id: 155 });
+      assert.equal(peekB('SELECT COUNT(*) AS n FROM list_outbound')[0].n, 0);
+      // Letting go: deleting the list removes everything about the link, and the link is not in any answer or log.
+      assert.equal((await meB.del(`/api/lists/${odd.data.list.id}`)).status, 200);
+      assert.equal(peekB('SELECT COUNT(*) AS n FROM list_subscriptions WHERE list_id = ?', odd.data.list.id)[0].n, 0);
+      assert.equal((await meB.del(LB)).status, 200);
+      for (const tbl of ['list_subscriptions', 'list_remote_items', 'list_pending', 'list_outbound']) assert.equal(peekB(`SELECT COUNT(*) AS n FROM ${tbl}`)[0].n, 0, tbl);
+      for (const [app, me] of [[a, meA], [b, meB]]) {
+        const lines = (await me.get('/api/log')).data.entries.map((e) => e.message).join('\n');
+        none(lines, T, T2, TB, 'bbbbbbbbbbbbbbbb', 'Filmavond', 'Game of Thrones');
+        assert.ok(!app.log.join('').includes(T), 'not in the output of the server either');
+      }
+      assert.match((await meB.get('/api/log?area=app')).data.entries.map((e) => e.message).join('\n'), /A list from a link has been added/);
+    } finally {
+      fakeSrv.close();
+      await Promise.all([a.stop(), b.stop(), c.stop()]);
     }
   });
 

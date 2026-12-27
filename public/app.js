@@ -1174,8 +1174,164 @@
   // One line under the name of a list: whose it is and what you may do with it, or how many people you share it with.
   function shareLine(l) {
     if (!l.mine) return h('span', { class: 'lshare' }, t('From {owner} · {rights}', { owner: l.owner.name, rights: l.can_edit ? t('add to it together') : t('view only') }));
-    if (l.shared_count > 0) return h('span', { class: 'lshare' }, tn(l.shared_count, 'Shared with {n} person', 'Shared with {n} people'));
-    return null;
+    const bits = [];
+    if (l.subscribed) bits.push(t('From a link on {host}', { host: l.subscribed.host }));
+    if (l.subscribed?.pending > 0) bits.push(tn(l.subscribed.pending, '{n} update waiting', '{n} updates waiting'));
+    if (l.shared_count > 0) bits.push(tn(l.shared_count, 'Shared with {n} person', 'Shared with {n} people'));
+    if (l.link) bits.push(t('Link to share'));
+    if (l.suggestions > 0) bits.push(tn(l.suggestions, '{n} suggestion waiting', '{n} suggestions waiting'));
+    return bits.length ? h('span', { class: 'lshare' }, bits.join(' · ')) : null;
+  }
+
+  // The link of a list: for sending through Signal, WhatsApp or another messenger. Whoever has it sees the list and may suggest titles;
+  // the owner approves them here. Someone with an app of their own can add the list to it and then decides themselves what they take over.
+  function linkEditor(list, changed, close) {
+    const box = h('div', { class: 'sharebox' }, h('p', { class: 'note' }, t('Loading…')));
+    const err = h('p', { class: 'formerr', role: 'alert' });
+    let data = null;
+
+    const urlOf = () => `${data.base || location.origin}/s/${data.link.token}`;
+    const reload = (d) => { data = d; draw(); changed(d); };
+    const call = async (path, body, method) => {
+      err.textContent = '';
+      try {
+        reload(await api(`/api/lists/${list.id}/${path}`, body, method));
+      } catch (e) {
+        err.textContent = e.message;
+      }
+    };
+
+    function draw() {
+      if (!data.link) {
+        return fill(box,
+          h('p', { class: 'lead' }, t('Make a link that you send to someone through Signal, WhatsApp or another messenger. They see this list and can suggest titles; you decide what goes in. The link works for this list only and you can switch it off at any moment.')),
+          err,
+          h('div', { class: 'uact' },
+            h('button', { class: 'btn small primary', type: 'button', onclick: () => call('link', {}) }, t('Make a link')),
+            h('button', { class: 'btn small', type: 'button', onclick: close }, t('Close'))));
+      }
+      const field = h('input', { class: 'field', readonly: true, value: urlOf(), 'aria-label': t('Link'), onfocus: (e) => e.target.select() });
+      const copy = h('button', { class: 'btn small primary', type: 'button', onclick: async () => toast((await copyText(urlOf())) ? t('Link copied') : t("Copying doesn't work here. Select the link and copy it yourself."), null) }, t('Copy link'));
+      const send = navigator.share
+        ? h('button', { class: 'btn small', type: 'button', onclick: () => navigator.share({ title: list.name, text: t('A list for you: {name}', { name: list.name }), url: urlOf() }).catch(() => {}) }, t('Send…'))
+        : null;
+      const local = !data.base && /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|.*\.local$)/.test(location.hostname);
+      const sugg = data.suggestions.map((x) => h('li', { class: 'sugg' },
+        h('div', { class: 'sposter' }, x.poster ? img({ src: imgUrl(x.poster, 'w92'), alt: '', loading: 'lazy', decoding: 'async' }, () => h('span', { class: 'ph2' })) : h('span', { class: 'ph2' })),
+        h('div', { class: 'sinfo' },
+          h('b', {}, x.title || '?'),
+          h('small', {}, [x.year, x.type === 'tv' ? t('Series') : t('Movie'), x.who ? t('suggested by {name}', { name: x.who }) : t('suggested by someone'), x.via === 'app' ? t('(from their own app)') : null].filter(Boolean).join(' · '))),
+        h('div', { class: 'uact' },
+          h('button', { class: 'btn small primary', type: 'button', onclick: () => call(`suggestions/${x.id}`, { accept: true }) }, t('Add')),
+          h('button', { class: 'btn small', type: 'button', onclick: () => call(`suggestions/${x.id}`, { accept: false }) }, t('Decline')))));
+      fill(box,
+        h('p', { class: 'lead' }, t('Anyone who has this link sees this list and can suggest titles. Only send it to people you trust, and switch it off when you no longer need it.')),
+        local ? h('p', { class: 'note warn' }, t('You opened {app} with an address on your own network. People elsewhere cannot reach that. Open {app} through your public address, or set PUBLIC_URL in .env.')) : null,
+        h('div', { class: 'linkrow' }, field, copy, send),
+        h('div', { class: 'uact' },
+          h('button', { class: 'btn small', type: 'button', onclick: async () => {
+            if (await askYesNo({ title: t('Make a new link?'), text: t('The old link stops working at once. Send the new link to the people who should keep access.'), yes: t('New link'), no: t('Cancel') })) call('link', { renew: true });
+          } }, t('New link')),
+          h('button', { class: 'btn small', type: 'button', onclick: async () => {
+            if (await askYesNo({ title: t('Switch off the link?'), text: t('Nobody can use it any more, and suggestions that were waiting are gone.'), yes: t('Switch off'), no: t('Cancel') })) call('link', undefined, 'DELETE');
+          } }, t('Switch off the link')),
+          h('button', { class: 'btn small', type: 'button', onclick: close }, t('Close'))),
+        err,
+        data.suggestions.length ? h('h3', { class: 'fh' }, tn(data.suggestions.length, '{n} suggestion waiting', '{n} suggestions waiting')) : h('p', { class: 'note' }, t('No suggestions waiting.')),
+        h('ul', { class: 'suggs' }, sugg));
+    }
+    api(`/api/lists/${list.id}/link`).then((d) => { data = d; draw(); }).catch((e) => fill(box, h('p', { class: 'formerr' }, e.message), h('button', { class: 'btn small', type: 'button', onclick: close }, t('Close'))));
+    return box;
+  }
+
+  // A list that follows a link: where it comes from, and what changed at the other side. Nothing changes here until you accept it.
+  function followBox(list, changed) {
+    const sub = list.subscribed;
+    const box = h('div', { class: 'followbox' });
+    const err = h('p', { class: 'formerr', role: 'alert' });
+    let updates = [];
+    const when = sub.checked_at ? new Date(sub.checked_at).toLocaleString(i18n.locale, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null;
+
+    async function act(action, ids) {
+      err.textContent = '';
+      try {
+        const r = await api(`/api/lists/${list.id}/updates`, { action, ...(ids ? { ids } : {}) });
+        updates = r.updates;
+        changed();
+      } catch (e) {
+        err.textContent = e.message;
+      }
+    }
+    async function check(btn) {
+      btn.disabled = true;
+      err.textContent = '';
+      try {
+        const r = await api(`/api/lists/${list.id}/refresh`, {});
+        updates = r.updates;
+        if (r.checked && !r.checked.ok) err.textContent = r.checked.message;
+        changed();
+      } catch (e) {
+        err.textContent = e.message;
+        btn.disabled = false;
+      }
+    }
+    function draw() {
+      const check1 = h('button', { class: 'btn small', type: 'button' }, t('Check now'));
+      check1.addEventListener('click', () => check(check1));
+      const rows = updates.map((u) => h('li', { class: 'sugg' },
+        h('div', { class: 'sposter' }, u.poster ? img({ src: imgUrl(u.poster, 'w92'), alt: '', loading: 'lazy', decoding: 'async' }, () => h('span', { class: 'ph2' })) : h('span', { class: 'ph2' })),
+        h('div', { class: 'sinfo' }, h('b', {}, u.title || '?'),
+          h('small', {}, [u.year, u.op === 'add' ? t('added there') : t('removed there')].filter(Boolean).join(' · '))),
+        h('div', { class: 'uact' },
+          h('button', { class: 'btn small primary', type: 'button', onclick: () => act('accept', [u.id]) }, u.op === 'add' ? t('Add') : t('Remove')),
+          h('button', { class: 'btn small', type: 'button', onclick: () => act('ignore', [u.id]) }, t('Ignore')))));
+      fill(box,
+        h('p', { class: 'note' }, t('This list follows a link on {host}{by}. Changes over there only arrive here once you accept them. {suggest}', {
+          host: sub.host, by: sub.by ? ` (${sub.by})` : '',
+          suggest: sub.can_suggest ? t('What you add here is suggested to them.') : '',
+        })),
+        h('p', { class: `note${sub.ok === false ? ' warn' : ''}` }, [rows.length ? null : sub.status, when ? t('Checked {when}', { when }) : null].filter(Boolean).join(' · ')),
+        err,
+        rows.length ? h('div', {}, h('h3', { class: 'fh' }, tn(rows.length, '{n} update waiting', '{n} updates waiting')),
+          h('div', { class: 'uact' },
+            h('button', { class: 'btn small primary', type: 'button', onclick: () => act('accept') }, t('Accept all')),
+            h('button', { class: 'btn small', type: 'button', onclick: () => act('ignore') }, t('Ignore all'))),
+          h('ul', { class: 'suggs' }, rows)) : null,
+        h('div', { class: 'uact' }, check1));
+    }
+    const redraw = draw;
+    api(`/api/lists/${list.id}/updates`).then((r) => { updates = r.updates; redraw(); }).catch(() => redraw());
+    const oldChanged = changed;
+    changed = () => { redraw(); oldChanged(); };
+    draw();
+    return box;
+  }
+
+  // Add a list from a link of someone else.
+  function followForm(done, cancel) {
+    const err = h('p', { class: 'formerr', role: 'alert' });
+    const url = h('input', { class: 'field', id: 'f-url', type: 'url', placeholder: 'https://…/s/…', required: true, autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off' });
+    const go = h('button', { class: 'btn small primary', type: 'submit' }, t('Add list'));
+    const form = h('form', { class: 'lform' },
+      h('p', { class: 'lead' }, t('Paste the link that someone sent you. This list becomes a list of your own, with what is in it now. Changes over there only arrive once you accept them.')),
+      h('label', { class: 'lbl', for: 'f-url' }, t('Link'), url), err,
+      h('div', { class: 'uact' }, go, h('button', { class: 'btn small', type: 'button', onclick: cancel }, t('Cancel'))));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      err.textContent = '';
+      go.disabled = true;
+      go.textContent = t('Fetching…');
+      try {
+        const r = await api('/api/lists/subscribe', { url: url.value.trim() });
+        done(r.list);
+      } catch (x) {
+        err.textContent = x.message;
+        go.disabled = false;
+        go.textContent = t('Add list');
+      }
+    });
+    queueMicrotask(() => url.focus());
+    return form;
   }
 
   // The owner chooses whom they share a list with, and whether that person only looks or adds together.
@@ -1220,17 +1376,30 @@
     const tiles = h('div', { class: 'ltiles' });
     const msg = h('p', { class: 'note' }, t('Loading…'));
     const newBtn = h('button', { class: 'btn small', type: 'button', onclick: () => showForm() }, icon('plus', 14), t('New list'));
-    root.append(h('div', { class: 'lhead' }, h('h1', { class: 'h' }, t('Lists')), newBtn), slot, msg, tiles);
+    const followBtn = h('button', { class: 'btn small', type: 'button', onclick: () => showFollow() }, t('Add from a link'));
+    root.append(h('div', { class: 'lhead' }, h('h1', { class: 'h' }, t('Lists')), h('span', { class: 'lbtns' }, followBtn, newBtn)), slot, msg, tiles);
     let lists = [];
+
+    function showFollow() {
+      newBtn.hidden = true;
+      followBtn.hidden = true;
+      const close = () => { slot.replaceChildren(); newBtn.hidden = false; followBtn.hidden = false; draw(); };
+      slot.replaceChildren(followForm((l) => {
+        toast(t('List “{name}” added', { name: l.name }));
+        location.hash = `lists/${l.id}`;
+      }, close));
+    }
 
     function showForm() {
       newBtn.hidden = true;
+      followBtn.hidden = true;
       slot.replaceChildren(listForm(null, (l) => {
         slot.replaceChildren();
         newBtn.hidden = false;
+        followBtn.hidden = false;
         toast(t('List “{name}” created', { name: l.name }));
         load();
-      }, () => { slot.replaceChildren(); newBtn.hidden = false; draw(); }));
+      }, () => { slot.replaceChildren(); newBtn.hidden = false; followBtn.hidden = false; draw(); }));
     }
 
     const tile = (l) => h('a', { class: 'ltile', href: `#lists/${l.id}` },
@@ -1317,6 +1486,7 @@
     const perm = { canEdit: true, shared: false };
     let confirming = false;
     let sharing = false;
+    let linking = false;
 
     function drawHeader(l) {
       const back = h('a', { class: 'back', href: '#lists' }, t('← All lists'));
@@ -1324,6 +1494,8 @@
       perm.canEdit = l.can_edit;
       perm.shared = !l.mine || l.shared_count > 0;
       const by = shareLine(l);
+      const linkBox = linking && l.mine && !l.subscribed ? linkEditor(l, (d) => { l.link = !!d.link; l.suggestions = d.suggestions.length; refreshCards(); }, () => { linking = false; drawHeader(l); }) : null;
+      const followed = l.subscribed ? followBox(l, () => refreshCards()) : null;
       const sharedBox = sharing ? shareEditor(l, (u, n) => {
         sharing = false;
         drawHeader(u);
@@ -1356,8 +1528,9 @@
         const edit = h('button', { class: 'btn small', type: 'button', onclick: () => {
           header.replaceChildren(back, listForm(l, (u) => { drawHeader(u); toast(t('Saved')); }, () => drawHeader(l)));
         } }, t('Edit'));
-        const share = h('button', { class: 'btn small', type: 'button', 'aria-expanded': String(sharing), onclick: () => { sharing = !sharing; drawHeader(l); } }, icon('plus', 14), t('Share'));
-        actions = [share, edit, del];
+        const share = h('button', { class: 'btn small', type: 'button', 'aria-expanded': String(sharing), onclick: () => { sharing = !sharing; linking = false; drawHeader(l); } }, icon('plus', 14), t('Share'));
+        const link = l.subscribed ? null : h('button', { class: 'btn small', type: 'button', 'aria-expanded': String(linking), onclick: () => { linking = !linking; sharing = false; drawHeader(l); } }, t('Link'));
+        actions = [share, link, edit, del];
       } else {
         const leave = h('button', { class: 'btn small', type: 'button' }, confirming ? t('Sure? Leave the list') : t('Leave list'));
         leave.addEventListener('click', async () => {
@@ -1386,7 +1559,7 @@
         by,
         l.description ? h('p', { class: 'ldescfull' }, l.description) : null,
         h('div', { class: 'lactions' }, actions),
-        sharedBox);
+        sharedBox, linkBox, followed);
     }
     drawHeader(null);
 
@@ -1734,11 +1907,151 @@
     }
   }
 
+  /* ---- profile pictures ---- */
+
+  // Our own icons for a profile picture, 24 x 24, drawn in the ink colour on a coloured circle. "cut" is the colour of the circle itself
+  // (used for eyes and windows). The names are the same as in src/avatars.js.
+  const AV_ICONS = {
+    star: '<path d="M12 2.8l2.7 5.9 6.4.7-4.8 4.3 1.4 6.3L12 16.7 6.3 20l1.4-6.3L2.9 9.4l6.4-.7z"/>',
+    moon: '<path d="M20 14.6A8.6 8.6 0 0 1 9.4 4a8.6 8.6 0 1 0 10.6 10.6z"/>',
+    sun: '<circle cx="12" cy="12" r="4.4"/><path class="ln" d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/>',
+    heart: '<path d="M12 20.6s-8.2-4.9-8.2-10.6A4.7 4.7 0 0 1 12 7.2a4.7 4.7 0 0 1 8.2 2.8c0 5.7-8.2 10.6-8.2 10.6z"/>',
+    bolt: '<path d="M13.6 2.4L5 13.6h6l-1 8 8.6-11.2h-6z"/>',
+    leaf: '<path d="M4.5 19.5C3.4 11 8.6 4.4 20 4c.6 10.6-5 16.7-13 15.5z"/><path class="cut" d="M5 19.2C8.5 13.5 12 10.5 16 8.4"/>',
+    cloud: '<path d="M7.2 18.6a4.6 4.6 0 0 1-.7-9.1A6 6 0 0 1 18.2 9.7a4.5 4.5 0 0 1-.6 8.9z"/>',
+    flame: '<path d="M12 2.4c.5 3.3 5.9 6.1 5.9 11.4a5.9 5.9 0 0 1-11.8 0c0-2 1-3.5 2-4.5.2 1.4.9 2.3 1.7 2.7C9.6 8.4 10.4 5 12 2.4z"/>',
+    mountain: '<path d="M2.4 19.6L9.4 6.8l4.2 7.4 2.6-3.6 5.4 9z"/>',
+    wave: '<path class="ln" d="M3 9.2c2.2-2.2 4.3-2.2 6 0s3.8 2.2 6 0 4.3-2.2 6 0M3 15.2c2.2-2.2 4.3-2.2 6 0s3.8 2.2 6 0 4.3-2.2 6 0"/>',
+    clapper: '<path d="M4 10.2h16v9.6H4z"/><path d="M3.8 4.6L19.4 2.8l.8 4.8-15.6 1.8z"/><path class="cut" d="M8.8 4.1l1.6 3.6M13.6 3.6l1.6 3.6"/>',
+    ticket: '<path d="M3 7.4h18v3.3a1.75 1.75 0 0 0 0 3.6v3.3H3v-3.3a1.75 1.75 0 0 0 0-3.6z"/><path class="cut" d="M14.5 8.5v1.6M14.5 11.2v1.6M14.5 13.9v1.6"/>',
+    cat: '<path d="M4.4 4.2l5.2 3.3h4.8l5.2-3.3v8.6a7.6 7.6 0 0 1-15.2 0z"/><circle class="eye" cx="9" cy="12.6" r="1.4"/><circle class="eye" cx="15" cy="12.6" r="1.4"/><path class="eye" d="M11 15.4h2l-1 1.2z"/>',
+    owl: '<path d="M4.8 5.6l3.6 2.2h7.2l3.6-2.2v9.6a7.2 7.2 0 0 1-14.4 0z"/><circle class="eye" cx="8.9" cy="11.6" r="2.7"/><circle class="eye" cx="15.1" cy="11.6" r="2.7"/><circle cx="8.9" cy="11.6" r="1.1"/><circle cx="15.1" cy="11.6" r="1.1"/><path class="eye" d="M12 13.6l-1.4 2.3h2.8z"/>',
+    fish: '<path d="M2.6 12c3.2-5 8.4-6.2 12.4-3.4L21 5.8v12.4l-6-2.8C11 18.2 5.8 17 2.6 12z"/><circle class="eye" cx="8" cy="11.2" r="1.2"/>',
+    rocket: '<path d="M12 2.4c3.8 2.7 5.2 6.7 4.6 11.3H7.4C6.8 9.1 8.2 5.1 12 2.4z"/><path d="M7.4 11.6L4.4 15.4l.4 3.8 3.8-1.6zM16.6 11.6l3 3.8-.4 3.8-3.8-1.6z"/><circle class="eye" cx="12" cy="9" r="1.9"/><path d="M10.4 15.6h3.2L12 21.4z"/>',
+    planet: '<circle cx="12" cy="12" r="6"/><ellipse class="cut wide" cx="12" cy="12" rx="10" ry="3.6" transform="rotate(-20 12 12)"/><ellipse class="ln thin" cx="12" cy="12" rx="10" ry="3.6" transform="rotate(-20 12 12)"/>',
+    headphones: '<path class="ln" d="M5 15v-3a7 7 0 0 1 14 0v3"/><rect x="3.4" y="13.6" width="4.8" height="7.2" rx="2"/><rect x="15.8" y="13.6" width="4.8" height="7.2" rx="2"/>',
+    tv: '<rect x="3" y="6.6" width="18" height="12.4" rx="2.4"/><rect class="eye" x="5.4" y="9" width="13.2" height="7.6" rx="1.2"/><path class="ln" d="M8 3l4 3.4L16 3"/>',
+    crown: '<path d="M3.4 18.6l-1.2-11 5.2 4.2L12 4.2l4.6 7.6 5.2-4.2-1.2 11z"/>',
+  };
+  const AV_NAMES = Object.keys(AV_ICONS);
+  const AV_COLORS = 6; // the same six as .av.c0 to .av.c5 in style.css
+  const hueOf = (name) => [...String(name || '')].reduce((n, c) => n + c.charCodeAt(0), 0) % AV_COLORS;
+  const avSvg = (key) => `<svg viewBox="0 0 24 24" aria-hidden="true">${AV_ICONS[key]}</svg>`;
+
+  // The round picture of a user: an uploaded picture, one of our icons, or the first letter on a colour that comes from the name.
+  function avatarEl(u, size = 40, extra = '') {
+    const el = h('span', { class: `av${extra ? ` ${extra}` : ''}`, 'aria-hidden': 'true' });
+    el.style.setProperty('--s', `${size}px`);
+    paintAvatar(el, u);
+    return el;
+  }
+  function paintAvatar(el, u) {
+    const a = String(u?.avatar || '');
+    let color = hueOf(u?.name);
+    el.textContent = '';
+    if (a.startsWith('img:') && u?.id) {
+      el.append(h('img', { src: `/api/avatar/${u.id}?v=${encodeURIComponent(a.slice(4))}`, alt: '', draggable: 'false' }));
+    } else if (a.startsWith('icon:') && AV_ICONS[a.split(':')[1]]) {
+      const [, key, c] = a.split(':');
+      color = Math.min(AV_COLORS - 1, Math.max(0, Number(c) || 0));
+      el.innerHTML = avSvg(key); // our own fixed drawings, never text from someone else
+    } else {
+      el.textContent = String(u?.name || '?').trim().slice(0, 1).toUpperCase() || '?';
+    }
+    el.className = el.className.replace(/\bc\d\b/g, '').trim();
+    el.classList.add(`c${color}`);
+  }
+
+  // Choosing a profile picture: an icon with a colour, the standard picture, or (not on a TV) a picture of your own.
+  function avatarPicker(u, onChange = () => {}) {
+    const cur = { avatar: u.avatar || '' };
+    const preview = avatarEl({ ...u, avatar: cur.avatar }, 64);
+    const err = h('p', { class: 'formerr', role: 'alert' });
+    let color = cur.avatar.startsWith('icon:') ? Number(cur.avatar.split(':')[2]) || 0 : hueOf(u.name);
+    const grid = h('div', { class: 'avgrid', role: 'group', 'aria-label': t('Icons') });
+    const swatches = h('div', { class: 'avcolors', role: 'group', 'aria-label': t('Colour') });
+
+    const repaint = () => {
+      paintAvatar(preview, { ...u, avatar: cur.avatar });
+      const key = cur.avatar.startsWith('icon:') ? cur.avatar.split(':')[1] : null;
+      for (const b of grid.children) {
+        b.setAttribute('aria-pressed', String(b.dataset.key === key));
+        b.className = `avopt c${color}`;
+      }
+      for (const b of swatches.children) b.setAttribute('aria-pressed', String(Number(b.dataset.c) === color && !!key));
+      standard.setAttribute('aria-pressed', String(!cur.avatar));
+    };
+    async function save(body) {
+      err.textContent = '';
+      try {
+        const r = await api(`/api/users/${u.id}/avatar`, body, 'PUT');
+        cur.avatar = r.avatar || '';
+        u.avatar = cur.avatar;
+        repaint();
+        await refreshUsers();
+        onChange(r.avatar);
+      } catch (e) {
+        err.textContent = e.message;
+      }
+    }
+    for (const key of AV_NAMES) {
+      const b = h('button', { class: 'avopt', type: 'button', 'data-key': key, 'aria-label': key, 'aria-pressed': 'false' });
+      b.innerHTML = avSvg(key);
+      b.addEventListener('click', () => save({ kind: 'icon', icon: key, color }));
+      grid.append(b);
+    }
+    for (let c = 0; c < AV_COLORS; c++) {
+      const b = h('button', { class: `avsw c${c}`, type: 'button', 'data-c': String(c), 'aria-label': t('Colour {n}', { n: c + 1 }), 'aria-pressed': 'false' });
+      b.addEventListener('click', () => {
+        color = c;
+        if (cur.avatar.startsWith('icon:')) save({ kind: 'icon', icon: cur.avatar.split(':')[1], color });
+        else repaint();
+      });
+      swatches.append(b);
+    }
+    const standard = h('button', { class: 'btn', type: 'button', 'aria-pressed': 'false', onclick: () => save({ kind: 'default' }) }, t('Standard picture'));
+
+    // Your own picture: the browser makes it a square of 256 x 256 first, so that it stays small. Not on a TV (no file picker there).
+    let upload = null;
+    if (!isTvMode()) {
+      const file = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: true });
+      file.addEventListener('change', async () => {
+        const f = file.files?.[0];
+        file.value = '';
+        if (!f) return;
+        err.textContent = '';
+        try {
+          if (f.size > 15 * 1024 * 1024) throw new Error(t('This file is too large to use.'));
+          const dataUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error(t('The file could not be read'))); r.readAsDataURL(f); });
+          const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error(t('Choose a png, jpeg or webp picture'))); i.src = dataUrl; });
+          const side = Math.min(img.naturalWidth, img.naturalHeight);
+          if (!side) throw new Error(t('Choose a png, jpeg or webp picture'));
+          const cv = document.createElement('canvas');
+          cv.width = 256;
+          cv.height = 256;
+          cv.getContext('2d').drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 256, 256);
+          let out = cv.toDataURL('image/webp', 0.85);
+          if (!out.startsWith('data:image/webp')) out = cv.toDataURL('image/jpeg', 0.85); // an older browser cannot make webp
+          await save({ kind: 'image', data: out.slice(out.indexOf(',') + 1) });
+        } catch (e) {
+          err.textContent = e.message;
+        }
+      });
+      upload = [h('button', { class: 'btn', type: 'button', onclick: () => file.click() }, t('Upload a picture')), file];
+    }
+
+    repaint();
+    return h('div', { class: 'avpick' },
+      h('div', { class: 'avcur' }, preview, h('div', { class: 'avact' }, standard, upload)),
+      grid, swatches, err);
+  }
+
   function renderUser() {
     const lbl = $('#userlabel');
     const name = S.me?.name || '';
     lbl.hidden = !name;
-    lbl.textContent = name;
+    lbl.replaceChildren(...(name ? [avatarEl(S.me, 30), h('span', { class: 'wname' }, name)] : []));
+    lbl.setAttribute('aria-label', name ? `${t('My account')}: ${name}` : t('My account'));
   }
 
   // Who am I? The server determines that from the session (or the proxy header). The administrator also sees all users.
@@ -1801,25 +2114,6 @@
   }
 
   /* ----------------------------------- logging in and own account ----------------------------------- */
-
-  function copyText(text) {
-    try {
-      if (navigator.clipboard?.writeText && window.isSecureContext) {
-        navigator.clipboard.writeText(text);
-        return true;
-      }
-    } catch { /* fall back on the old way */ }
-    const ta = h('textarea', { 'aria-hidden': 'true', readonly: true, style: 'position:fixed;top:0;left:0;opacity:0' });
-    ta.value = text;
-    document.body.append(ta);
-    ta.select();
-    let ok = false;
-    try {
-      ok = document.execCommand('copy');
-    } catch { /* no access to the clipboard */ }
-    ta.remove();
-    return ok;
-  }
 
   // An input field with a label. For passwords: autocomplete 'current-password' or 'new-password', so that a password manager helps.
   function inputRow(id, label, o = {}) {
@@ -1903,13 +2197,12 @@
     }
 
     function drawPick() {
-      const hue = (name) => [...name].reduce((n, c) => n + c.charCodeAt(0), 0) % 6;
-      const tile = (name, sub, letter, onclick, cls) => h('button', { class: `ptile${cls ? ` ${cls}` : ''}`, type: 'button', onclick },
-        h('span', { class: `pavatar${cls === 'more' ? '' : ` c${hue(name)}`}`, 'aria-hidden': 'true' }, letter),
+      const tile = (name, sub, letter, onclick, cls, who) => h('button', { class: `ptile${cls ? ` ${cls}` : ''}`, type: 'button', onclick },
+        cls === 'more' ? h('span', { class: 'pavatar', 'aria-hidden': 'true' }, letter) : avatarEl(who || { name }, 76),
         h('span', { class: 'pname' }, name), sub ? h('small', {}, sub) : null);
       card(t("Who's watching?"), tvp.list.length ? null : t('Log in once with your name and password. After that you only choose your profile here.'),
         h('div', { class: 'pickgrid' },
-          tvp.list.map((p) => tile(p.name, p.needs_code ? t('with a code from your phone') : null, p.name.trim().charAt(0).toUpperCase(), () => choose(p))),
+          tvp.list.map((p) => tile(p.name, p.needs_code ? t('with a code from your phone') : null, p.name.trim().charAt(0).toUpperCase(), () => choose(p), '', p)),
           tile(t('Other user'), null, '+', () => { screen = 'login'; draw(); }, 'more')),
         h('p', { class: 'formerr', role: 'alert' }, tvp.err));
     }
@@ -2096,6 +2389,7 @@
 
     append(box, [
       rights.length ? h('div', { class: 'pills' }, rights) : null,
+      h('div', { class: 'urow' }, h('h3', { class: 'fh' }, t('Profile picture')), avatarPicker(me)),
       h('div', { class: 'urow' }, h('h3', { class: 'fh' }, t('My details')), profile),
       accounts ? h('div', { class: 'urow' }, h('h3', { class: 'fh' }, t('Password')), change) : null,
       accounts ? h('div', { class: 'fbtn' },
@@ -2514,6 +2808,21 @@
       const canReq = (S.cfg.radarr || S.cfg.sonarr) ? h('input', { type: 'checkbox', id: 'f-creq', checked: u ? u.can_request : false }) : null;
       const offBox = u ? h('input', { type: 'checkbox', id: 'f-off', checked: !!u.disabled, disabled: isMe }) : null;
 
+      // A new user can begin as a copy of someone: lists, watch status, settings and connections (also the IPTV of their own). The fields
+      // for the connections below then stay empty unless you fill them in.
+      const copy = !u && S.users.length
+        ? h('select', { class: 'field', id: 'f-copy' },
+          [h('option', { value: '' }, t('Nobody, start empty')), ...S.users.map((x) => h('option', { value: String(x.id) }, x.name))])
+        : null;
+      const copyNote = copy ? h('span', { class: 'hint', hidden: true }, t('Lists, watch status, settings and connections are copied (Plex, Jellyfin and your own IPTV). Kodi\'s watch status stays with the original, and the new user is an ordinary user unless you tick Admin below.')) : null;
+      if (copy) {
+        copy.addEventListener('change', () => {
+          copyNote.hidden = !copy.value;
+          // Write back, Kodi and rights come from the original: those boxes do nothing while you copy.
+          for (const box of [wb, kodi, canKodi, canReq]) if (box) box.disabled = !!copy.value;
+        });
+      }
+
       const submit = h('button', { class: 'btn primary', type: 'submit' }, u ? t('Save') : t('Add'));
       const cancel = h('button', { class: 'btn', type: 'button', onclick: () => { ST.editing = null; draw(); } }, t('Cancel'));
 
@@ -2548,6 +2857,8 @@
 
       const form = h('form', { class: 'uform' },
         h('label', { class: 'lbl', for: 'f-name' }, t('Name'), name),
+        copy ? h('label', { class: 'lbl', for: 'f-copy' }, t('Begin with a copy of'), copy, copyNote) : null,
+        u ? h('div', { class: 'lbl' }, h('span', {}, t('Profile picture')), avatarPicker(u)) : null,
         h('div', { class: 'lbl' },
           h('label', { for: 'f-token' }, t('Plex token')),
           token,
@@ -2575,11 +2886,16 @@
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
         err.textContent = '';
-        const body = { name: name.value.trim(), writeback: wb.checked };
-        if (kodi) body.kodi = kodi.checked;
+        const copying = !!copy?.value;
+        const body = { name: name.value.trim() };
+        if (copying) body.copy_from = Number(copy.value); // writeback, Kodi and rights then come from the original
+        else {
+          body.writeback = wb.checked;
+          if (kodi) body.kodi = kodi.checked;
+          if (canKodi) body.can_kodi = canKodi.checked;
+          if (canReq) body.can_request = canReq.checked;
+        }
         if (!isMe) body.role = adminBox.checked ? 'admin' : 'user';
-        if (canKodi) body.can_kodi = canKodi.checked;
-        if (canReq) body.can_request = canReq.checked;
         if (offBox && !isMe) body.disabled = offBox.checked;
         if (token.value.trim()) body.plex_token = token.value.trim();
         else if (clear?.checked) body.plex_token = '';
@@ -2614,7 +2930,7 @@
         h('div', { class: 'thecode' }, c.code),
         h('p', { class: 'hint' }, t('Valid until {until}. {name} chooses “I received a code” when logging in and then a password of their own.', { until, name: u.name })),
         h('div', { class: 'fbtn' },
-          h('button', { class: 'btn', type: 'button', onclick: () => toast(copyText(text) ? t('Copied, with instructions') : t("Copying doesn't work here. Select the code and copy it yourself."), null) }, t('Copy with instructions')),
+          h('button', { class: 'btn', type: 'button', onclick: async () => toast((await copyText(text)) ? t('Copied, with instructions') : t("Copying doesn't work here. Select the code and copy it yourself."), null) }, t('Copy with instructions')),
           h('button', { class: 'btn', type: 'button', onclick: () => { ST.codes.delete(u.id); draw(); } }, t('Done, hide the code'))));
     }
 
@@ -2651,7 +2967,7 @@
       renderResult(u.id);
       return h('li', { class: 'urow' },
         h('div', { class: 'uhead' },
-          h('span', { class: 'avatar', 'aria-hidden': 'true' }, u.name.slice(0, 1).toUpperCase()),
+          avatarEl(u, 40),
           h('div', { class: 'uname' },
             h('div', {}, h('b', {}, u.name), me ? h('span', { class: 'you' }, t('active')) : null),
             links.length ? h('div', { class: 'pills' }, links) : h('small', {}, t('Not linked to Plex or Jellyfin, track manually only.'))),
@@ -2944,7 +3260,9 @@
   }
   function syncTabsHeight() {
     const wrap = $('#tabwrap');
-    if (wrap) document.documentElement.style.setProperty('--tabs-h', `${wrap.offsetHeight}px`);
+    // With a second row the main tabs scroll away: only that row stays at the top, so sticky headings stay under it.
+    const bar = wrap && wrap.classList.contains('has-sub') ? $('#subtabs') : wrap;
+    if (bar) document.documentElement.style.setProperty('--tabs-h', `${bar.offsetHeight}px`);
   }
 
   function renderView() {
@@ -3372,18 +3690,58 @@
     return sourceRow('Plex', p.exact ? null : t('This episode is not on Plex; this opens the series.'), open, sourceLink('Plex Web', p.web_url, open ? 'btn' : 'btn primary'));
   }
 
+  // The Jellyfin apps cannot open a title through a link. What does work: the server tells the open app what to play (like a remote
+  // does). On the phone or TV app we first bring Jellyfin to the front, and the server waits until the app shows up.
+  const JELLYFIN_APPS = {
+    tv: { name: 'Jellyfin', packages: ['org.jellyfin.androidtv', 'org.jellyfin.mobile'], deep_link: null, fallback_url: null },
+    phone: { name: 'Jellyfin', packages: ['org.jellyfin.mobile', 'org.jellyfin.androidtv'], deep_link: null, fallback_url: null },
+  };
+  async function playOnJellyfin(x) {
+    const device = APP ? (isTvMode() ? 'tv' : 'phone') : '';
+    const body = { type: x.type, tmdb_id: x.tmdb_id, device, ...(x.target ? { season: x.target.season, episode: x.target.episode } : {}) };
+    if (APP) {
+      let res = '';
+      try {
+        res = String(APP.open(JSON.stringify(JELLYFIN_APPS[device])));
+      } catch (e) {
+        res = `error:${e.message}`;
+      }
+      if (res === 'missing') throw new Error(isTvMode() ? t('Jellyfin is not on this TV.') : t('Jellyfin is not on this phone.'));
+      body.wait = true;
+    }
+    return api('/api/jellyfin/play', body);
+  }
+
   function jellyfinRow(x) {
     const j = x.jellyfin;
     if (!j) return null;
     if (j.error) return sourceRow('Jellyfin', j.error);
-    const hint = [!j.exact && t('This episode is not on Jellyfin; this opens the series.'), APP && t('The Jellyfin app cannot open a title. Search for {v1}.', { v1: looking(x) })].filter(Boolean).join(' ');
-    const open = APP
+    const hint = [!j.exact && t('This episode is not on Jellyfin; this opens the series.'), APP && !j.play && t('The Jellyfin app cannot open a title. Search for {v1}.', { v1: looking(x) })].filter(Boolean).join(' ');
+    const open = APP && !j.play
       ? h('button', {
         class: 'btn', type: 'button',
         onclick: () => openNative({ name: 'Jellyfin', packages: [j.app.package], deep_link: null, fallback_url: j.web_url }, looking(x)),
       }, t('Jellyfin app'))
       : null;
-    return sourceRow('Jellyfin', hint || null, sourceLink('Jellyfin Web', j.web_url, APP ? 'btn' : 'btn primary'), open);
+    let play = null;
+    if (j.play) {
+      const label = !APP ? t('Play in Jellyfin') : isTvMode() ? t('Play on this TV in Jellyfin') : t('Play in the Jellyfin app');
+      play = h('button', { class: 'btn primary', type: 'button', title: t('Tells the open Jellyfin app what to play') }, label);
+      play.addEventListener('click', async () => {
+        play.disabled = true;
+        try {
+          const r = await playOnJellyfin(x);
+          toast(r.position_ms > 0
+            ? t('{label} is playing in Jellyfin on {device}, resuming at {time}', { label: r.label, device: r.device, time: hms(r.position_ms) })
+            : t('{label} is playing in Jellyfin on {device}', { label: r.label, device: r.device }));
+        } catch (e) {
+          toast(e.message, 'error');
+        } finally {
+          play.disabled = false;
+        }
+      });
+    }
+    return sourceRow('Jellyfin', hint || null, play, sourceLink('Jellyfin Web', j.web_url, APP || play ? 'btn' : 'btn primary'), open);
   }
 
   // Kodi is controlled from the server: the app tells Kodi what to play. One row per Kodi that is set up (id = 'kodi', 'kodi2', ...).
@@ -4171,6 +4529,42 @@
 
   // On a phone the search field is a button in the header that unfolds the field (see style.css); from 720 px wide the field is always
   // there.
+  // A question with two buttons that stays until it is answered. Resolves to true for "yes". Escape and Back mean "no". Focus starts on
+  // "yes" (an OK on the remote control is the natural second press), but a press that is still on its way (key repeat) is ignored for a
+  // moment so that it can never answer by accident.
+  function askYesNo({ title, text, yes, no }) {
+    return new Promise((resolve) => {
+      if ($('#dlg')) return resolve(false);
+      const opener = document.activeElement;
+      const since = Date.now();
+      const onKey = (e) => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        close(false);
+      };
+      function close(answer) {
+        document.removeEventListener('keydown', onKey, true);
+        wrap.remove();
+        $('#shell').inert = false;
+        try { opener?.focus?.({ preventScroll: true }); } catch { /* the button is gone */ }
+        resolve(answer);
+      }
+      const yesBtn = h('button', { class: 'btn primary', type: 'button', onclick: () => { if (Date.now() - since > 450) close(true); } }, yes);
+      const noBtn = h('button', { class: 'btn', type: 'button', onclick: () => close(false) }, no);
+      const wrap = h('div', { id: 'dlg', class: 'qwrap' },
+        h('div', { class: 'qscrim', onclick: () => close(false) }),
+        h('div', { class: 'qmenu dlgbox', role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'dlgt', 'aria-describedby': text ? 'dlgd' : null },
+          h('h2', { id: 'dlgt', class: 'qt' }, title),
+          text ? h('p', { id: 'dlgd', class: 'qs' }, text) : null,
+          h('div', { class: 'dlgbtns' }, noBtn, yesBtn)));
+      document.body.append(wrap);
+      $('#shell').inert = true;
+      document.addEventListener('keydown', onKey, true);
+      yesBtn.focus({ preventScroll: true });
+    });
+  }
+
   function wireSearchAndExit() {
     $('#searchico').replaceChildren(icon('search', 20));
     $('#exitico').replaceChildren(icon('power', 20));
@@ -4201,24 +4595,34 @@
         btn.focus();
       }
     });
-    // Quit: only in the Android app (from 1.5.0). One tap asks for confirmation, the second tap closes the app.
+    // Quit: only in the Android app (from 1.5.0). The button asks first, in a question that stays until you answer it (a timed second tap
+    // was too easy to miss, on the TV above all). If the app is still there a moment after the command, we say so.
     const exit = $('#exitbtn');
     if (APP && typeof APP.exit === 'function') {
       exit.hidden = false;
-      let timer = null;
-      exit.addEventListener('click', () => {
-        if (exit.classList.contains('confirm')) {
-          clearTimeout(timer);
-          try { APP.exit(); } catch { /* the app does not close itself: then everything stays as it was */ }
+      exit.addEventListener('click', async () => {
+        const yes = await askYesNo({
+          title: t('Quit {app}?'),
+          text: t('The app closes completely. You can start it again from your apps.'),
+          yes: t('Quit'),
+          no: t('Cancel'),
+        });
+        if (!yes) return;
+        try {
+          APP.exit();
+        } catch (e) {
+          toast(t('Quitting failed: {v1}', { v1: appText(e.message) }), 'error');
           return;
         }
-        exit.classList.add('confirm');
-        exit.setAttribute('aria-label', t('Tap again to quit'));
-        toast(t('Tap the button again to quit {app}.'));
-        timer = setTimeout(() => { exit.classList.remove('confirm'); exit.setAttribute('aria-label', t('Quit')); }, 4000);
+        setTimeout(() => {
+          if (!document.hidden) toast(t('The app did not close. Close it with the Home button or from the list of recent apps.'), 'error');
+        }, 2500);
       });
     }
-    try { new ResizeObserver(syncTabsHeight).observe($('#tabwrap')); } catch { /* without ResizeObserver the pass at every view suffices */ }
+    try {
+      const ro = new ResizeObserver(syncTabsHeight);
+      for (const el of [$('#tabwrap'), $('.tabs'), $('#subtabs')]) ro.observe(el);
+    } catch { /* without ResizeObserver the pass at every view suffices */ }
   }
 
   function wire() {

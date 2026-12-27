@@ -20,7 +20,7 @@
   window.whatshitBack = function () {
     const drawer = $('#drawer');
     const panel = $('#syncpanel');
-    const open = (drawer && drawer.classList.contains('on')) || (panel && !panel.hidden) || $('#qmenu');
+    const open = (drawer && drawer.classList.contains('on')) || (panel && !panel.hidden) || $('#qmenu') || $('#dlg');
     if (!open) return false;
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     return true;
@@ -92,7 +92,7 @@
   // If the detail panel is open, the focus stays in it. If the sync menu is open and the focus is in it (or on the Sync button), the arrows
   // stay there too: otherwise you lose the "Sync now" button behind the tabs. Otherwise the whole page is the playing field.
   function scope() {
-    const menu = $('#qmenu'); // the long-press menu (app.js) keeps the focus to itself
+    const menu = $('#qmenu') || $('#dlg'); // the long-press menu and the yes/no question (app.js) keep the focus to themselves
     if (menu) return menu;
     const drawer = $('#drawer');
     if (drawer && drawer.classList.contains('on')) return drawer;
@@ -200,7 +200,15 @@
         else if (next) target = best(list.filter((el) => zoneOf(el) === next), cur, dir);
       }
     }
-    if (target && usable(target)) focusOn(target);
+    if (target && usable(target)) {
+      const from = cur ? zoneOf(cur) : null;
+      focusOn(target);
+      // Whoever goes to the sections (second row of tabs) sees the main tabs slide out of view: the page scrolls until the row with the
+      // sections is at the top. Going back up (to the tabs) scrolls them back into view by itself.
+      if (root === document.body && zoneOf(target) === 'sub' && (from === 'tabs' || from === 'head')) {
+        $('#subtabs')?.scrollIntoView?.({ block: 'start', inline: 'nearest', behavior: calm ? 'smooth' : 'auto' });
+      }
+    }
     return true; // even without a target we swallow the key, so that the page does not start scrolling by itself
   }
 

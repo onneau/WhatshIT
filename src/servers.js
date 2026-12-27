@@ -284,6 +284,23 @@ export function createJellyfin(conf) {
       return out;
     },
 
+    // The Jellyfin apps that are open and can be controlled from here (a phone, a TV). A closed app no longer has a connection, so it drops
+    // out by itself. Newest activity first.
+    async sessions(userId) {
+      const list = (await call('/Sessions')) || [];
+      return list
+        .filter((s) => s.SupportsRemoteControl && s.IsActive !== false && (!userId || s.UserId === userId))
+        .map((s) => ({ id: s.Id, client: String(s.Client || ''), device: String(s.DeviceName || ''), lastActive: when(s.LastActivityDate) }))
+        .sort((a, b) => (b.lastActive || 0) - (a.lastActive || 0));
+    },
+
+    // Tells an open Jellyfin app to play an item (from a point on, if you give a position). The Jellyfin apps cannot open an item through a link.
+    playOn: (sessionId, itemId, positionMs = 0) =>
+      call(`/Sessions/${encodeURIComponent(sessionId)}/Playing`, {
+        method: 'POST',
+        params: { playCommand: 'PlayNow', itemIds: itemId, startPositionTicks: positionMs > 0 ? Math.round(positionMs) * 10000 : undefined },
+      }),
+
     async episodes(userId, seriesId) {
       const r = await call(`/Shows/${encodeURIComponent(seriesId)}/Episodes`, { params: { userId, isMissing: 'false' } });
       return (r?.Items || [])
