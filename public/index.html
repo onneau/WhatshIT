@@ -4,6 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0b1416">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="{{app}}">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <title>{{app}}</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%23ff7a66'/%3E%3Cpath%20transform='translate%282.24%202.02%29%20scale%28.43%29'%20fill='%23230d09'%20fill-rule='evenodd'%20d='M16%207h32a4%204%200%200%201%204%204v47L32%2045%2012%2058V11a4%204%200%200%201%204-4zM25.2%2019.4Q25.2%2016.2%2027.91%2017.9L39.69%2025.3Q42.4%2027%2039.69%2028.7L27.91%2036.1Q25.2%2037.8%2025.2%2034.6Z'/%3E%3C/svg%3E">
   <link rel="preload" href="fonts/bricolage-grotesque-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -57,6 +63,7 @@
   <div id="toasts" class="toasts" aria-live="polite"></div>
 
   <script src="i18n.js" defer></script>
+  <script src="players.js" defer></script>
   <script src="app.js" defer></script>
   <script src="tv.js" defer></script>
 </body>

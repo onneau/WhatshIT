@@ -1092,14 +1092,17 @@ const MIME = {
   '.webmanifest': 'application/manifest+json',
 };
 
-// index.html and i18n.js are filled in once at startup with the name and language of this edition.
+// index.html, i18n.js and manifest.webmanifest are filled in once at startup with the name and language of this edition.
 const rendered = new Map();
 function renderedFile(file, rel) {
   const hit = rendered.get(rel);
   if (hit) return hit;
   let body;
   if (rel === '/index.html') body = renderPage(fs.readFileSync(file, 'utf8'));
-  else {
+  else if (rel === '/manifest.webmanifest') {
+    // The web app manifest (the home-screen icon of an iPhone, iPad or Android phone): the file holds the fixed part, the name comes from brand.json.
+    body = JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), name: brand.name, short_name: brand.name, lang: language() }, null, 2);
+  } else {
     const boot = `window.__I18N=${JSON.stringify({ lang: language(), app: brand.name, slug: brand.slug, wordmark: brand.wordmark, dict: dictionary() }).replace(/</g, '\\u003c')};\n`;
     body = boot + fs.readFileSync(file, 'utf8');
   }
@@ -1132,7 +1135,7 @@ function serveStatic(req, res, pathname) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end(t('Not found'));
       return;
     }
-    if (rel === '/index.html' || rel === '/i18n.js') {
+    if (rel === '/index.html' || rel === '/i18n.js' || rel === '/manifest.webmanifest') {
       const { buf, etag } = renderedFile(file, rel);
       const headers = { 'Content-Type': MIME[path.extname(file)], 'Content-Length': buf.length, ETag: etag, 'Cache-Control': 'no-cache' };
       if (req.headers['if-none-match'] === etag) {

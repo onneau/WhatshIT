@@ -116,9 +116,9 @@ Copy the `data` folder (it contains `whatshit.db`). A backup also contains the k
 
 ## On phone and tablet
 
-WhatshIT is a website: open the address of your server in the browser. On an **iPhone or iPad** that works in Safari (or another browser) with all features of WhatshIT: lists, calendar, synchronisation and write-back, requests, accounts, the Watch button and **Play on the TV** (Kodi). If you want a shortcut, choose Share, **Add to Home Screen**. Outside your own network you put WhatshIT behind https (see [Over the internet](#over-the-internet)).
+WhatshIT is a website: open the address of your server in the browser. On an **iPhone or iPad** that works in Safari (or another browser) with all features of WhatshIT: lists, calendar, synchronisation and write-back, requests, accounts, the Watch button and **Play on the TV** (Kodi). If you want it as an app on your home screen, choose Share, **Add to Home Screen**: it gets its own icon and opens without an address bar. Outside your own network you put WhatshIT behind https (see [Over the internet](#over-the-internet)).
 
-A browser cannot do a few things that the Android app can: open the app of Plex, Jellyfin or a streaming service directly, and choose a player on the device. On an Apple device the Watch button therefore opens the web page of the source (and, with a key for Streaming links, the page of the title at the streaming service). Playing an IPTV stream on the device itself depends on what the browser knows: an iPhone does not play MKV files, for example. Then choose **Play on the TV** (Kodi), or copy the address of the stream and play it in a player such as VLC.
+A browser cannot do a few things that the Android app can: open the app of Plex, Jellyfin or a streaming service directly, and choose a player on the device. On an Apple device the Watch button therefore opens the web page of the source (and, with a key for Streaming links, the page of the title at the streaming service). An iPhone does not play MKV files in the browser, so next to **Open stream here** an IPTV stream has the buttons **Open in VLC** and **Open in Infuse**. You install those apps yourself from the App Store. Or choose **Play on the TV** (Kodi).
 
 ## Android app
 

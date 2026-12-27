@@ -511,6 +511,8 @@
   "Play on this device": "Speel op dit apparaat",
   "Open the stream on this device or in a player you have there": "Open de stream in dit apparaat of in een speler die je daar hebt",
   "Open stream here": "Open stream hier",
+  "Opens the stream in {name}. You need that app on your iPhone or iPad.": "Opent de stream in {name}. Die app heb je nodig op je iPhone of iPad.",
+  "Open in {name}": "Open in {name}",
   " Opens the title's page right away.": " Opent meteen de pagina van de titel.",
   "{name} is on this phone ({how})": "{name} staat op deze telefoon ({how})",
   "{name} ({how}), not found on this phone": "{name} ({how}), niet gevonden op deze telefoon",

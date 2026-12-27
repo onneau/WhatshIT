@@ -1106,6 +1106,59 @@ try {
     assert.equal((await fetch(`${app.base}/src/db.js`)).status, 404);
   });
 
+  await step('home screen and players for an iPhone: manifest with the name, icons as PNG, VLC and Infuse links', async () => {
+    // The page points to the manifest and the icon (also without login: the login page needs them too).
+    const page = await (await fetch(`${app.base}/`)).text();
+    assert.match(page, /<link rel="manifest" href="manifest\.webmanifest">/);
+    assert.match(page, /<link rel="apple-touch-icon" href="apple-touch-icon\.png">/);
+    assert.match(page, /<meta name="apple-mobile-web-app-capable" content="yes">/);
+    assert.ok(page.includes(`<meta name="apple-mobile-web-app-title" content="${brand.name}">`), 'the name under the icon');
+    assert.ok(page.indexOf('src="players.js"') > 0 && page.indexOf('src="players.js"') < page.indexOf('src="app.js"'), 'players.js loads before the app');
+    const res = await fetch(`${app.base}/manifest.webmanifest`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), /^application\/manifest\+json/);
+    const manifest = await res.json();
+    assert.equal(manifest.name, brand.name, 'the name comes from brand.json');
+    assert.equal(manifest.short_name, brand.name);
+    assert.equal(manifest.lang, 'en');
+    assert.equal(manifest.display, 'standalone');
+    assert.match(manifest.theme_color, /^#[0-9a-f]{6}$/i);
+    assert.ok(manifest.icons.length >= 2);
+    const pngSize = (buf) => {
+      assert.equal(buf.subarray(1, 4).toString(), 'PNG');
+      return `${buf.readUInt32BE(16)}x${buf.readUInt32BE(20)}`;
+    };
+    for (const icon of manifest.icons) {
+      const r = await fetch(new URL(icon.src, `${app.base}/`));
+      assert.equal(r.status, 200, icon.src);
+      assert.equal(r.headers.get('content-type'), 'image/png');
+      assert.equal(pngSize(Buffer.from(await r.arrayBuffer())), icon.sizes, `${icon.src} has the size it says`);
+    }
+    assert.ok(manifest.icons.some((i) => i.sizes === '512x512') && manifest.icons.some((i) => i.sizes === '192x192'));
+    const touch = await fetch(`${app.base}/apple-touch-icon.png`);
+    assert.equal(touch.status, 200);
+    assert.equal(pngSize(Buffer.from(await touch.arrayBuffer())), '180x180', 'the icon for the iPhone home screen');
+    assert.equal((await fetch(`${app.base}/manifest.webmanifest`, { headers: { 'If-None-Match': res.headers.get('etag') } })).status, 304);
+
+    // VLC and Infuse: the link carries the whole address of the stream, encoded, and nothing else.
+    const win = {};
+    vm.runInNewContext(fs.readFileSync(path.join(root, 'public/players.js'), 'utf8'), { window: win });
+    const stream = 'https://app.example/iptv/0/movie/501.mkv?e=1800000000&t=abc_DEF-123';
+    const enc = encodeURIComponent(stream);
+    assert.deepEqual(JSON.parse(JSON.stringify(win.Players.links(stream))), [
+      { name: 'VLC', href: `vlc-x-callback://x-callback-url/stream?url=${enc}` },
+      { name: 'Infuse', href: `infuse://x-callback-url/play?url=${enc}` },
+    ]);
+    assert.equal(decodeURIComponent(win.Players.links(stream)[0].href.split('url=')[1]), stream, 'the address survives the encoding');
+    const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
+    const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15';
+    assert.equal(win.Players.isIos({ userAgent: IPHONE, platform: 'iPhone', maxTouchPoints: 5 }), true, 'iPhone');
+    assert.equal(win.Players.isIos({ userAgent: MAC, platform: 'MacIntel', maxTouchPoints: 5 }), true, 'an iPad that pretends to be a Mac');
+    assert.equal(win.Players.isIos({ userAgent: MAC, platform: 'MacIntel', maxTouchPoints: 0 }), false, 'a real Mac');
+    assert.equal(win.Players.isIos({ userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/126.0 Mobile Safari/537.36', platform: 'Linux armv8l', maxTouchPoints: 5 }), false, 'Android');
+    assert.equal(win.Players.isIos({}), false);
+  });
+
   await step('language and name: the same code for every release, and the translation files are right', async () => {
     // The tests run in English with the name from brand.json; another language or name comes from LANGUAGE and APP_NAME.
     const page = await (await fetch(`${app.base}/`)).text();
@@ -1131,6 +1184,7 @@ try {
       const html = await (await fetch(`${nlApp.base}/`)).text();
       assert.match(html, /<html lang="nl">/);
       assert.match(html, /aria-label="Kijklijst, naar Ontdek"/, 'the page is translated');
+      assert.equal((await (await fetch(`${nlApp.base}/manifest.webmanifest`)).json()).lang, 'nl');
       assert.doesNotMatch(html, /\{\{/);
       const nlWin = {};
       vm.runInNewContext(await (await fetch(`${nlApp.base}/i18n.js`)).text(), { window: nlWin });
@@ -1150,7 +1204,10 @@ try {
       assert.match(html, /aria-label="Flixbox, to Discover"/);
       assert.match(html, /title="Quit Flixbox"/);
       assert.match(html, /<span class="word">Flixbox<\/span>/);
+      assert.match(html, /<meta name="apple-mobile-web-app-title" content="Flixbox">/);
       assert.doesNotMatch(html, /\{\{/);
+      const manifest = await (await fetch(`${other.base}/manifest.webmanifest`)).json();
+      assert.deepEqual([manifest.name, manifest.short_name, manifest.lang], ['Flixbox', 'Flixbox', 'en']);
       const win = {};
       vm.runInNewContext(await (await fetch(`${other.base}/i18n.js`)).text(), { window: win });
       assert.equal(win.t('Quit {app}'), 'Quit Flixbox');

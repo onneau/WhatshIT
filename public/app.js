@@ -3407,6 +3407,12 @@
         if (res === 'ok' && kodiOnThisTv()) api('/api/kodi/watch', {}).catch(() => {});
       } }, t('Play on this device')));
       else here.push(h('a', { class: 'btn', href: absolute, target: '_blank', rel: 'noopener noreferrer', title: t('Open the stream on this device or in a player you have there') }, t('Open stream here')));
+      // An iPhone or iPad cannot play every format in the browser (no MKV): there VLC and Infuse take over.
+      if (!APP && window.Players?.isIos()) {
+        for (const p of window.Players.links(absolute)) {
+          here.push(h('a', { class: 'btn', href: p.href, title: t('Opens the stream in {name}. You need that app on your iPhone or iPad.', { name: p.name }) }, t('Open in {name}', { name: p.name })));
+        }
+      }
       return sourceRow('IPTV', hint, playGroup('tv', ...buttons), playGroup('here', ...here));
     });
   }

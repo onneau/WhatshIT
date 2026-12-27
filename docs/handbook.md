@@ -212,12 +212,12 @@ Under Settings, Connections there is **Streaming links**. With it WhatshIT fetch
 
 ### On an iPhone or iPad
 
-Open the address of your WhatshIT in Safari (or another browser). Everything WhatshIT does itself works there: lists, calendar, synchronisation, write-back, requests, accounts, the log and the API. For a shortcut choose Share, **Add to Home Screen**. Outside your own network you need https (see [Safely over the internet](#safely-over-the-internet)). This is how Watch works in a browser:
+Open the address of your WhatshIT in Safari (or another browser). Everything WhatshIT does itself works there: lists, calendar, synchronisation, write-back, requests, accounts, the log and the API. If you want it as an app on your home screen, choose Share, **Add to Home Screen**: it gets its own icon and opens without an address bar. Outside your own network you need https (see [Safely over the internet](#safely-over-the-internet)). This is how Watch works in a browser:
 
 - **Plex and Jellyfin.** **Plex Web** and **Jellyfin Web** open the page of the title in the browser.
 - **Streaming services.** You see per country which services have the title. With a key for **Streaming links** they are links to the page of the title at the service.
 - **Kodi.** **Play on the TV** works too, because the server sends the command to Kodi.
-- **IPTV.** **Open stream here** opens the stream in the browser. Safari only plays formats that Apple knows, and MKV is not one of them; whether playing on the device itself works therefore depends on the file. Then choose **Play on the TV**, or copy the address of the stream and play it in a player such as VLC.
+- **IPTV.** **Open stream here** opens the stream in the browser. Safari only plays formats that Apple knows, and MKV is not one of them. That is why there are also the buttons **Open in VLC** and **Open in Infuse**: they hand the address of the stream (with the signature that every stream address has) to those apps, which you install yourself from the App Store. Or choose **Play on the TV**.
 
 Only in the Android app: opening the app of Plex, Jellyfin or a streaming service directly, choosing a player on the device, the wifi-only switch, updating itself, the quit button and the controls for Android TV.
 
