@@ -4,16 +4,18 @@ A fast, self-hosted tracker for movies and series, for the whole household. Ever
 
 Everything you see comes from a local SQLite database, so it is fast. WhatshIT runs on Node 22 without any npm packages. The interface is in English, with Dutch as a translation (set `LANGUAGE=nl`); other languages can be added as a JSON file in `public/locales`.
 
+WhatshIT is a **web application**: you use it in the browser of your phone, tablet or computer, without installing anything, and the page adapts to the screen. All features are in the website. The Android app is a **complement**, not a requirement (see [On phone and tablet](#on-phone-and-tablet)). Anyone with an iPhone, iPad or Mac simply uses WhatshIT in Safari or another browser and does not miss any feature of WhatshIT itself.
+
 ## What it does
 
 - **Multiple users** with their own watchlist, watched status and resume point. The library is shared.
 - **Lists that each answer one question:** Watchlist (what *you* want to watch), In progress, Library (what you have at home), Requested (being downloaded), Watched and Not interested. On top of that, your own lists that you can share and fill together.
 - **Writing back.** Marking a title as watched also marks it on Plex, Jellyfin and Kodi, with the place where you left off.
 - **Release calendar and where to watch.** New seasons and movies, with the streaming services in the countries you choose (by default the United States, the United Kingdom and the Netherlands, via TMDB).
-- **Watch button.** Finds out where you can watch (Plex, Jellyfin, Kodi, IPTV or a streaming service) and picks the right episode for a series. In the Android app it opens the right app straight away.
+- **Watch button.** Finds out where you can watch (Plex, Jellyfin, Kodi, IPTV or a streaming service) and picks the right episode for a series. In the Android app it opens the right app straight away, in a browser the web page of the source.
 - **Requests** to Radarr and Sonarr, **trailers**, spoiler-free **recaps** and **ratings** from IMDb, Rotten Tomatoes and Metacritic (optional).
 - **IPTV (optional).** Xtream or m3u sources, for the admin and for each user separately.
-- **Android app** for phone and Android TV, with arrow-key control on the TV.
+- **Android app (complement)** for phone and Android TV, with arrow-key control on the TV. On other devices you use the website.
 
 The full description of all features, Kodi, IPTV, the TV app and the API is in the [handbook](docs/handbook.md).
 
@@ -112,9 +114,15 @@ Only put WhatshIT on the internet **behind https**: a reverse proxy (Nginx Proxy
 
 Copy the `data` folder (it contains `whatshit.db`). A backup also contains the keys of your connections, so keep it as carefully as your `.env`.
 
+## On phone and tablet
+
+WhatshIT is a website: open the address of your server in the browser. On an **iPhone or iPad** that works in Safari (or another browser) with all features of WhatshIT: lists, calendar, synchronisation and write-back, requests, accounts, the Watch button and **Play on the TV** (Kodi). If you want a shortcut, choose Share, **Add to Home Screen**. Outside your own network you put WhatshIT behind https (see [Over the internet](#over-the-internet)).
+
+A browser cannot do a few things that the Android app can: open the app of Plex, Jellyfin or a streaming service directly, and choose a player on the device. On an Apple device the Watch button therefore opens the web page of the source (and, with a key for Streaming links, the page of the title at the streaming service). Playing an IPTV stream on the device itself depends on what the browser knows: an iPhone does not play MKV files, for example. Then choose **Play on the TV** (Kodi), or copy the address of the stream and play it in a player such as VLC.
+
 ## Android app
 
-The `android` folder contains a thin app (only the Android framework) for your own WhatshIT, for phone and Android TV. With one tap it opens the right player or streaming app, has a quit button, a wifi-only switch and can update itself from your own server (Settings, Android app). How to install and build it is in [`android/README.md`](android/README.md) and in the handbook.
+The Android app is a **complement** to the website, not a replacement. The `android` folder contains a thin app (only the Android framework) for your own WhatshIT, for phone and Android TV. It opens the right player or streaming app with one tap, has a quit button, a wifi-only switch and can update itself from your own server (Settings, Android app). How to install and build it is in [`android/README.md`](android/README.md) and in the handbook.
 
 ## Troubleshooting
 

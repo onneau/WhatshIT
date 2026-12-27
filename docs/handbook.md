@@ -184,6 +184,8 @@ Things to know:
 
 ## Watching and the Android app
 
+WhatshIT is a web application: all features are in the website and work in the browser of any device, including an iPhone, iPad or Mac. The Android app is a complement that makes opening the right app and player easier (see also [On an iPhone or iPad](#on-an-iphone-or-ipad)).
+
 Every movie and episode has a **Watch** button. It shows where you can start the title:
 
 - **Plex.** In the Android app, **Open in Plex** opens the movie or episode in the Plex app and starts playing it, at the place where you left off. There is also **Plex Web** for the browser.
@@ -207,6 +209,17 @@ Under Settings, Connections there is **Streaming links**. With it WhatshIT fetch
 - WhatshIT only sends the title's TMDB number and the country to this service, and remembers every answer for a day. A next episode of the same series therefore costs no extra request.
 - For a series WhatshIT uses the episode's page, otherwise the season's, otherwise the series'. The service gives no numbers, only an order. If the number of seasons or episodes does not match TMDB, WhatshIT does not guess and opens the series.
 - Whether an app opens a particular address itself is up to the app. If that fails, WhatshIT opens the app on its home page.
+
+### On an iPhone or iPad
+
+Open the address of your WhatshIT in Safari (or another browser). Everything WhatshIT does itself works there: lists, calendar, synchronisation, write-back, requests, accounts, the log and the API. For a shortcut choose Share, **Add to Home Screen**. Outside your own network you need https (see [Safely over the internet](#safely-over-the-internet)). This is how Watch works in a browser:
+
+- **Plex and Jellyfin.** **Plex Web** and **Jellyfin Web** open the page of the title in the browser.
+- **Streaming services.** You see per country which services have the title. With a key for **Streaming links** they are links to the page of the title at the service.
+- **Kodi.** **Play on the TV** works too, because the server sends the command to Kodi.
+- **IPTV.** **Open stream here** opens the stream in the browser. Safari only plays formats that Apple knows, and MKV is not one of them; whether playing on the device itself works therefore depends on the file. Then choose **Play on the TV**, or copy the address of the stream and play it in a player such as VLC.
+
+Only in the Android app: opening the app of Plex, Jellyfin or a streaming service directly, choosing a player on the device, the wifi-only switch, updating itself, the quit button and the controls for Android TV.
 
 ### Installing the app
 
