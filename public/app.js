@@ -298,6 +298,13 @@
     plex: 'Plex', jellyfin: 'Jellyfin', radarr: 'Radarr', sonarr: 'Sonarr', tmdb: 'TMDB', watch: t('Watch status'), writeback: t('Write back'),
     streamlinks: t('Streaming links'), omdb: 'OMDb', kodi: 'Kodi', iptv: 'IPTV',
   };
+  // Kodi can be set up more than once (living room, Shield, tablet): 'kodi', 'kodi2', ... Each has a name that someone gave it.
+  const KODI_IDS = ['kodi', 'kodi2', 'kodi3', 'kodi4', 'kodi5', 'kodi6'];
+  const isKodiId = (id) => KODI_IDS.includes(id);
+  const kodiList = () => S.cfg?.kodis || [];
+  const manyKodis = () => kodiList().length > 1;
+  const kodiLabel = (id) => kodiList().find((k) => k.id === id)?.name || (id === 'kodi' ? 'Kodi' : `Kodi ${KODI_IDS.indexOf(id) + 1}`);
+  const srcLabel = (name) => (isKodiId(name) ? kodiLabel(name) : SOURCE_LABEL[name] || name);
   const REGION_NAME = { NL: t('Netherlands'), GB: t('United Kingdom'), US: t('United States') };
   const REGION_SHORT = i18n.lang === 'nl' ? { NL: 'NL', GB: 'VK', US: 'VS' } : { GB: 'UK' };
   const regionShort = (r) => REGION_SHORT[r] || r;
@@ -1602,6 +1609,31 @@
     srv: null, srvError: null, srvEditing: null, srvResults: new Map(),
   };
 
+  // One Kodi: a name (what you choose it by under Watch), an address and a login. Kodi 2 and further are the same as the first one.
+  function kodiService(id, i) {
+    const P = id.toUpperCase();
+    const first = i === 0;
+    return {
+      id, name: first ? 'Kodi' : `Kodi ${i + 1}`,
+      what: first
+        ? t('library, watch status and playing on the TV (Kodi central, via the web connection)')
+        : t('another Kodi, for example on a tablet or a second TV: library, watch status and playing'),
+      fields: [
+        [`${P}_NAME`, { ph: t('For example Living room'), hint: t('The name you see under Watch, to choose where it plays. Empty = {name}.', { name: first ? 'Kodi' : `Kodi ${i + 1}` }) }],
+        [`${P}_URL`, { ph: `http://192.168.2.${20 + i}:8080`, hint: t('The IP address and port of the device Kodi runs on, not localhost. Give that device a fixed IP address in your router.') }],
+        [`${P}_USER`, { ph: 'kodi', hint: t('Empty = kodi. Only needed if you set a password in Kodi.') }],
+        [`${P}_PASSWORD`, { ph: t('Password from Kodi'), hint: t('Leave empty if you have no password in Kodi. A password is wise: otherwise anyone on your network can control Kodi.') }],
+      ],
+      help: first
+        ? [t('In Kodi, open Settings, Services, Control.'),
+          t('Turn on “Allow remote control via HTTP”. The port is 8080 by default.'),
+          t('Choose a username and password yourself and enter them here.'),
+          t('Kodi remembers only one watch status. Under Users you choose whose it is; that person resumes via {app} where they left off.'),
+          t('Is Kodi on more than one device? Set up each one as its own Kodi: the next one appears below as soon as this one is filled in. {app} then keeps what you watched on all of them equal, and under Watch you choose which Kodi plays.')]
+        : [t('Set this Kodi up in the same way as the first one. A Kodi on a phone or tablet only answers while the Kodi app is open; {app} skips it while it is off and catches up at the next sync.')],
+    };
+  }
+
   // The connections that are filled in under Settings. The names (TMDB_API_KEY and so on) are those of .env; labels and kind of field come
   // from the server.
   const SERVICES = [
@@ -1634,18 +1666,7 @@
       ],
       help: [t('In Jellyfin, open the Dashboard and choose API Keys.'), t('Create a new key, give it a name such as {app} and copy it.')],
     },
-    {
-      id: 'kodi', name: 'Kodi', what: t('library, watch status and playing on the TV (Kodi central, via the web connection)'),
-      fields: [
-        ['KODI_URL', { ph: 'http://192.168.2.20:8080', hint: t('The IP address and port of the device Kodi runs on, not localhost. Give that device a fixed IP address in your router.') }],
-        ['KODI_USER', { ph: 'kodi', hint: t('Empty = kodi. Only needed if you set a password in Kodi.') }],
-        ['KODI_PASSWORD', { ph: t('Password from Kodi'), hint: t('Leave empty if you have no password in Kodi. A password is wise: otherwise anyone on your network can control Kodi.') }],
-      ],
-      help: [t('In Kodi, open Settings, Services, Control.'),
-        t('Turn on “Allow remote control via HTTP”. The port is 8080 by default.'),
-        t('Choose a username and password yourself and enter them here.'),
-        t('Kodi remembers only one watch status. Under Users you choose whose it is; that person resumes via {app} where they left off.')],
-    },
+    ...KODI_IDS.map(kodiService),
     {
       id: 'iptv', name: 'IPTV', what: t('movies and series from your provider, to play'),
       fields: [
@@ -2122,6 +2143,23 @@
     return box;
   }
 
+  // With several Kodi's: which of them runs on this device itself (this choice only applies to this device, like the number of cards).
+  function kodiHereBox() {
+    const box = h('div', { class: 'colpick', role: 'group', 'aria-label': t('Kodi on this device') });
+    const cur = kodiHere();
+    const mk = (id, label) => {
+      const b = h('button', { class: 'chip', type: 'button', 'aria-pressed': String(cur === id) }, label);
+      b.addEventListener('click', () => {
+        if (id) store.set(`${i18n.slug}.kodihere`, id);
+        else store.del(`${i18n.slug}.kodihere`);
+        for (const x of box.children) x.setAttribute('aria-pressed', String(x === b));
+      });
+      return b;
+    };
+    box.append(mk(null, t('None')), ...kodiList().map((k) => mk(k.id, k.name)));
+    return box;
+  }
+
   // Android app: in the app the wifi switch and updating, in an ordinary browser a download link for the APK.
   const appInfo = { at: 0, data: null };
   async function loadAppInfo(force) {
@@ -2420,7 +2458,7 @@
       if (r.busy) return fill(out, h('p', { class: 'note' }, t('Testing connection…')));
       if (r.error) return fill(out, h('p', { class: 'formerr' }, r.error));
       fill(out, r.results.map((x) => h('div', { class: x.ok ? 'ok' : 'bad' },
-        h('b', {}, `${SOURCE_LABEL[x.server] || x.server} ${x.ok ? t('works') : t('does not work')}`), h('span', {}, x.message || ''))));
+        h('b', {}, `${srcLabel(x.server)} ${x.ok ? t('works') : t('does not work')}`), h('span', {}, x.message || ''))));
     }
 
     async function test(u) {
@@ -2761,7 +2799,7 @@
 
     function serviceRow(svc) {
       const isSync = svc.id === 'sync';
-      const on = isSync ? null : !!S.cfg[svc.id];
+      const on = isSync ? null : isKodiId(svc.id) ? kodiList().some((k) => k.id === svc.id) : !!S.cfg[svc.id];
       const editing = ST.srvEditing === svc.id;
       const out = h('div', { class: 'tres', 'aria-live': 'polite' });
       souts.set(svc.id, out);
@@ -2784,7 +2822,12 @@
       souts.clear();
       if (ST.srvError) return void fill(connBox, h('p', { class: 'formerr' }, ST.srvError));
       if (!ST.srv) return void fill(connBox, h('p', { class: 'note' }, t('Loading…')));
-      fill(connBox, h('ul', { class: 'ulist' }, SERVICES.map(serviceRow)));
+      // The next Kodi only appears once the one before it is filled in (or you are busy with it), so that the list does not grow by itself.
+      const shown = (svc) => {
+        const i = KODI_IDS.indexOf(svc.id);
+        return i < 1 || ST.srvEditing === svc.id || kodiList().some((k) => k.id === svc.id || k.id === KODI_IDS[i - 1]);
+      };
+      fill(connBox, h('ul', { class: 'ulist' }, SERVICES.filter(shown).map(serviceRow)));
     }
     if (sub === 'connections') {
       drawConns();
@@ -2810,6 +2853,10 @@
           h('h2', {}, t('Cards per row')),
           h('p', { class: 'lead' }, t('How many cards sit side by side. This only applies to this device: pick something different on your TV than on your phone.')),
           colsBox()),
+        APP && manyKodis() ? h('div', {},
+          h('h2', {}, t('Kodi on this device')),
+          h('p', { class: 'lead' }, t("You have set up several Kodi's. Which of them runs on this device itself? On a TV, {app} then starts that Kodi for you and brings you back after Stop. This only applies to this device.")),
+          kodiHereBox()) : null,
         admin ? h('div', {},
           h('h2', {}, t("Logos")),
           h('p', { class: 'lead' }, t("Choose a logo yourself (svg, png or webp, 300 kB at most) for the IMDb, Rotten Tomatoes and Metacritic scores and for Kodi. {app} contains no logos itself. Without a logo the service's name is shown. Choosing files works in your phone's browser, not in the Android app.")),
@@ -3042,6 +3089,8 @@
     if (w.failed?.length) {
       const errors = [...new Set(w.failed.map((f) => f.error))].join(' · ');
       toast(t('Saved, but not updated everywhere. {errors}. {app} will try again at the next sync.', { errors }), 'error');
+    } else if (w.waiting?.length) {
+      toast(t('Saved. {names} did not answer (is it on?); the change waits there until the next sync.', { names: w.waiting.join(', ') }));
     } else if (w.slow) {
       toast(t('Saved. Plex and Jellyfin are being updated in the background.'));
     }
@@ -3259,11 +3308,19 @@
   // Is the app running on the TV that Kodi is also on? Then the app starts Kodi itself if needed, and makes sure that after Stop in Kodi
   // you are back in the app (the server closes the stream and Kodi quits, see src/kodiwatch.js).
   const KODI_APP = { name: 'Kodi', packages: ['org.xbmc.kodi'], deep_link: null, fallback_url: null };
-  const kodiOnThisTv = () => !!APP && isTvMode() && !!S.cfg?.kodi;
+  // With more than one Kodi, what a device is is a choice for that device (Settings, Display): which of the Kodi's runs on this device itself.
+  // With one Kodi there is nothing to choose.
+  function kodiHere() {
+    const list = kodiList();
+    if (list.length === 1) return list[0].id;
+    const v = store.get(`${i18n.slug}.kodihere`);
+    return list.some((k) => k.id === v) ? v : null;
+  }
+  const kodiOnThisTv = (id) => !!APP && isTvMode() && !!id && kodiHere() === id;
 
   // Plays something on Kodi. On the TV: first bring Kodi to the front (or start it), and let the server wait until Kodi answers.
   async function playOnKodi(path, body) {
-    if (!kodiOnThisTv()) return api(path, body);
+    if (!kodiOnThisTv(body.kodi)) return api(path, body);
     try {
       APP.open(JSON.stringify(KODI_APP));
     } catch { /* no Kodi app to open: the server then reports that Kodi cannot be reached */ }
@@ -3283,11 +3340,13 @@
   //    Connections, Kodi)
   //    to the Kodi that is set up there. It plays on that Kodi, with your watch position, and it goes through your server at home.
   //  - On this device (where = 'here'): the video opens in a player on the device itself, such as Kodi or VLC on this phone or TV.
-  function playGroup(where, ...buttons) {
+  function playGroup(where, kodiId, ...buttons) {
     const list = buttons.flat().filter(Boolean);
     if (!list.length) return null;
     const caption = where === 'tv'
-      ? (kodiOnThisTv() ? t('On this TV (Kodi via the web connection)') : t('On the TV (Kodi central, via the web connection)'))
+      ? (kodiOnThisTv(kodiId) ? t('On this TV (Kodi via the web connection)')
+        : manyKodis() ? (kodiId ? t('On {name} (Kodi, via the web connection)', { name: kodiLabel(kodiId) }) : t('On a Kodi (via the web connection)'))
+          : t('On the TV (Kodi central, via the web connection)'))
       : t('On this device (in Kodi, VLC or another player)');
     return h('div', { class: `kgroup ${where}`, role: 'group', 'aria-label': caption },
       h('span', { class: 'kgl' }, caption),
@@ -3327,28 +3386,34 @@
     return sourceRow('Jellyfin', hint || null, sourceLink('Jellyfin Web', j.web_url, APP ? 'btn' : 'btn primary'), open);
   }
 
-  // Kodi is controlled from the server: the app tells Kodi what to play.
-  function kodiRow(x) {
-    const k = x.kodi;
+  // Kodi is controlled from the server: the app tells Kodi what to play. One row per Kodi that is set up (id = 'kodi', 'kodi2', ...).
+  function kodiRow(x, id) {
+    const k = x[id];
     if (!k) return null;
+    const multi = manyKodis();
+    const name = k.name || kodiLabel(id);
+    const here = kodiOnThisTv(id);
     // Kodi is not running (on the TV it quits after Stop). Then the app can start it and play afterwards.
-    if (k.error && !(k.unreachable && kodiOnThisTv())) return sourceRow('Kodi', k.error);
-    if (!k.error && !k.exact) return sourceRow('Kodi', t('This episode is not in Kodi.'));
+    if (k.error && !(k.unreachable && here)) return sourceRow(name, k.error);
+    if (!k.error && !k.exact) return sourceRow(name, multi ? t('This episode is not in {name}.', { name }) : t('This episode is not in Kodi.'));
     const hint = k.resumes
       ? null
       : k.owner ? t("Kodi's watch position is {owner}'s. Here you start from the beginning.", { owner: k.owner }) : t('Under Users, choose whose watch status comes from Kodi, to keep your place.');
     // The same shape as the streaming services: logo (if you chose one), name and what happens.
     const logo = brandLogo('kodi', 20);
-    const play = h('button', { class: `svc svcbtn has${logo ? '' : ' nologo'}`, type: 'button', title: kodiOnThisTv() ? t('Play on Kodi on this TV, via the web connection') : t('Play on the TV, in the Kodi that is set up centrally (via the web connection)') },
+    const play = h('button', { class: `svc svcbtn has${logo ? '' : ' nologo'}`, type: 'button', title: here ? t('Play on Kodi on this TV, via the web connection') : multi ? t('Play on {name}, via the web connection of that Kodi', { name }) : t('Play on the TV, in the Kodi that is set up centrally (via the web connection)') },
       logo || h('span', { class: 'svcph', 'aria-hidden': 'true' }, 'K'),
-      h('span', {}, k.error ? t('Start Kodi and play') : t('Play on the TV')),
+      h('span', {}, k.error ? t('Start Kodi and play') : multi ? t('Play on {name}', { name }) : t('Play on the TV')),
       !k.error && k.resumes && k.position_ms > 0 ? h('small', {}, t('resume at {v1}', { v1: hms(k.position_ms) })) : null);
     play.addEventListener('click', async () => {
       play.disabled = true;
       try {
         const tt = x.target;
-        const r = await playOnKodi('/api/kodi/play', { type: x.type, tmdb_id: x.tmdb_id, ...(tt ? { season: tt.season, episode: tt.episode } : {}) });
-        toast(r.resumed && r.position_ms > 0 ? t('{label} is playing on the TV (Kodi), resuming at {time}', { label: r.label, time: hms(r.position_ms) }) : t('{label} is playing on the TV (Kodi)', { label: r.label }));
+        const r = await playOnKodi('/api/kodi/play', { kodi: id, type: x.type, tmdb_id: x.tmdb_id, ...(tt ? { season: tt.season, episode: tt.episode } : {}) });
+        const resuming = r.resumed && r.position_ms > 0;
+        toast(multi
+          ? (resuming ? t('{label} is playing on {name} (Kodi), resuming at {time}', { label: r.label, name, time: hms(r.position_ms) }) : t('{label} is playing on {name} (Kodi)', { label: r.label, name }))
+          : (resuming ? t('{label} is playing on the TV (Kodi), resuming at {time}', { label: r.label, time: hms(r.position_ms) }) : t('{label} is playing on the TV (Kodi)', { label: r.label })));
       } catch (e) {
         toast(e.message, 'error');
       } finally {
@@ -3356,16 +3421,16 @@
       }
     });
     // If Kodi is also on this device itself, you can open that app here. That is another Kodi, with a library of its own: the app cannot
-    // play or keep track of anything in it.
+    // play or keep track of anything in it. (With several Kodi's it is only offered at the Kodi that is on this device.)
     const spec = { name: 'Kodi', packages: ['org.xbmc.kodi'], deep_link: null, fallback_url: null };
     let onPhone = false;
     try {
       onPhone = !!(APP && String(APP.installed(JSON.stringify({ name: spec.name, packages: spec.packages })) || ''));
     } catch { /* no app */ }
-    const app = onPhone
+    const app = onPhone && (!multi || kodiHere() === id)
       ? h('button', { class: 'btn', type: 'button', title: t('Opens the Kodi app on this device itself (it has its own library)'), onclick: () => { try { APP.open(JSON.stringify(spec)); } catch { /* nothing to open */ } } }, t('Open Kodi here'))
       : null;
-    return sourceRow('Kodi', k.error ? t('Kodi is not running. {app} starts it for you.') : hint, playGroup('tv', play), k.error ? null : playGroup('here', app));
+    return sourceRow(name, k.error ? t('Kodi is not running. {app} starts it for you.') : hint, playGroup('tv', id, play), k.error ? null : playGroup('here', id, app));
   }
 
   // IPTV: the title is at your provider. Playing goes through the app, so that your provider's login stays on the server.
@@ -3382,15 +3447,17 @@
       const hint = [it.source, many ? it.name : null, many ? it.category : null].filter(Boolean).join(' · ') || null;
       const absolute = new URL(it.stream, location.origin).href;
       const buttons = [];
-      if (p.kodi) {
-        const play = h('button', { class: 'svc svcbtn has nologo', type: 'button', title: kodiOnThisTv() ? t('Play on Kodi on this TV, via the web connection') : t('Play on the TV, in the Kodi that is set up centrally (via the web connection)') },
-          h('span', { class: 'svcph', 'aria-hidden': 'true' }, 'K'), h('span', {}, t('Play on the TV')));
+      // One button per Kodi (with one Kodi it is just "Play on the TV").
+      for (const kd of p.kodis || []) {
+        const multi = manyKodis();
+        const play = h('button', { class: 'svc svcbtn has nologo', type: 'button', title: kodiOnThisTv(kd.id) ? t('Play on Kodi on this TV, via the web connection') : multi ? t('Play on {name}, via the web connection of that Kodi', { name: kd.name }) : t('Play on the TV, in the Kodi that is set up centrally (via the web connection)') },
+          h('span', { class: 'svcph', 'aria-hidden': 'true' }, 'K'), h('span', {}, multi ? t('Play on {name}', { name: kd.name }) : t('Play on the TV')));
         play.addEventListener('click', async () => {
           play.disabled = true;
           try {
             const tt = x.target;
-            const r = await playOnKodi('/api/iptv/play', { type: x.type, tmdb_id: x.tmdb_id, ext_id: it.ext_id, source_id: it.source_id, ...(x.type === 'tv' && tt ? { season: tt.season, episode: tt.episode } : {}) });
-            toast(t('{label} is playing on the TV (Kodi)', { label: r.label }));
+            const r = await playOnKodi('/api/iptv/play', { kodi: kd.id, type: x.type, tmdb_id: x.tmdb_id, ext_id: it.ext_id, source_id: it.source_id, ...(x.type === 'tv' && tt ? { season: tt.season, episode: tt.episode } : {}) });
+            toast(multi ? t('{label} is playing on {name} (Kodi)', { label: r.label, name: kd.name }) : t('{label} is playing on the TV (Kodi)', { label: r.label }));
           } catch (e) {
             toast(e.message, 'error');
           } finally {
@@ -3404,7 +3471,8 @@
         if (!dataOk(t('the stream'))) return;
         const res = openNative({ video_url: absolute, chooser_title: t('Play with') }, '');
         // On the TV Kodi can be chosen from the list: then too we pay attention to Stop (see playOnKodi).
-        if (res === 'ok' && kodiOnThisTv()) api('/api/kodi/watch', {}).catch(() => {});
+        const mine = kodiHere();
+        if (res === 'ok' && mine && kodiOnThisTv(mine)) api('/api/kodi/watch', { kodi: mine }).catch(() => {});
       } }, t('Play on this device')));
       else here.push(h('a', { class: 'btn', href: absolute, target: '_blank', rel: 'noopener noreferrer', title: t('Open the stream on this device or in a player you have there') }, t('Open stream here')));
       // An iPhone or iPad cannot play every format in the browser (no MKV): there VLC and Infuse take over.
@@ -3413,7 +3481,7 @@
           here.push(h('a', { class: 'btn', href: p.href, title: t('Opens the stream in {name}. You need that app on your iPhone or iPad.', { name: p.name }) }, t('Open in {name}', { name: p.name })));
         }
       }
-      return sourceRow('IPTV', hint, playGroup('tv', ...buttons), playGroup('here', ...here));
+      return sourceRow('IPTV', hint, playGroup('tv', manyKodis() ? null : (p.kodis || [])[0]?.id, ...buttons), playGroup('here', null, ...here));
     });
   }
 
@@ -3486,7 +3554,8 @@
     const WHY = { resume: tt && t('Resume at {v1}', { v1: hms(tt.position_ms || 0) }), first: t('Start of the series'), next: t('Next episode'), chosen: null };
     // What is still coming in is already there as a line, so that the rest does not shift when something is added.
     const wait = (part, name) => (x.pending?.has(part) ? sourceRow(name, t('One moment…')) : null);
-    const rows = [wait('plex', 'Plex') || plexRow(x), wait('jellyfin', 'Jellyfin') || jellyfinRow(x), wait('kodi', 'Kodi') || kodiRow(x), wait('iptv', 'IPTV') || iptvRow(x)].flat().filter(Boolean);
+    const kodiRows = KODI_IDS.map((id) => wait(id, kodiLabel(id)) || kodiRow(x, id));
+    const rows = [wait('plex', 'Plex') || plexRow(x), wait('jellyfin', 'Jellyfin') || jellyfinRow(x), ...kodiRows, wait('iptv', 'IPTV') || iptvRow(x)].flat().filter(Boolean);
     const stream = streamingRows(x);
     return h('div', { class: 'wpanel' },
       h('div', { class: 'whead' },
@@ -3983,7 +4052,7 @@
     const rows = Object.entries(s.sources)
       .filter(([name]) => name === 'tmdb' || s.configured.includes(name))
       .map(([name, v]) => h('div', { class: 'srcrow' },
-        h('b', {}, SOURCE_LABEL[name] || name),
+        h('b', {}, srcLabel(name)),
         h('span', { class: v.ok ? 'ok' : 'bad' }, v.ok ? t('Succeeded') : t('Failed')),
         h('small', {}, `${v.message || ''} (${ago(v.at)})`)));
     const wb = s.writeback;
@@ -4011,7 +4080,7 @@
         if (failed.length) {
           // The reason is shown right there; the full text is also under Sync.
           const short = (tt) => (String(tt || '').length > 150 ? `${String(tt).slice(0, 150)}…` : String(tt || ''));
-          toast(t('Sync finished, but {errors}', { errors: failed.map(([n, v]) => t('{name} reported an error: {error}', { name: SOURCE_LABEL[n] || n, error: short(v.message) })).join(' | ') }), 'error');
+          toast(t('Sync finished, but {errors}', { errors: failed.map(([n, v]) => t('{name} reported an error: {error}', { name: srcLabel(n), error: short(v.message) })).join(' | ') }), 'error');
         }
         else toast(t('Sync finished'));
         if (S.view !== 'settings') renderView(); // an open form in Settings we leave alone

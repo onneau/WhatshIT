@@ -189,10 +189,27 @@ export async function startMocks() {
       opens: [], // Player.Open
       down: false,
     },
+    // A second Kodi (a tablet): the same titles, but with its own numbers and its own watch status. Starts empty of watched titles.
+    kodi2: {
+      movies: {
+        11: { title: 'The Matrix', uniqueid: { imdb: 'tt0133093', tmdb: '603' }, playcount: 0, lastplayed: '', resume: { position: 0, total: 0 }, runtime: 8160 },
+        12: { title: 'Inception', uniqueid: { imdb: 'tt1375666' }, playcount: 0, lastplayed: '', resume: { position: 0, total: 0 }, runtime: 8880 },
+      },
+      shows: { 17: { title: 'Game of Thrones', uniqueid: { tvdb: '121361' } } },
+      episodes: {
+        201: { tvshowid: 17, season: 1, episode: 1, playcount: 0, lastplayed: '', resume: { position: 0, total: 0 }, runtime: 3300 },
+        202: { tvshowid: 17, season: 1, episode: 2, playcount: 0, lastplayed: '', resume: { position: 0, total: 0 }, runtime: 3300 },
+        203: { tvshowid: 17, season: 1, episode: 3, playcount: 0, lastplayed: '', resume: { position: 0, total: 0 }, runtime: 3300 },
+      },
+      calls: [],
+      opens: [],
+      down: false,
+      offline: false,
+    },
     // IPTV (Xtream): what the provider got to see. down = HTTP 503, noCategories = gives no categories, brokenCategory = one category
     // fails, extraCats = this many empty categories extra, catStatus = every request per category gets this HTTP status.
     iptv: { calls: [], wholeCalls: [], streams: [], m3u: [], down: false, noCategories: false, brokenCategory: null, whole: 'ok', streamStatus: 200, expired: false, extraCats: 0, catStatus: 0 },
-    delay: { plex: 0, jellyfin: 0, kodi: 0, iptv: 0, streamlinks: 0 }, // vertraging per nepserver, in ms
+    delay: { plex: 0, jellyfin: 0, kodi: 0, kodi2: 0, iptv: 0, streamlinks: 0 }, // vertraging per nepserver, in ms
     omdbCalls: 0,
     omdbLimit: false,
     tvmazeCalls: [],
@@ -550,9 +567,10 @@ export async function startMocks() {
     const slice = lim ? all.slice(lim.start, Math.min(lim.end, lim.start + 2)) : all; // deliberately 2 per page: tests paging
     return { limits: { start: lim?.start ?? 0, end: (lim?.start ?? 0) + slice.length, total: all.length }, slice };
   };
-  const kodi = await listen((req, res, url, body) => {
+  const makeKodi = (key) => listen((req, res, url, body) => {
     if (url.pathname !== '/jsonrpc') return json(res, {}, 404);
-    const K = state.kodi;
+    const K = state[key];
+    if (K.offline) return void req.socket.destroy(); // like a Kodi that is switched off: no answer at all
     if (K.down) return json(res, { error: 'kapot' }, 503);
     const want = `Basic ${Buffer.from(`${KEYS.kodiUser}:${KEYS.kodiPassword}`).toString('base64')}`;
     if (req.headers.authorization !== want) return json(res, {}, 401);
@@ -602,7 +620,9 @@ export async function startMocks() {
       return ok('OK');
     }
     return json(res, { jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found.' } });
-  }, () => state.delay.kodi);
+  }, () => state.delay[key]);
+  const kodi = await makeKodi('kodi');
+  const kodi2 = await makeKodi('kodi2');
 
   /* ---- IPTV: a provider with an Xtream login ---- */
   // Names the way providers really make them: country tag, quality and year mixed up. Every movie also has a number that has nothing to do
@@ -814,7 +834,7 @@ export async function startMocks() {
 
   return {
     state,
-    urls: { tmdb: tmdb.url, plex: plex.url, jellyfin: jellyfin.url, radarr: radarr.url, sonarr: sonarr.url, streamlinks: streamlinks.url, omdb: omdb.url, tvmaze: tvmaze.url, kodi: kodi.url, iptv: iptv.url },
-    close: () => [tmdb, plex, jellyfin, radarr, sonarr, streamlinks, omdb, tvmaze, kodi, iptv].forEach((s) => s.server.close()),
+    urls: { tmdb: tmdb.url, plex: plex.url, jellyfin: jellyfin.url, radarr: radarr.url, sonarr: sonarr.url, streamlinks: streamlinks.url, omdb: omdb.url, tvmaze: tvmaze.url, kodi: kodi.url, kodi2: kodi2.url, iptv: iptv.url },
+    close: () => [tmdb, plex, jellyfin, radarr, sonarr, streamlinks, omdb, tvmaze, kodi, kodi2, iptv].forEach((s) => s.server.close()),
   };
 }

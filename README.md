@@ -78,7 +78,7 @@ Only `TMDB_API_KEY` is required. Everything else you set as admin under **Settin
 | TMDB | Search, posters, streaming services, calendar (required) | Free key from themoviedb.org |
 | Plex | Read and write back library and watch history | Address and the owner's token; each user enters their own token under Settings, Account |
 | Jellyfin | Same | Address and an API key (Dashboard, API keys) |
-| Kodi | Library, watch status and playing on the TV | Address, user and password; in Kodi turn on "Allow remote control via HTTP" |
+| Kodi | Library, watch status and playing on the TV; up to six Kodis (TV, tablet, Shield), each with its own name | Address, user and password; turn on "Allow remote control via HTTP" in Kodi |
 | Radarr, Sonarr | Request titles and see what has arrived | Address and API key (Settings, General) |
 | OMDb | Ratings from IMDb, Rotten Tomatoes, Metacritic | Free key from omdbapi.com |
 | Streaming links | The Watch button opens a streaming app on the title itself | RapidAPI key for "Streaming Availability" (free plan) |

@@ -292,6 +292,23 @@ What WhatshIT does with Kodi:
 
 Note: WhatshIT talks to Kodi over the network, without encryption. Only use it within your own network or VPN and set a password in Kodi.
 
+### Several Kodis
+
+Is Kodi on more than one device (the TV in the living room, a tablet, an Nvidia Shield)? Then set up each device as its own Kodi. You can connect up to **six**. WhatshIT is then the central point: it keeps what you watched and where you stopped equal on all Kodis, and under **Watch** you choose which Kodi plays.
+
+1. **Set up.** Under Settings, Connections there is a card **Kodi 2** below Kodi, and as soon as that one is filled in, **Kodi 3**, and so on. For each Kodi enter the address, user and password as for the first one and choose **Test connection**. Give each Kodi a **name** (for example *Living room* or *Tablet*): you see it under Watch. Without a name they are called Kodi, Kodi 2, and so on. With `.env` you use `KODI_NAME`, `KODI2_URL`, `KODI2_USER`, `KODI2_PASSWORD`, `KODI2_NAME` (and the same names with `KODI3_` up to `KODI6_`).
+2. **Library per Kodi.** Each Kodi has its own numbers for the same movie, so WhatshIT remembers per Kodi what is in it. A title gets the badge **K** as soon as it is in at least one Kodi.
+3. **Keeping them equal.** Whoever links several Kodis links them to the same person: the watch status of all Kodis belongs to the user who is ticked for Kodi under Settings, Users. At every sync WhatshIT reads all Kodis, merges (watched is watched; for a resume point whatever changed last wins) and writes the result back to the other Kodis. A Kodi you just added cannot overwrite newer data with an old library.
+4. **Watch.** Under **Watch** there is a row for each Kodi with its name and the button *Play on {name}*. Right before playing, WhatshIT asks all Kodis where this title stands now, so you carry on where you last stopped, even if that was on another Kodi a moment ago with no sync in between. Without a choice (for example through the API) the first Kodi plays.
+5. **Kodi on this device.** If one of your Kodis runs on the device where you use WhatshIT (the TV app on a Shield, for example), choose under Settings, Display, **Kodi on this device** which one it is. Only that Kodi then gets *On this TV* and the button to start Kodi itself; the other Kodis stay ordinary rows. This choice only applies to the device where you make it, and you only see it in the Android app.
+
+Good to know:
+
+- **A Kodi that is off** is not an error. A Kodi on a phone or tablet only answers while the Kodi app is open, and a TV Kodi only when the TV is on. WhatshIT skips a Kodi that does not answer, reports that at the sync ("Tablet did not answer") and keeps changes for that Kodi in the queue until it is on again.
+- **It goes per sync.** What you watch on the tablet only reaches the other Kodis and WhatshIT after the next sync (every hour by default, or right away with **Sync**). Only the title you are about to play is fetched just before.
+- **Undoing does not count.** If you set a movie back to *not watched* in one Kodi, it stays watched in WhatshIT and comes back in that Kodi, just like with Plex and Jellyfin.
+- **The same settings help.** WhatshIT looks up titles at each Kodi by their TMDB, IMDb or TVDB number. If your Kodis have the same sources and scrapers (for example the same file server), WhatshIT recognises the same titles everywhere.
+
 ## IPTV
 
 If you have an IPTV subscription with an **Xtream** login (a server, a username and a password), WhatshIT can show which movies and series your provider has and play them for you. Live TV is not part of it: only movies and series.

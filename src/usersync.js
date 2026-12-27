@@ -1,28 +1,41 @@
 import { tx } from './db.js';
 import { POSITION_TOLERANCE_MS as TOL } from './writeback.js';
 import { t } from './i18n.js';
+import { kodiOn, kodiName } from './config.js';
+import { KODI_IDS, seenColumn } from './kodi-ids.js';
 
-// Synchronises the watch status of one user with Plex, Jellyfin and (for the Kodi user) Kodi.
+// Synchronises the watch status of one user with Plex, Jellyfin and (for the Kodi user) every Kodi that is set up.
 //
 //   1. Per server, read what this user has watched or half watched.
 //   2. Add watched to the app (never remove: a server that reports "unwatched" wipes nothing).
 //   3. Merge the resume points: what changed since last time wins, with two changes the newest.
 //   4. Put what the other server is still missing in the queue to write back.
+//
+// Every Kodi is a server of its own ('kodi', 'kodi2', ...), with its own library numbers and its own resume points. This is how the Kodi's
+// stay equal to each other: what is watched on one is added to the app, and the next step writes it to the others.
 
 const msg = (e) =>
   e.status === 401 ? t('access refused (401)') : /fetch failed|ECONN|ENOTFOUND/i.test(e.message) ? t('unreachable') : e.message;
 
-export function createUserSync({ db, enabled, plex, jellyfin, kodi, writeback }) {
+// A Kodi that does not answer at all is usually just off (a tablet, a TV that closed Kodi after Stop). That is not a problem: it is
+// read again at the next sync.
+export const isOffline = (e) => !e.status && !e.rpc;
+
+const SERVERS = ['plex', 'jellyfin', ...KODI_IDS];
+const COLUMNS = SERVERS.map(seenColumn);
+
+export function createUserSync({ db, enabled, plex, jellyfin, kodis, writeback }) {
   const libraryRows = db.prepare('SELECT type, tmdb_id, ext_id FROM library WHERE source = ? AND ext_id IS NOT NULL');
+  const refOf = db.prepare('SELECT ext_id FROM library WHERE type = ? AND tmdb_id = ? AND source = ?');
   const insWatched = db.prepare(
     'INSERT OR IGNORE INTO watched(user_id, type, tmdb_id, season, episode, watched_at, source) VALUES(?, ?, ?, ?, ?, ?, ?)',
   );
   const upsertProgress = db.prepare(
-    `INSERT INTO progress(user_id, type, tmdb_id, season, episode, position_ms, duration_ms, updated_at, plex_ms, jellyfin_ms, kodi_ms)
-     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO progress(user_id, type, tmdb_id, season, episode, position_ms, duration_ms, updated_at, ${COLUMNS.join(', ')})
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ${COLUMNS.map(() => '?').join(', ')})
      ON CONFLICT(user_id, type, tmdb_id, season, episode) DO UPDATE SET
        position_ms = excluded.position_ms, duration_ms = COALESCE(excluded.duration_ms, progress.duration_ms),
-       updated_at = excluded.updated_at, plex_ms = excluded.plex_ms, jellyfin_ms = excluded.jellyfin_ms, kodi_ms = excluded.kodi_ms`,
+       updated_at = excluded.updated_at, ${COLUMNS.map((c) => `${c} = excluded.${c}`).join(', ')}`,
   );
   const dropProgress = db.prepare(
     'DELETE FROM progress WHERE user_id = ? AND type = ? AND tmdb_id = ? AND season = ? AND episode = ?',
@@ -38,32 +51,45 @@ export function createUserSync({ db, enabled, plex, jellyfin, kodi, writeback })
     return { extToTitle, titles };
   }
 
-  async function run(user, say = () => {}) {
+  // only = { title: { type, id } }: look at one movie or series only, at the Kodi's only (just before playing on one of them). What the
+  // other servers say about other titles stays as it is.
+  async function run(user, say = () => {}, only = null) {
     const errors = [];
+    const offline = []; // names of the Kodi's that did not answer
     const fetched = {}; // server -> { movies, episodes }
-    if (enabled.plex && user.plex_token) {
+    if (enabled.plex && user.plex_token && !only) {
       try {
         fetched.plex = await plex.fetchUser(user.plex_token, say);
       } catch (e) {
         errors.push(`Plex: ${msg(e)}`);
       }
     }
-    if (enabled.jellyfin && user.jellyfin_user_id) {
+    if (enabled.jellyfin && user.jellyfin_user_id && !only) {
       try {
         fetched.jellyfin = await jellyfin.fetchUser(user.jellyfin_user_id, say);
       } catch (e) {
         errors.push(`Jellyfin: ${msg(e)}`);
       }
     }
-    if (enabled.kodi && user.kodi) {
-      try {
-        fetched.kodi = await kodi.fetchUser(say);
-      } catch (e) {
-        errors.push(`Kodi: ${msg(e)}`);
+    if (user.kodi) {
+      // The Kodi's are read one by one: they are small devices, and one that hangs should not hold up the others for long.
+      for (const id of KODI_IDS.filter(kodiOn)) {
+        try {
+          if (only) {
+            const ref = refOf.get(only.title.type, only.title.id, id)?.ext_id;
+            if (!ref) continue; // this Kodi does not have the title
+            fetched[id] = await kodis[id].fetchTitle(only.title.type, ref);
+          } else {
+            fetched[id] = await kodis[id].fetchUser((m) => say(m));
+          }
+        } catch (e) {
+          if (isOffline(e)) offline.push(kodiName(id));
+          else errors.push(`${kodiName(id)}: ${msg(e)}`);
+        }
       }
     }
     const servers = Object.keys(fetched);
-    if (!servers.length) return { errors, imported: 0, moved: 0, queued: 0 };
+    if (!servers.length) return { errors, offline, imported: 0, moved: 0, queued: 0 };
 
     // Make flat lists per server with key "type:tmdb:season:episode".
     const lib = {};
@@ -85,6 +111,7 @@ export function createUserSync({ db, enabled, plex, jellyfin, kodi, writeback })
       items[s] = out;
     }
 
+    const inScope = (type, id) => !only || (type === only.title.type && id === only.title.id);
     const pending = writeback.pendingTitles(user.id);
     const now = Date.now();
     let imported = 0;
@@ -121,6 +148,7 @@ export function createUserSync({ db, enabled, plex, jellyfin, kodi, writeback })
 
       for (const key of keys) {
         const [type, idStr, seasonStr, episodeStr] = key.split(':');
+        if (!inScope(type, Number(idStr))) continue;
         const id = Number(idStr);
         const season = Number(seasonStr);
         const episode = Number(episodeStr);
@@ -138,11 +166,13 @@ export function createUserSync({ db, enabled, plex, jellyfin, kodi, writeback })
           const o = seenOn[s].get(key);
           const p = o?.offset ?? 0;
           observed[s] = p;
-          const last = row ? row[`${s}_ms`] : null;
+          const last = row ? row[seenColumn(s)] : null;
           const changed = last == null ? p > 0 : Math.abs(p - last) > TOL;
           if (!changed) continue;
-          // A change since our previous look is never older than that look, even if the server does not update its timestamp.
-          const ts = Math.max(o?.ts ?? now, row?.updated_at ?? 0);
+          // A change since our previous look is never older than that look, even if the server does not update its timestamp. A server that
+          // we see this title on for the first time (a Kodi that was just added, with an old library) has no previous look: what it has only
+          // counts if its own timestamp is newer than what the app knows.
+          const ts = last == null && row ? (o?.ts ?? 0) : Math.max(o?.ts ?? now, row?.updated_at ?? 0);
           if (!best || ts > best.ts) best = { pos: p, dur: o?.duration ?? null, ts };
         }
         let pos = row?.position_ms ?? 0;
@@ -157,9 +187,7 @@ export function createUserSync({ db, enabled, plex, jellyfin, kodi, writeback })
         if (!row && pos === 0) continue;
         upsertProgress.run(
           user.id, type, id, season, episode, pos, dur, at,
-          'plex' in observed ? observed.plex : (row?.plex_ms ?? null),
-          'jellyfin' in observed ? observed.jellyfin : (row?.jellyfin_ms ?? null),
-          'kodi' in observed ? observed.kodi : (row?.kodi_ms ?? null),
+          ...SERVERS.map((s) => (s in observed ? observed[s] : (row?.[seenColumn(s)] ?? null))),
         );
       }
     });
@@ -169,8 +197,9 @@ export function createUserSync({ db, enabled, plex, jellyfin, kodi, writeback })
     if (user.writeback) {
       const dbWatched = db
         .prepare("SELECT type, tmdb_id, season, episode FROM watched WHERE user_id = ? AND NOT (type = 'tv' AND season = 0)")
-        .all(user.id);
-      const progressNow = db.prepare('SELECT * FROM progress WHERE user_id = ?').all(user.id);
+        .all(user.id)
+        .filter((w) => inScope(w.type, w.tmdb_id));
+      const progressNow = db.prepare('SELECT * FROM progress WHERE user_id = ?').all(user.id).filter((p) => inScope(p.type, p.tmdb_id));
       for (const s of servers) {
         if (!writeback.usable(user, s)) continue;
         const onServer = new Set(items[s].filter((it) => it.watchedAt).map((it) => it.key));
@@ -186,14 +215,14 @@ export function createUserSync({ db, enabled, plex, jellyfin, kodi, writeback })
         for (const p of progressNow) {
           if (!lib[s].titles.has(`${p.type}:${p.tmdb_id}`)) continue;
           if (needed.has(`${p.type}:${p.tmdb_id}`)) continue; // the whole title is checked again anyway
-          if (Math.abs((p[`${s}_ms`] ?? 0) - p.position_ms) <= TOL) continue;
+          if (Math.abs((p[seenColumn(s)] ?? 0) - p.position_ms) <= TOL) continue;
           queued += p.type === 'movie'
             ? writeback.enqueue(user.id, 'movie', p.tmdb_id, -1, -1, s)
             : writeback.enqueue(user.id, 'tv', p.tmdb_id, p.season, p.episode, s);
         }
       }
     }
-    return { errors, imported, moved, queued };
+    return { errors, offline, imported, moved, queued };
   }
 
   return { run };

@@ -38,6 +38,10 @@ function normalize(f, raw) {
     }
     return full.replace(/\/+$/, '');
   }
+  if (f.kind === 'name') {
+    if (v.length > 40) throw httpError(400, t('{label}: at most 40 characters', { label: f.label }));
+    return v;
+  }
   if (f.kind === 'int') {
     if (!/^\d{1,6}$/.test(v)) throw httpError(400, t('{label}: enter a number', { label: f.label }));
     return String(Number(v));

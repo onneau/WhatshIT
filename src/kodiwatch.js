@@ -10,11 +10,13 @@ import { t } from './i18n.js';
 //  2. we quit Kodi, unless that is turned off (KODI_QUIT_ON_STOP=0).
 // At most one of these is running at any time. If Kodi does not start playing within two minutes, we stop without doing anything.
 
-export function createKodiWatch({ kodi, onStopped = () => {}, quit = () => true, pollMs = 2000, startWaitMs = 120000, maxMs = 8 * 3600000, emptyPolls = 2, log = () => {} }) {
+// kodis: the connections of all Kodi's by id ('kodi', 'kodi2', ...); start(id) watches one of them.
+export function createKodiWatch({ kodis, onStopped = () => {}, quit = () => true, pollMs = 2000, startWaitMs = 120000, maxMs = 8 * 3600000, emptyPolls = 2, log = () => {} }) {
   let current = null;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   async function run(w) {
+    const kodi = kodis[w.id];
     const t0 = Date.now();
     let seen = false;
     let empty = 0;
@@ -42,7 +44,7 @@ export function createKodiWatch({ kodi, onStopped = () => {}, quit = () => true,
     } catch (e) {
       log(t('Cutting off streams after Stop in Kodi failed: {message}', { message: e.message }));
     }
-    if (quit()) {
+    if (quit(w.id)) {
       try {
         await kodi.quit();
       } catch (e) {
@@ -53,9 +55,10 @@ export function createKodiWatch({ kodi, onStopped = () => {}, quit = () => true,
 
   return {
     // Starts watching. An earlier watch is replaced (then you have started something new).
-    start() {
+    start(id = 'kodi') {
+      if (!kodis[id]) return;
       if (current) current.cancelled = true;
-      const w = { cancelled: false };
+      const w = { cancelled: false, id };
       current = w;
       run(w).catch(() => {}).finally(() => {
         if (current === w) current = null;

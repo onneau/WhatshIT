@@ -7,7 +7,8 @@ import { t } from './i18n.js';
 // servers.js). A movie has a movieid in Kodi, a series a tvshowid. Episodes get the reference "e<episodeid>" here, so that a reference
 // itself says whether it is a movie or an episode.
 //
-// Kodi has one watch status (no users). In the app that belongs to one user, see "Kodi" when editing a user.
+// Kodi has one watch status (no users). In the app that belongs to one user, see "Kodi" when editing a user. If Kodi is set up more than
+// once (a Kodi on the TV, one on a tablet), every one of them is a connection of its own, with a library and watch status of its own.
 
 const num = (v) => {
   const n = parseInt(v, 10);
@@ -158,6 +159,25 @@ export function createKodi(conf) {
         out.episodes.push({
           showRef: String(e.tvshowid), ref: `e${e.episodeid}`, season: e.season, episode: e.episode,
           watchedAt: s.watched ? s.ts || Date.now() : null, offset: s.offset, duration: s.duration, ts: s.ts,
+        });
+      }
+      return out;
+    },
+
+    // The same as fetchUser, but for one movie or one series: what this Kodi says about it right now (used just before playing).
+    async fetchTitle(type, ref) {
+      const out = { movies: [], episodes: [] };
+      if (type === 'movie') {
+        const m = await details(ref);
+        const s = state(m);
+        if (s.watched || s.offset) out.movies.push({ ref: String(ref), watchedAt: s.watched ? s.ts || Date.now() : null, offset: s.offset, duration: s.duration, ts: s.ts });
+        return out;
+      }
+      for (const e of await api.episodes(ref)) {
+        if (!e.watched && !e.offset) continue;
+        out.episodes.push({
+          showRef: String(ref), ref: e.ref, season: e.season, episode: e.episode,
+          watchedAt: e.watched ? e.ts || Date.now() : null, offset: e.offset, duration: e.duration, ts: e.ts,
         });
       }
       return out;

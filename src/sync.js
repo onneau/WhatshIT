@@ -3,24 +3,28 @@ import { pool } from './http.js';
 import { words, subset } from './match.js';
 import { NO_LOG } from './applog.js';
 import { t, tn, fmtNum } from './i18n.js';
+import { kodiOn, kodiName } from './config.js';
+import { KODI_IDS, isKodi, seenColumn } from './kodi-ids.js';
+import { isOffline } from './usersync.js';
 
-const ORDER = ['plex', 'jellyfin', 'kodi', 'radarr', 'sonarr', 'iptv', 'watch', 'writeback'];
-const NAME = { plex: 'Plex', jellyfin: 'Jellyfin', kodi: 'Kodi' };
-const LABEL = { plex: 'Plex', jellyfin: 'Jellyfin', kodi: 'Kodi', radarr: 'Radarr', sonarr: 'Sonarr', iptv: 'IPTV', watch: t('Watch status'), writeback: t('Write back'), tmdb: 'TMDB' };
+const ORDER = ['plex', 'jellyfin', ...KODI_IDS, 'radarr', 'sonarr', 'iptv', 'watch', 'writeback'];
+const LABELS = { plex: 'Plex', jellyfin: 'Jellyfin', radarr: 'Radarr', sonarr: 'Sonarr', iptv: 'IPTV', watch: t('Watch status'), writeback: t('Write back'), tmdb: 'TMDB' };
+// The name of a source as the person gave it (a Kodi can be called Living room).
+const nameOf = (k) => (isKodi(k) ? kodiName(k) : LABELS[k]);
 
-export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodi, users, userSync, writeback, log = NO_LOG }) {
+export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, log = NO_LOG }) {
   const status = { running: false, progress: '', started_at: null, sources: {} };
   // With getters, so that a connection that is switched on or off in Settings counts right away.
   const available = {
     get plex() { return enabled.plex; },
     get jellyfin() { return enabled.jellyfin; },
-    get kodi() { return enabled.kodi; },
     get radarr() { return enabled.radarr; },
     get sonarr() { return enabled.sonarr; },
     get iptv() { return enabled.iptv || iptv.hasSources(); }, // the provider from Settings and/or users' sources
     get watch() { return enabled.plex || enabled.jellyfin || enabled.kodi; }, // watch status and resume points of all users
     get writeback() { return enabled.plex || enabled.jellyfin || enabled.kodi; }, // write changes to Plex, Jellyfin and Kodi
   };
+  for (const id of KODI_IDS) Object.defineProperty(available, id, { get: () => kodiOn(id), enumerable: true });
 
   const insLib = db.prepare(
     `INSERT INTO library(type, tmdb_id, source, ext_id, added_at, seen_at) VALUES(?, ?, ?, ?, ?, ?)
@@ -108,9 +112,9 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
 
   // Writes what is on Plex or Jellyfin to the library. Who watched what happens in the "watch" step.
   async function applyLibrary(source, data) {
-    progress(t('{v1}: linking to TMDB', { v1: NAME[source] }));
+    progress(t('{v1}: linking to TMDB', { v1: nameOf(source) }));
     // Only Kodi is checked; Plex and Jellyfin give reliable numbers.
-    const check = source === 'kodi';
+    const check = isKodi(source);
     const resolve = async (type, item) => (check ? resolveChecked(type, item) : { id: await resolveTmdb(type, item.ids), wrong: null });
     const movieRes = await pool(data.movies, 8, (m) => resolve('movie', m));
     const showRes = await pool(data.shows, 8, (s) => resolve('tv', s));
@@ -154,8 +158,10 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
       if (check) {
         for (const [type, id] of staleIds.values()) {
           if (db.prepare('SELECT 1 FROM library WHERE type = ? AND tmdb_id = ? AND source = ?').get(type, id, source)) continue;
-          db.prepare("DELETE FROM watched WHERE type = ? AND tmdb_id = ? AND source = 'kodi'").run(type, id);
-          db.prepare('DELETE FROM progress WHERE type = ? AND tmdb_id = ? AND kodi_ms IS NOT NULL AND plex_ms IS NULL AND jellyfin_ms IS NULL').run(type, id);
+          db.prepare('DELETE FROM watched WHERE type = ? AND tmdb_id = ? AND source = ?').run(type, id, source);
+          // Resume points that only came from this Kodi (no other server has seen this title).
+          const others = ['plex', 'jellyfin', ...KODI_IDS].filter((x) => x !== source).map((x) => `${seenColumn(x)} IS NULL`).join(' AND ');
+          db.prepare(`DELETE FROM progress WHERE type = ? AND tmdb_id = ? AND ${seenColumn(source)} IS NOT NULL AND ${others}`).run(type, id);
         }
       }
     });
@@ -163,12 +169,12 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
     const list = (a) => `${a.slice(0, 3).join('; ')}${a.length > 3 ? t(' and more') : ''}`;
     // The message only names a few; the server log (journalctl for the app's service) has them all.
     if (fixed.length || skipped.length || noIds.length) {
-      console.log(t('[sync] {name}: {fixed} numbers fixed, {skipped} skipped', { name: NAME[source], fixed: fixed.length, skipped: skipped.length + noIds.length }));
-      for (const x of fixed) console.log(t('[sync] {name} fixed: {x}', { name: NAME[source], x }));
-      for (const x of skipped) console.log(t('[sync] {name} skipped: {x}', { name: NAME[source], x }));
-      for (const x of noIds) console.log(t('[sync] {name} without number: {x}', { name: NAME[source], x }));
+      console.log(t('[sync] {name}: {fixed} numbers fixed, {skipped} skipped', { name: nameOf(source), fixed: fixed.length, skipped: skipped.length + noIds.length }));
+      for (const x of fixed) console.log(t('[sync] {name} fixed: {x}', { name: nameOf(source), x }));
+      for (const x of skipped) console.log(t('[sync] {name} skipped: {x}', { name: nameOf(source), x }));
+      for (const x of noIds) console.log(t('[sync] {name} without number: {x}', { name: nameOf(source), x }));
       // These are titles from the administrator's own library (no viewing behaviour): handy for seeing why a title is wrong.
-      log.add('info', 'sync', t('{v1}: {length} numbers fixed, {length2} skipped because the number belongs to another title, {length3} without number', { v1: NAME[source], length: fixed.length, length2: skipped.length, length3: noIds.length }), {
+      log.add('info', 'sync', t('{v1}: {length} numbers fixed, {length2} skipped because the number belongs to another title, {length3} without number', { v1: nameOf(source), length: fixed.length, length2: skipped.length, length3: noIds.length }), {
         fixed: fixed.slice(0, 40), skipped: skipped.slice(0, 40), no_number: noIds.slice(0, 40),
       });
     }
@@ -191,15 +197,22 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
   }
 
   let forced = new Set(); // sources that were requested on purpose (and so may not be skipped)
+  // The library of one Kodi. A Kodi that does not answer (a tablet that is off) is not a failure: its titles stay as they were.
+  const kodiJob = (id) => async () => {
+    try {
+      return await applyLibrary(id, await kodis[id].fetchLibrary(progress));
+    } catch (e) {
+      if (!isOffline(e)) throw e;
+      return { ok: true, message: t('{name} does not answer (is Kodi on?). Its library is read again at the next sync.', { name: kodiName(id) }) };
+    }
+  };
   const jobs = {
+    ...Object.fromEntries(KODI_IDS.map((id) => [id, kodiJob(id)])),
     async plex() {
       return applyLibrary('plex', await plex.fetchLibrary(progress));
     },
     async jellyfin() {
       return applyLibrary('jellyfin', await jellyfin.fetchLibrary(progress));
-    },
-    async kodi() {
-      return applyLibrary('kodi', await kodi.fetchLibrary(progress));
     },
     async radarr() {
       progress(t('Radarr: reading movies'));
@@ -252,7 +265,8 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
           continue;
         }
         const r = await userSync.run(user, progress);
-        notes.push(t('{name}: {imported} newly watched, {moved} resume points updated', { name: user.name, imported: r.imported, moved: r.moved }));
+        notes.push(t('{name}: {imported} newly watched, {moved} resume points updated', { name: user.name, imported: r.imported, moved: r.moved })
+          + (r.offline?.length ? t(' ({names} did not answer, read again next time)', { names: r.offline.join(', ') }) : ''));
         for (const e of r.errors) problems.push(`${user.name}: ${e}`);
       }
       const text = notes.join(' · ');
@@ -262,7 +276,8 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
     async writeback() {
       progress(t('Writing changes to Plex, Jellyfin and Kodi'));
       const r = await writeback.flush();
-      const base = r.done ? t('{done} titles updated ({writes} changes)', { done: r.done, writes: r.writes }) : t('Nothing to update');
+      const wait = r.waiting?.length ? t(' ({names} did not answer, the changes wait there)', { names: r.waiting.join(', ') }) : '';
+      const base = (r.done ? t('{done} titles updated ({writes} changes)', { done: r.done, writes: r.writes }) : t('Nothing to update')) + wait;
       if (!r.failed.length) return base;
       const errors = [...new Set(r.failed.map((f) => `${f.user}, ${f.error}`))].slice(0, 3);
       return { ok: false, message: t('{base}. Failed, will be retried: {v2}', { base, v2: errors.join(' · ') }) };
@@ -322,7 +337,7 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
     status.sources[name] = { ok, message, at: finished };
     logRow.run(name, started, finished, ok ? 1 : 0, message);
     // IPTV logs more extensively itself (see iptv.js). Here only the outcome; a check that did nothing (at most once a day) is noise.
-    log.add(ok ? (quiet ? 'debug' : 'info') : 'warn', 'sync', (ok ? t('{name}: done after {seconds} s: {message}', { name: LABEL[name] || name, seconds: fmtNum((finished - started) / 1000, 1), message }) : t('{name}: failed after {seconds} s: {message}', { name: LABEL[name] || name, seconds: fmtNum((finished - started) / 1000, 1), message })));
+    log.add(ok ? (quiet ? 'debug' : 'info') : 'warn', 'sync', (ok ? t('{name}: done after {seconds} s: {message}', { name: nameOf(name) || name, seconds: fmtNum((finished - started) / 1000, 1), message }) : t('{name}: failed after {seconds} s: {message}', { name: nameOf(name) || name, seconds: fmtNum((finished - started) / 1000, 1), message })));
   }
 
   async function job(only) {

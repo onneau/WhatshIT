@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import brand from './brand.js';
 import { t } from './i18n.js';
+import { KODI_IDS, seenColumn } from './kodi-ids.js';
 
 // The IPTV tables are separate, because an update from version 3.1 and older has to rebuild the table iptv_items (see rebuildIptvItems).
 const IPTV_SCHEMA = `
@@ -181,6 +182,11 @@ CREATE TABLE IF NOT EXISTS progress (
   plex_ms INTEGER,
   jellyfin_ms INTEGER,
   kodi_ms INTEGER,
+  kodi2_ms INTEGER,
+  kodi3_ms INTEGER,
+  kodi4_ms INTEGER,
+  kodi5_ms INTEGER,
+  kodi6_ms INTEGER,
   PRIMARY KEY (user_id, type, tmdb_id, season, episode)
 );
 
@@ -316,6 +322,10 @@ const hasColumn = (db, table, col) =>
 function ensureColumns(db) {
   if (!hasColumn(db, 'users', 'kodi')) db.exec('ALTER TABLE users ADD COLUMN kodi INTEGER NOT NULL DEFAULT 0');
   if (!hasColumn(db, 'progress', 'kodi_ms')) db.exec('ALTER TABLE progress ADD COLUMN kodi_ms INTEGER');
+  // More than one Kodi (3.10.0): the resume point last seen at each Kodi, in kodi2_ms to kodi6_ms.
+  for (const id of KODI_IDS.slice(1)) {
+    if (!hasColumn(db, 'progress', seenColumn(id))) db.exec(`ALTER TABLE progress ADD COLUMN ${seenColumn(id)} INTEGER`);
+  }
   // Sharing lists (3.1.0): who added a title to a shared list (empty = the owner, also for older titles).
   if (!hasColumn(db, 'list_items', 'added_by')) db.exec('ALTER TABLE list_items ADD COLUMN added_by INTEGER');
   // Accounts (3.0.0)

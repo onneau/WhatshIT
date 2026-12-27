@@ -1,5 +1,7 @@
 import { t } from './i18n.js';
 import brand from './brand.js';
+import { KODI_IDS, kodiEnvPrefix } from './kodi-ids.js';
+export { KODI_IDS, isKodi } from './kodi-ids.js';
 // Settings come from environment variables (see .env.example). What someone fills in in the app, under Settings, Connections, is stored in
 // the database and takes precedence over the environment variable. Leaving it empty means: use .env.
 const env = process.env;
@@ -45,9 +47,16 @@ export const FIELDS = [
   { name: 'JELLYFIN_URL', group: 'jellyfin', label: t('Jellyfin address'), kind: 'url' },
   { name: 'JELLYFIN_API_KEY', group: 'jellyfin', label: t('Jellyfin API key'), secret: true },
   { name: 'JELLYFIN_PUBLIC_URL', group: 'jellyfin', label: t('Jellyfin address for your phone'), kind: 'url' },
-  { name: 'KODI_URL', group: 'kodi', label: t('Kodi address'), kind: 'url' },
-  { name: 'KODI_USER', group: 'kodi', label: t('Kodi username') },
-  { name: 'KODI_PASSWORD', group: 'kodi', label: t('Kodi password'), secret: true },
+  // Kodi can be set up several times: KODI_*, KODI2_*, and so on up to KODI6_* (see src/kodi-ids.js).
+  ...KODI_IDS.flatMap((id) => {
+    const p = kodiEnvPrefix(id);
+    return [
+      { name: `${p}_NAME`, group: id, label: t('Kodi name'), kind: 'name' },
+      { name: `${p}_URL`, group: id, label: t('Kodi address'), kind: 'url' },
+      { name: `${p}_USER`, group: id, label: t('Kodi username') },
+      { name: `${p}_PASSWORD`, group: id, label: t('Kodi password'), secret: true },
+    ];
+  }),
   { name: 'RADARR_URL', group: 'radarr', label: t('Radarr address'), kind: 'url' },
   { name: 'RADARR_API_KEY', group: 'radarr', label: t('Radarr API key'), secret: true },
   { name: 'RADARR_QUALITY_PROFILE_ID', group: 'radarr', label: t('Radarr quality profile'), kind: 'int' },
@@ -89,8 +98,11 @@ function derive() {
       user: trim(env.JELLYFIN_USER),
       userId: trim(env.JELLYFIN_USER_ID),
     },
-    // Kodi through JSON-RPC. Without a password in Kodi the app sends no login details.
-    kodi: { url: url(get('KODI_URL')), user: get('KODI_USER') || 'kodi', password: get('KODI_PASSWORD') },
+    // Kodi through JSON-RPC (one entry per Kodi: kodi, kodi2, ...). Without a password in Kodi the app sends no login details.
+    ...Object.fromEntries(KODI_IDS.map((id) => {
+      const p = kodiEnvPrefix(id);
+      return [id, { name: get(`${p}_NAME`), url: url(get(`${p}_URL`)), user: get(`${p}_USER`) || 'kodi', password: get(`${p}_PASSWORD`) }];
+    })),
     radarr: {
       url: url(get('RADARR_URL')),
       apiKey: get('RADARR_API_KEY'),
@@ -145,11 +157,17 @@ export const cfg = {
 
 export const enabled = {};
 
+// The Kodi's that are set up, and what they are called. A Kodi without a name is called Kodi (the first) or Kodi 2, Kodi 3, ...
+export const kodiOn = (id) => !!cfg[id]?.url;
+export const kodiIds = () => KODI_IDS.filter(kodiOn);
+export const kodiName = (id) => cfg[id]?.name || (id === 'kodi' ? 'Kodi' : `Kodi ${KODI_IDS.indexOf(id) + 1}`);
+export const kodiList = () => kodiIds().map((id) => ({ id, name: kodiName(id) }));
+
 function setFlags() {
   enabled.tmdb = !!cfg.tmdb.key;
   enabled.plex = !!(cfg.plex.url && cfg.plex.token);
   enabled.jellyfin = !!(cfg.jellyfin.url && cfg.jellyfin.apiKey);
-  enabled.kodi = !!cfg.kodi.url;
+  enabled.kodi = KODI_IDS.some(kodiOn); // at least one Kodi (use kodiOn(id) for one particular Kodi)
   enabled.radarr = !!(cfg.radarr.url && cfg.radarr.apiKey);
   enabled.sonarr = !!(cfg.sonarr.url && cfg.sonarr.apiKey);
   enabled.iptv = !!(cfg.iptv.url && cfg.iptv.user && cfg.iptv.password);
@@ -164,6 +182,6 @@ export function applyOverrides(next) {
   overrides = { ...next };
   const d = derive();
   cfg.syncMinutes = d.syncMinutes;
-  for (const k of ['tmdb', 'plex', 'jellyfin', 'kodi', 'radarr', 'sonarr', 'iptv', 'streamlinks', 'omdb']) Object.assign(cfg[k], d[k]);
+  for (const k of ['tmdb', 'plex', 'jellyfin', ...KODI_IDS, 'radarr', 'sonarr', 'iptv', 'streamlinks', 'omdb']) Object.assign(cfg[k], d[k]);
   setFlags();
 }

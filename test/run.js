@@ -1975,6 +1975,173 @@ try {
     await c.stop();
   });
 
+  await step('Kodi: a second Kodi gets its own library, what you watched stays equal on both, and you choose where it plays', async () => {
+    const K2 = S.kodi2;
+    const snap = structuredClone({ k: { movies: K.movies, shows: K.shows, episodes: K.episodes }, k2: { movies: K2.movies, shows: K2.shows, episodes: K2.episodes } });
+    const restore = () => {
+      Object.assign(K, structuredClone(snap.k));
+      Object.assign(K2, structuredClone(snap.k2));
+      K.down = false; K2.down = false; K.offline = false; K2.offline = false; K.calls.length = 0; K2.calls.length = 0; K.opens.length = 0; K2.opens.length = 0;
+    };
+    // Known start: Kodi 1 has seen The Matrix and E01, Inception stands at 20 minutes and E02 at 10 minutes. Kodi 2 has seen nothing.
+    restore();
+    Object.assign(K.movies[1], { playcount: 1, lastplayed: '2023-06-01 20:00:00', resume: { position: 0, total: 0 } });
+    Object.assign(K.movies[2], { playcount: 0, lastplayed: '2023-06-02 21:00:00', resume: { position: 1200, total: 8880 } });
+    Object.assign(K.episodes[101], { playcount: 1, lastplayed: '2023-06-03 20:00:00', resume: { position: 0, total: 0 } });
+    Object.assign(K.episodes[102], { playcount: 0, lastplayed: '2023-06-04 20:00:00', resume: { position: 600, total: 3300 } });
+    Object.assign(K.episodes[103], { playcount: 0, lastplayed: '', resume: { position: 0, total: 0 } });
+    const ENV2 = { ...KODI_ENV, KODI_NAME: 'Living room', KODI2_URL: mocks.urls.kodi2, KODI2_USER: KEYS.kodiUser, KODI2_PASSWORD: KEYS.kodiPassword, KODI2_NAME: 'Tablet' };
+    const syncOf = async (a) => {
+      await a.post('/api/sync', {});
+      let s;
+      for (let i = 0; i < 300; i++) {
+        s = (await a.get('/api/sync')).data;
+        if (!s.running) return s;
+        await new Promise((res) => setTimeout(res, 100));
+      }
+      throw new Error('Sync did not finish');
+    };
+    const b = await startApp(ENV2);
+    const peek = (sql, ...args) => {
+      const d = new DatabaseSync(path.join(b.dir, DB_FILE));
+      try { return d.prepare(sql).all(...args); } finally { d.close(); }
+    };
+    try {
+      // Settings: two Kodi's with their own name, the password never goes outside, a name has a limit, a Kodi that is not set up cannot be tested.
+      const c = (await b.get('/api/config')).data;
+      assert.equal(c.kodi, true);
+      assert.deepEqual(c.kodis, [{ id: 'kodi', name: 'Living room' }, { id: 'kodi2', name: 'Tablet' }]);
+      const view = (await b.get('/api/server-settings')).data;
+      assert.equal(field(view, 'KODI2_NAME').value, 'Tablet');
+      assert.equal(field(view, 'KODI2_PASSWORD').set, true);
+      assert.equal(JSON.stringify(view).includes(KEYS.kodiPassword), false);
+      const t2 = (await b.post('/api/server-settings/test', { group: 'kodi2' })).data;
+      assert.equal(t2.ok, true, t2.message);
+      assert.match(t2.message, /2 movies and 1 series/);
+      assert.equal((await b.post('/api/server-settings/test', { group: 'kodi3' })).data.ok, false, 'a Kodi that is not set up');
+      const tooLong = await put(b, { KODI2_NAME: 'x'.repeat(41) });
+      assert.equal(tooLong.status, 400);
+      assert.match(JSON.stringify(tooLong.data), /at most 40/);
+
+      // The first sync reads both: each Kodi has its own library with its own numbers.
+      let s = await syncOf(b);
+      assert.equal(s.sources.kodi.ok, true, JSON.stringify(s.sources.kodi));
+      assert.equal(s.sources.kodi2.ok, true, JSON.stringify(s.sources.kodi2));
+      assert.match(s.sources.kodi2.message, /3 of 3 titles linked/);
+      assert.deepEqual(
+        peek("SELECT source, ext_id FROM library WHERE type = 'movie' AND tmdb_id = 27205 AND source LIKE 'kodi%' ORDER BY source").map((r) => [r.source, r.ext_id]),
+        [['kodi', '2'], ['kodi2', '12']],
+      );
+      const lib = (await b.get('/api/library?limit=100')).data;
+      assert.equal((lib.items || lib).find((i) => i.title === 'Inception').state.in_kodi, true);
+
+      // What you watched and where you stopped goes to the other Kodi (one round is enough: read, merge, write back).
+      const me = b.as(1);
+      assert.equal((await me.get('/api/title/movie/603')).data.state.status, 'seen');
+      assert.equal(K2.movies[11].playcount, 1, 'The Matrix watched on Kodi 1: watched on Kodi 2 too');
+      assert.deepEqual(K2.movies[12].resume, { position: 1200, total: 8880 }, 'the resume point goes along');
+      assert.equal(K2.episodes[201].playcount, 1);
+      assert.equal(K2.episodes[202].resume.position, 600);
+      assert.equal(K2.episodes[203].playcount, 0, 'what nobody watched stays unwatched');
+      const seen = peek("SELECT kodi_ms, kodi2_ms FROM progress WHERE type = 'movie' AND tmdb_id = 27205")[0];
+      assert.deepEqual([seen.kodi_ms, seen.kodi2_ms], [1200000, 1200000], 'for each Kodi we remember where it stood');
+
+      // Watched on the tablet: the next sync brings it to Kodi 1 and to the app.
+      Object.assign(K2.movies[12], { resume: { position: 2400, total: 8880 }, lastplayed: new Date().toISOString().replace('T', ' ').slice(0, 19) });
+      await syncOf(b);
+      assert.equal((await me.get('/api/title/movie/27205')).data.state.resume.position_ms, 2400000);
+      assert.equal(K.movies[2].resume.position, 2400, 'Kodi 1 follows');
+      Object.assign(K2.episodes[203], { playcount: 1, lastplayed: new Date().toISOString().replace('T', ' ').slice(0, 19) });
+      await syncOf(b);
+      assert.equal(K.episodes[103].playcount, 1, 'an episode watched on the tablet is watched on Kodi 1 too');
+
+      // Each Kodi has its own row under Watch, with its name.
+      let src = (await me.get('/api/sources/movie/27205')).data;
+      const base = (await me.get('/api/sources/movie/27205?part=base')).data;
+      assert.ok(base.parts.includes('kodi') && base.parts.includes('kodi2'));
+      assert.equal(base.parts.includes('kodi3'), false, 'a Kodi that is not set up has no part');
+      assert.deepEqual([src.kodi.name, src.kodi.exact, src.kodi.position_ms], ['Living room', true, 2400000]);
+      assert.deepEqual([src.kodi2.name, src.kodi2.exact, src.kodi2.position_ms], ['Tablet', true, 2400000]);
+      assert.ok(!src.kodi3, 'a Kodi that is not set up has no row');
+      const part = (await me.get('/api/sources/movie/27205?part=kodi2')).data;
+      assert.equal(part.kodi2.name, 'Tablet');
+      assert.ok(!part.kodi && !part.plex, 'a part only gives its own source');
+
+      // Playing: on the Kodi you choose. Without a choice it is the first one.
+      K.opens.length = 0; K2.opens.length = 0;
+      let r = await me.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205, kodi: 'kodi2' });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.deepEqual(K2.opens, [{ item: { movieid: 12 }, options: { resume: true } }]);
+      assert.deepEqual(K.opens, [], 'the other Kodi does not start');
+      assert.deepEqual([r.data.ok, r.data.resumed, r.data.position_ms], [true, true, 2400000]);
+      r = await me.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205 });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.deepEqual(K.opens, [{ item: { movieid: 2 }, options: { resume: true } }]);
+      for (const bad of ['kodi9', 'kodi3', 7]) {
+        const x = await me.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205, kodi: bad });
+        assert.ok(x.status === 400 && /does not exist|not been set up/.test(x.data.error), `kodi ${JSON.stringify(bad)}: ${x.status} ${JSON.stringify(x.data)}`);
+      }
+
+      // Right before playing the Kodi's are asked where this title stands: what you watched a minute ago on the tablet counts, without a sync.
+      Object.assign(K2.movies[12], { resume: { position: 3000, total: 8880 }, lastplayed: new Date().toISOString().replace('T', ' ').slice(0, 19) });
+      K.opens.length = 0;
+      r = await me.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205, kodi: 'kodi' });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal(r.data.position_ms, 3000000, 'it resumes where the tablet stopped');
+      assert.equal(K.movies[2].resume.position, 3000);
+
+      // A Kodi that is off (a tablet with the app closed) is not an error: the rest goes on and the change waits.
+      K2.offline = true;
+      s = await syncOf(b);
+      assert.equal(s.sources.kodi2.ok, true, 'library: no failure');
+      assert.match(s.sources.kodi2.message, /does not answer/);
+      assert.equal(s.sources.watch.ok, true, JSON.stringify(s.sources.watch));
+      assert.match(s.sources.watch.message, /Tablet did not answer/);
+      await me.post('/api/progress', { type: 'movie', tmdb_id: 27205, position_seconds: 500 });
+      assert.equal(K.movies[2].resume.position, 500, 'the Kodi that is on does get it');
+      r = await me.post('/api/progress', { type: 'movie', tmdb_id: 27205, position_seconds: 400 });
+      assert.deepEqual(r.data.writeback.failed, []);
+      assert.deepEqual(r.data.writeback.waiting, ['Tablet']);
+      assert.equal(peek('SELECT COUNT(*) AS n FROM outbox').at(0).n >= 1, true, 'the change waits in the queue');
+      src = (await me.get('/api/sources/tv/1399?season=1&episode=3&part=kodi2')).data;
+      assert.deepEqual([src.kodi2.name, src.kodi2.unreachable], ['Tablet', true], 'under Watch: this Kodi does not answer');
+      assert.match(src.kodi2.error, /^Tablet unreachable/);
+      K2.offline = false;
+      await syncOf(b);
+      assert.equal(K2.movies[12].resume.position, 400, 'as soon as the tablet is back the change arrives');
+      assert.equal(peek('SELECT COUNT(*) AS n FROM outbox').at(0).n, 0);
+    } finally {
+      await b.stop();
+    }
+
+    // A Kodi that is added later with an old library does not overwrite what the app knows.
+    K.calls.length = 0;
+    restore();
+    Object.assign(K.movies[2], { playcount: 0, lastplayed: '2023-06-02 21:00:00', resume: { position: 1200, total: 8880 } });
+    Object.assign(K2.movies[12], { resume: { position: 100, total: 8880 }, lastplayed: '2022-01-01 00:00:00' }); // an old position, from before what Kodi 1 knows
+    const b2 = await startApp(KODI_ENV);
+    try {
+      await syncOf(b2);
+      assert.equal((await b2.as(1).get('/api/title/movie/27205')).data.state.resume.position_ms, 1200000);
+      assert.equal((await b2.get('/api/config')).data.kodis.length, 1, 'with one Kodi nothing changes');
+      assert.ok(!(await b2.as(1).get('/api/sources/movie/27205')).data.kodi2, 'one Kodi: no extra rows');
+      const r2 = await put(b2, { KODI2_URL: mocks.urls.kodi2, KODI2_USER: KEYS.kodiUser, KODI2_PASSWORD: KEYS.kodiPassword });
+      assert.equal(r2.status, 200, JSON.stringify(r2.data));
+      assert.equal((await b2.get('/api/config')).data.kodis.length, 2, 'without a restart');
+      await syncOf(b2);
+      assert.equal((await b2.as(1).get('/api/title/movie/27205')).data.state.resume.position_ms, 1200000, 'the old position of the new Kodi does not win');
+      assert.deepEqual(K2.movies[12].resume, { position: 1200, total: 8880 }, 'the new Kodi gets what the app knows');
+      const names = (await b2.get('/api/config')).data.kodis.map((k) => k.name);
+      assert.deepEqual(names, ['Kodi', 'Kodi 2'], 'without a name: Kodi and Kodi 2');
+      // Taking it out again: the library of that Kodi goes away, the rest stays.
+      await b2.put('/api/server-settings', { values: {}, clear: ['KODI2_URL'] });
+      assert.equal((await b2.get('/api/config')).data.kodis.length, 1);
+    } finally {
+      await b2.stop();
+      restore();
+    }
+  });
+
   await step('Android TV: launcher icon, banner, TV recognition in the app and TV mode on the website', async () => {
     const manifest = fs.readFileSync(path.join(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
     assert.match(manifest, /android\.intent\.category\.LEANBACK_LAUNCHER/, 'home screen of Android TV');
@@ -2509,7 +2676,7 @@ try {
         },
         quit: async () => { calls.quit++; },
       };
-      const w = createKodiWatch({ kodi, onStopped: () => { calls.stopped++; }, quit: () => calls.quitAllowed, pollMs: 5, startWaitMs: 80, emptyPolls: 2, ...extra });
+      const w = createKodiWatch({ kodis: { kodi }, onStopped: () => { calls.stopped++; }, quit: () => calls.quitAllowed, pollMs: 5, startWaitMs: 80, emptyPolls: 2, ...extra });
       return { w, calls };
     };
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -4452,7 +4619,7 @@ try {
       const onno = b.as((await b.get('/api/users')).data.users[0].id);
       const dropParts = ({ parts, pending, ...rest }) => rest;
       // The stream links are signed with an expiry time in whole seconds; two requests shortly after each other may differ in it.
-      const norm = (o) => JSON.parse(JSON.stringify({ plex: null, jellyfin: null, kodi: null, iptv: null, ...o }).replace(/([?&])e=\d+&t=[0-9a-f]+/g, '$1e=_&t=_'));
+      const norm = (o) => JSON.parse(JSON.stringify({ plex: null, jellyfin: null, kodi: null, kodi2: null, kodi3: null, kodi4: null, kodi5: null, kodi6: null, iptv: null, ...o }).replace(/([?&])e=\d+&t=[0-9a-f]+/g, '$1e=_&t=_'));
 
       // The parts together are exactly the whole answer, for a movie, the next episode and a chosen episode.
       for (const q of ['movie/603', 'tv/1399', 'tv/1399?season=1&episode=3', 'movie/155']) {

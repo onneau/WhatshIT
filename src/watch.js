@@ -34,9 +34,9 @@ export function createWatch({ db, tmdb, queries, writeback }) {
   // Puts the change in the queue and waits briefly for Plex and Jellyfin. On an error the change stays in the queue.
   async function push(userId, type, id, season, episode) {
     const queued = writeback.enqueue(userId, type, id, season ?? -1, episode ?? -1);
-    if (!queued) return { queued: 0, failed: [], pending: 0 };
+    if (!queued) return { queued: 0, failed: [], waiting: [], pending: 0 };
     const r = await writeback.flush({ userId, budgetMs: WRITEBACK_WAIT_MS });
-    return { queued, failed: r.failed, pending: r.pending, slow: !!r.slow };
+    return { queued, failed: r.failed, waiting: r.waiting ?? [], pending: r.pending, slow: !!r.slow };
   }
 
   async function set({ userId, type, id, season, episode, watched = true, at }) {

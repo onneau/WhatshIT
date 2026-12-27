@@ -1,4 +1,5 @@
 import { t } from './i18n.js';
+import { KODI_IDS, isKodi } from './kodi-ids.js';
 // All read actions on the local database. This is what makes the interface fast: library, status and history come from SQLite, not from
 // TMDB or the media servers. Watched, watchlist and resume point are per user; what is on Plex, Jellyfin, Sonarr and Radarr is the same for
 // everyone.
@@ -25,7 +26,7 @@ function inner(u) {
     (SELECT MAX(p.updated_at) FROM progress p WHERE p.user_id = ${u} AND p.type = t.type AND p.tmdb_id = t.tmdb_id AND p.position_ms > 0) AS resume_at,
     EXISTS(SELECT 1 FROM library l WHERE l.type = t.type AND l.tmdb_id = t.tmdb_id AND l.source = 'plex') AS in_plex,
     EXISTS(SELECT 1 FROM library l WHERE l.type = t.type AND l.tmdb_id = t.tmdb_id AND l.source = 'jellyfin') AS in_jellyfin,
-    EXISTS(SELECT 1 FROM library l WHERE l.type = t.type AND l.tmdb_id = t.tmdb_id AND l.source = 'kodi') AS in_kodi,
+    EXISTS(SELECT 1 FROM library l WHERE l.type = t.type AND l.tmdb_id = t.tmdb_id AND l.source IN (${KODI_IDS.map((k) => `'${k}'`).join(', ')})) AS in_kodi,
     a.arr_id, a.monitored AS arr_monitored, a.has_file, a.file_count,
     wl.added_at AS watchlist_at,
     (SELECT MIN(l.added_at) FROM library l WHERE l.type = t.type AND l.tmdb_id = t.tmdb_id) AS added_at
@@ -147,7 +148,7 @@ export function createQueries(db) {
       : null;
     const inPlex = sources.includes('plex');
     const inJellyfin = sources.includes('jellyfin');
-    const inKodi = sources.includes('kodi');
+    const inKodi = sources.some(isKodi); // in at least one of the Kodi's
     const hasMedia = inPlex || inJellyfin || inKodi || !!(arr && (arr.has_file || arr.file_count > 0));
     const status = statusOf(type, w.c, total, !!r);
     const wl = wlRow.get(u, type, id);

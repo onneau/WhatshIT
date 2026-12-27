@@ -3,7 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cfg, enabled, REGIONS } from './src/config.js';
+import { cfg, enabled, REGIONS, KODI_IDS, isKodi, kodiOn, kodiIds, kodiList, kodiName } from './src/config.js';
 import { openDb } from './src/db.js';
 import { httpError } from './src/http.js';
 import { createTmdb } from './src/tmdb.js';
@@ -51,9 +51,10 @@ const log = createLog({
   db,
   secrets: () => {
     const v = [
-      cfg.tmdb.key, cfg.plex.token, cfg.jellyfin.apiKey, cfg.kodi.user, cfg.kodi.password, cfg.radarr.apiKey, cfg.sonarr.apiKey,
+      cfg.tmdb.key, cfg.plex.token, cfg.jellyfin.apiKey, cfg.radarr.apiKey, cfg.sonarr.apiKey,
       cfg.iptv.user, cfg.iptv.password, cfg.streamlinks.key, cfg.omdb.key,
     ];
+    for (const id of KODI_IDS) v.push(cfg[id].user, cfg[id].password);
     for (const r of db.prepare('SELECT username, password, url FROM iptv_sources').all()) {
       v.push(r.username, r.password);
       try {
@@ -68,33 +69,40 @@ const tmdb = createTmdb({ cfg: cfg.tmdb, db });
 const arr = createArr({ cfg });
 const plex = createPlex(cfg.plex);
 const jellyfin = createJellyfin(cfg.jellyfin);
-const kodi = createKodi(cfg.kodi);
+// Every Kodi has its own connection ('kodi', 'kodi2', ...); an unused one has no address and is never called.
+const kodis = Object.fromEntries(KODI_IDS.map((id) => [id, createKodi(cfg[id])]));
 const iptv = createIptv({ db, conf: cfg.iptv, enabled, log });
 const appDist = createAppDist({ dir: cfg.appDistDir || path.join(ROOT, 'dist') });
 const kodiWatch = createKodiWatch({
-  kodi,
+  kodis,
   pollMs: Number(process.env.KODI_WATCH_POLL_MS) || 2000, // only for testing
   onStopped: () => {
     const n = iptv.dropKodiStreams();
     log.add('info', 'kodi', tn(n, 'Stop in Kodi: {n} IPTV stream cut off', 'Stop in Kodi: {n} IPTV streams cut off') + (cfg.kodiQuitOnStop && enabled.kodi ? t(', Kodi is being closed') : ''));
   },
-  quit: () => cfg.kodiQuitOnStop && enabled.kodi,
+  quit: (id) => cfg.kodiQuitOnStop && kodiOn(id),
   log: (m) => log.add('warn', 'kodi', m), // also goes to the server log
 });
 const users = createUsers({ db, cfg });
 const auth = createAuth({ db, cfg });
 const tvLogin = createTvLogin({ db, auth, users, cfg });
 const queries = createQueries(db);
-const writeback = createWriteback({ db, enabled, plex, jellyfin, kodi, users });
-const userSync = createUserSync({ db, enabled, plex, jellyfin, kodi, writeback });
+const writeback = createWriteback({ db, enabled, plex, jellyfin, kodis, users });
+const userSync = createUserSync({ db, enabled, plex, jellyfin, kodis, writeback });
 const watch = createWatch({ db, tmdb, queries, writeback });
 const calendar = createCalendar(db);
 const recap = createRecap({ db, tmdb });
 const lists = createLists({ db, tmdb });
 const extras = createExtras({ db, cfg });
 const streamlinks = createStreamLinks({ cfg, enabled });
-const sources = createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin, kodi, iptv, users, streamlinks, log, deadlines: process.env.WATCH_DEADLINE_MS ? Object.fromEntries(PARTS.map((n) => [n, Number(process.env.WATCH_DEADLINE_MS)])) : undefined }); // (the variable is only for the tests)
-const sync = createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodi, users, userSync, writeback, log });
+// Just before playing on a Kodi: what do the Kodi's say about this title? What is newer than the app knows goes into the app (and from
+// there to the others, in the background).
+const pullTitle = async (user, type, id) => {
+  await userSync.run(user, undefined, { title: { type, id } });
+  writeback.flush({ userId: user.id }).catch(() => {});
+};
+const sources = createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, users, streamlinks, pull: pullTitle, log, deadlines: process.env.WATCH_DEADLINE_MS ? Object.fromEntries(PARTS.map((n) => [n, Number(process.env.WATCH_DEADLINE_MS)])) : undefined }); // (the variable is only for the tests)
+const sync = createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, log });
 
 // Kodi has one watch status. If no user is linked to it yet, it becomes the first user.
 function adoptKodi() {
@@ -117,7 +125,7 @@ const settings = createSettings({
       const first = users.all()[0];
       if (first && !first.plex_token) users.update(Number(first.id), { plex_token: cfg.plex.token });
     }
-    if (changed.has('kodi')) adoptKodi();
+    if ([...changed].some(isKodi)) adoptKodi();
     // A different provider or login: the old list is no longer right. With a complete login, fetch the new list straight away.
     if (changed.has('iptv')) {
       iptv.reset();
@@ -178,6 +186,7 @@ route('GET', /^\/health$/, async () => ({ ok: true }), { access: 'public' });
 
 route('GET', /^\/api\/config$/, async () => ({
   ...enabled,
+  kodis: kodiList(), // the Kodi's that are set up, with their names ({ id, name })
   images: cfg.tmdb.images,
   language: cfg.tmdb.language,
   regions: REGIONS,
@@ -189,9 +198,11 @@ route('GET', /^\/api\/config$/, async () => ({
 route('GET', /^\/api\/server-settings$/, async () => settings.view(), { access: 'admin' });
 route('PUT', /^\/api\/server-settings$/, async ({ body }) => settings.save(body), { access: 'admin' });
 
-const SERVICE = { tmdb: 'TMDB', plex: 'Plex', jellyfin: 'Jellyfin', kodi: 'Kodi', radarr: 'Radarr', sonarr: 'Sonarr', iptv: 'IPTV', streamlinks: 'Streaming-links', omdb: 'OMDb' };
+const SERVICE = { tmdb: 'TMDB', plex: 'Plex', jellyfin: 'Jellyfin', radarr: 'Radarr', sonarr: 'Sonarr', iptv: 'IPTV', streamlinks: 'Streaming-links', omdb: 'OMDb' };
+for (const id of KODI_IDS) SERVICE[id] = 'Kodi';
 // Usual ports, only for a hint when someone forgets the port.
-const DEFAULT_PORT = { plex: 32400, jellyfin: 8096, kodi: 8080, radarr: 7878, sonarr: 8989, iptv: 8080 };
+const DEFAULT_PORT = { plex: 32400, jellyfin: 8096, radarr: 7878, sonarr: 8989, iptv: 8080 };
+for (const id of KODI_IDS) DEFAULT_PORT[id] = 8080;
 const portTip = (g) => {
   try {
     if (DEFAULT_PORT[g] && !new URL(cfg[g].url).port) {
@@ -206,10 +217,10 @@ route('POST', /^\/api\/server-settings\/test$/, async ({ body }) => {
   const g = body?.group;
   if (!SERVICE[g]) throw httpError(400, t('Unknown connection'));
   const done = (ok, message) => ({ server: g, ok, message });
-  if (!enabled[g]) {
+  if (isKodi(g) ? !kodiOn(g) : !enabled[g]) {
     return done(false, ['tmdb', 'streamlinks', 'omdb'].includes(g)
       ? t('No key entered yet')
-      : g === 'kodi' ? t('Enter the address of Kodi')
+      : isKodi(g) ? t('Enter the address of Kodi')
         : g === 'iptv' ? t('Enter the address, username and password of your IPTV provider')
           : t('Enter the address and key of {v1}', { v1: SERVICE[g] }));
   }
@@ -228,8 +239,8 @@ route('POST', /^\/api\/server-settings\/test$/, async ({ body }) => {
         ? t('Connected. For a test movie {options} links were found. The free plan allows 100 requests a day; {app} remembers every answer for a day.', { options: r.options })
         : t('Connected, but the test movie was not found'));
     }
-    if (g === 'kodi') {
-      const r = await kodi.ping();
+    if (isKodi(g)) {
+      const r = await kodis[g].ping();
       const owner = users.all().find((u) => u.kodi);
       return done(true, t('Connected{v1}: {movies} movies and {shows} series in the library. {v4}', { v1: r.version ? t(' with Kodi {version}', { version: r.version }) : '', movies: r.movies, shows: r.shows, v4: owner ? t("Kodi's watch status belongs to {name}.", { name: owner.name }) : t('Under Users, choose whose watch status comes from Kodi.') }));
     }
@@ -691,13 +702,21 @@ route('GET', /^\/api\/season\/(\d+)\/(\d+)$/, async ({ params, user }) => {
 
 // Where can you watch this? Plex, Jellyfin and streaming services, for a movie or an episode. Without ?season and ?episode the app picks
 // the next episode for this user. Starts a movie or episode on Kodi (without season and episode: the next episode).
+// Which Kodi does the request mean? body.kodi is the id ('kodi', 'kodi2', ...); without it the first Kodi that is set up.
+function kodiOf(body) {
+  const id = body?.kodi ? String(body.kodi) : kodiIds()[0];
+  if (!id) throw httpError(400, t('Kodi has not been set up. Enter the address under Settings, Connections.'));
+  if (!isKodi(id) || !kodiOn(id)) throw httpError(400, t('This Kodi does not exist (any more).'));
+  return id;
+}
+
 route('POST', /^\/api\/kodi\/play$/, async ({ body, user }) => {
   if (!users.pub(user).can_kodi) throw httpError(403, t('You may not watch via Kodi. Ask the admin.'));
   const { type, id } = ref(body.type, body.tmdb_id);
   const season = optInt(body.season);
   const episode = optInt(body.episode);
   if (!!season !== !!episode) throw httpError(400, t('Give season and episode together'));
-  const out = await kodiPlay(t('Playing via Kodi on the TV'), body, () => sources.playOnKodi(user, type, id, season ? { season, episode } : null));
+  const out = await kodiPlay(t('Playing via Kodi on the TV'), body, () => sources.playOnKodi(user, type, id, season ? { season, episode } : null, kodiOf(body)));
   watchAfterStop(body);
   return out;
 });
@@ -706,13 +725,15 @@ route('POST', /^\/api\/kodi\/play$/, async ({ body, user }) => {
 // IPTV stream is cut and Kodi closes (see src/kodiwatch.js).
 async function kodiReady(body) {
   if (body?.wait === true && enabled.kodi) {
+    const id = kodiOf(body);
     const t0 = Date.now();
-    const ok = await kodi.ready(45000).catch(() => false);
-    log.add(ok ? 'info' : 'warn', 'kodi', ok ? t('Kodi responds after {seconds} s', { seconds: fmtNum((Date.now() - t0) / 1000, 1) }) : t('Kodi did not respond within 45 seconds'));
+    const ok = await kodis[id].ready(45000).catch(() => false);
+    log.add(ok ? 'info' : 'warn', 'kodi', ok ? t('{name} responds after {seconds} s', { name: kodiName(id), seconds: fmtNum((Date.now() - t0) / 1000, 1) }) : t('{name} did not respond within 45 seconds', { name: kodiName(id) }));
   }
 }
 // What happens when playing through Kodi, without saying what or for whom.
 async function kodiPlay(what, body, fn) {
+  if (kodiIds().length > 1) what = `${what} (${kodiName(kodiOf(body))})`; // which Kodi, when there are several
   await kodiReady(body);
   try {
     const out = await fn();
@@ -724,14 +745,14 @@ async function kodiPlay(what, body, fn) {
   }
 }
 function watchAfterStop(body) {
-  if (body?.back === true && enabled.kodi) kodiWatch.start();
+  if (body?.back === true && enabled.kodi) kodiWatch.start(kodiOf(body));
 }
 
 // The TV app played something in a video player (Kodi itself, for example, chosen from the list): then we also watch for Stop.
-route('POST', /^\/api\/kodi\/watch$/, async ({ user }) => {
+route('POST', /^\/api\/kodi\/watch$/, async ({ body, user }) => {
   if (!enabled.kodi) throw httpError(400, t('Kodi has not been set up.'));
   if (!users.pub(user).can_kodi) throw httpError(403, t('You may not watch via Kodi. Ask the admin.'));
-  kodiWatch.start();
+  kodiWatch.start(kodiOf(body));
   return { ok: true };
 });
 
@@ -743,7 +764,7 @@ route('POST', /^\/api\/iptv\/play$/, async ({ body, user, req }) => {
   const season = optInt(body.season);
   const episode = optInt(body.episode);
   if (!!season !== !!episode) throw httpError(400, t('Give season and episode together'));
-  const out = await kodiPlay(t('IPTV playing via Kodi on the TV'), body, () => sources.playIptvOnKodi(user, type, id, extId, season ? { season, episode } : null, originOf(req), optInt(body.source_id) || 0));
+  const out = await kodiPlay(t('IPTV playing via Kodi on the TV'), body, () => sources.playIptvOnKodi(user, type, id, extId, season ? { season, episode } : null, originOf(req), optInt(body.source_id) || 0, kodiOf(body)));
   watchAfterStop(body);
   return out;
 });
