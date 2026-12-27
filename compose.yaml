@@ -1,0 +1,13 @@
+services:
+  whatshit:
+    build: .
+    container_name: whatshit
+    restart: unless-stopped
+    ports:
+      - "8686:8686"
+    env_file: .env
+    environment:
+      # Set your own time zone, for example America/New_York or Europe/London.
+      TZ: Etc/UTC
+    volumes:
+      - ./data:/data

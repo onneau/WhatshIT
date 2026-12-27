@@ -1,0 +1,169 @@
+import { t } from './i18n.js';
+import brand from './brand.js';
+// Settings come from environment variables (see .env.example). What someone fills in in the app, under Settings, Connections, is stored in
+// the database and takes precedence over the environment variable. Leaving it empty means: use .env.
+const env = process.env;
+const trim = (v) => (v ?? '').trim();
+const url = (v) => trim(v).replace(/\/+$/, '');
+const int = (v, d) => {
+  const n = parseInt(v, 10);
+  return Number.isFinite(n) ? n : d;
+};
+
+// "http://host:8080/get.php?username=..&password=.." of ".../player_api.php" -> "http://host:8080"
+export function iptvBase(v) {
+  const s = trim(v);
+  if (!s) return '';
+  try {
+    const u = new URL(s.includes('://') ? s : `http://${s}`);
+    const dir = u.pathname.replace(/\/(?:player_api|get|panel_api|xmltv|portal)\.php$/i, '').replace(/\/+$/, '');
+    return `${u.protocol}//${u.host}${dir}`;
+  } catch {
+    return url(s);
+  }
+}
+
+// Countries for the release calendar and the streaming services (REGIONS in .env: country codes, separated by commas). The default depends
+// on the language: Dutch starts at NL, other languages at US.
+const countryList = (v) => [...new Set(trim(v).split(',').map((x) => x.trim().toUpperCase()).filter((x) => /^[A-Z]{2}$/.test(x)))];
+const NL_LAND = brand.language === 'nl';
+export const REGIONS = countryList(env.REGIONS).length ? countryList(env.REGIONS) : NL_LAND ? ['NL', 'GB', 'US'] : ['US', 'GB', 'NL'];
+// We show cinema releases for one country (CINEMA_REGION, by default the first country of REGIONS). Digital releases and streaming services
+// stay for all REGIONS.
+export const CINEMA_REGION = REGIONS.includes(trim(env.CINEMA_REGION).toUpperCase()) ? trim(env.CINEMA_REGION).toUpperCase() : REGIONS[0];
+// Language of titles and descriptions when nothing is set.
+export const DEFAULT_TMDB_LANGUAGE = NL_LAND ? 'nl-NL' : 'en-US';
+
+// The settings that can be changed in the app. The rest (port, data folder, proxy header) stays in .env only, because a wrong value makes
+// the server unreachable or weakens the security.
+export const FIELDS = [
+  { name: 'TMDB_API_KEY', group: 'tmdb', label: t('TMDB key'), secret: true },
+  { name: 'TMDB_LANGUAGE', group: 'tmdb', label: t('Language of titles'), kind: 'lang' },
+  { name: 'PLEX_URL', group: 'plex', label: t('Plex address'), kind: 'url' },
+  { name: 'PLEX_TOKEN', group: 'plex', label: t('Plex token of the server owner'), secret: true },
+  { name: 'PLEX_PUBLIC_URL', group: 'plex', label: t('Plex address for your phone'), kind: 'url' },
+  { name: 'JELLYFIN_URL', group: 'jellyfin', label: t('Jellyfin address'), kind: 'url' },
+  { name: 'JELLYFIN_API_KEY', group: 'jellyfin', label: t('Jellyfin API key'), secret: true },
+  { name: 'JELLYFIN_PUBLIC_URL', group: 'jellyfin', label: t('Jellyfin address for your phone'), kind: 'url' },
+  { name: 'KODI_URL', group: 'kodi', label: t('Kodi address'), kind: 'url' },
+  { name: 'KODI_USER', group: 'kodi', label: t('Kodi username') },
+  { name: 'KODI_PASSWORD', group: 'kodi', label: t('Kodi password'), secret: true },
+  { name: 'RADARR_URL', group: 'radarr', label: t('Radarr address'), kind: 'url' },
+  { name: 'RADARR_API_KEY', group: 'radarr', label: t('Radarr API key'), secret: true },
+  { name: 'RADARR_QUALITY_PROFILE_ID', group: 'radarr', label: t('Radarr quality profile'), kind: 'int' },
+  { name: 'RADARR_ROOT_FOLDER', group: 'radarr', label: t('Radarr root folder') },
+  { name: 'SONARR_URL', group: 'sonarr', label: t('Sonarr address'), kind: 'url' },
+  { name: 'SONARR_API_KEY', group: 'sonarr', label: t('Sonarr API key'), secret: true },
+  { name: 'SONARR_QUALITY_PROFILE_ID', group: 'sonarr', label: t('Sonarr quality profile'), kind: 'int' },
+  { name: 'SONARR_ROOT_FOLDER', group: 'sonarr', label: t('Sonarr root folder') },
+  { name: 'IPTV_URL', group: 'iptv', label: t('Address of your IPTV provider'), kind: 'url' },
+  { name: 'IPTV_USER', group: 'iptv', label: t('Username at your IPTV provider') },
+  { name: 'IPTV_PASSWORD', group: 'iptv', label: t('Password at your IPTV provider'), secret: true },
+  { name: 'STREAMLINKS_API_KEY', group: 'streamlinks', label: t('RapidAPI key for Streaming Availability'), secret: true },
+  { name: 'OMDB_API_KEY', group: 'omdb', label: t('OMDb key for ratings'), secret: true },
+  { name: 'SYNC_INTERVAL_MINUTES', group: 'sync', label: t('Sync automatically'), kind: 'int' },
+];
+
+// What was filled in in the app: { NAME: value }. An empty value does not count.
+let overrides = {};
+const get = (name) => trim(overrides[name]) || trim(env[name]);
+
+export const effective = get;
+export const sourceOf = (name) => (trim(overrides[name]) ? 'app' : trim(env[name]) ? 'env' : null);
+
+function derive() {
+  return {
+    syncMinutes: int(get('SYNC_INTERVAL_MINUTES'), 60),
+    tmdb: {
+      key: get('TMDB_API_KEY'),
+      base: url(env.TMDB_BASE_URL) || 'https://api.themoviedb.org/3',
+      images: url(env.TMDB_IMAGE_BASE) || 'https://image.tmdb.org/t/p',
+      language: get('TMDB_LANGUAGE') || DEFAULT_TMDB_LANGUAGE,
+    },
+    // The *_PUBLIC_URL is the address with which your phone or browser reaches the server (for "Watch"). Empty = same as the normal URL.
+    plex: { url: url(get('PLEX_URL')), publicUrl: url(get('PLEX_PUBLIC_URL')) || url(get('PLEX_URL')), token: get('PLEX_TOKEN') },
+    jellyfin: {
+      url: url(get('JELLYFIN_URL')),
+      publicUrl: url(get('JELLYFIN_PUBLIC_URL')) || url(get('JELLYFIN_URL')),
+      apiKey: get('JELLYFIN_API_KEY'),
+      user: trim(env.JELLYFIN_USER),
+      userId: trim(env.JELLYFIN_USER_ID),
+    },
+    // Kodi through JSON-RPC. Without a password in Kodi the app sends no login details.
+    kodi: { url: url(get('KODI_URL')), user: get('KODI_USER') || 'kodi', password: get('KODI_PASSWORD') },
+    radarr: {
+      url: url(get('RADARR_URL')),
+      apiKey: get('RADARR_API_KEY'),
+      qualityProfileId: int(get('RADARR_QUALITY_PROFILE_ID'), 0),
+      rootFolder: get('RADARR_ROOT_FOLDER'),
+    },
+    sonarr: {
+      url: url(get('SONARR_URL')),
+      apiKey: get('SONARR_API_KEY'),
+      qualityProfileId: int(get('SONARR_QUALITY_PROFILE_ID'), 0),
+      rootFolder: get('SONARR_ROOT_FOLDER'),
+    },
+    // An IPTV provider with an Xtream login (server, user name, password). Of the address we only keep the part up to and including the
+    // port (and a possible folder), even if someone pastes the whole m3u link or the link to player_api.php.
+    iptv: {
+      url: iptvBase(get('IPTV_URL')),
+      user: get('IPTV_USER'),
+      password: get('IPTV_PASSWORD'),
+      userAgent: trim(env.IPTV_USER_AGENT),
+      // Users' own IPTV (3.2.0). In .env only: a wrong value lets users reach your own network.
+      maxPerUser: Math.min(10, Math.max(0, int(env.IPTV_USER_SOURCES, 3))), // 0 = administrator only
+      allowPrivate: /^(1|true|yes|ja|on)$/i.test(trim(env.IPTV_USER_ALLOW_PRIVATE)), // also allow providers on your own network
+    },
+    // Addresses of titles and episodes in the apps of streaming services (Streaming Availability API, through RapidAPI).
+    streamlinks: { key: get('STREAMLINKS_API_KEY'), base: url(env.STREAMLINKS_BASE_URL) || 'https://streaming-availability.p.rapidapi.com' },
+    // Ratings from IMDb, Rotten Tomatoes and Metacritic (OMDb, free key).
+    omdb: { key: get('OMDB_API_KEY'), base: url(env.OMDB_BASE_URL) || 'https://www.omdbapi.com' },
+    // Broadcast time and channel of series (TVmaze, no key). TVMAZE=off turns it off.
+    tvmaze: { on: trim(env.TVMAZE).toLowerCase() !== 'off', base: url(env.TVMAZE_BASE_URL) || 'https://api.tvmaze.com' },
+  };
+}
+
+export const cfg = {
+  port: int(env.PORT, 8686),
+  // Name of the first user (on a new installation, or for the existing data on an update).
+  defaultUser: trim(env.DEFAULT_USER) || trim(env.JELLYFIN_USER) || t('Me'),
+  // Optional: name of the header with which your reverse proxy (Authelia) passes on the logged-in user.
+  trustedUserHeader: trim(env.TRUSTED_USER_HEADER).toLowerCase(),
+  // Behind a reverse proxy: take the visitor's address from X-Forwarded-For (for the login limit) and recognise https.
+  trustProxy: /^(1|true|yes|ja|on)$/i.test(trim(env.TRUST_PROXY)),
+  // Where the Android app (the .apk with its .json) for the app update is. By default the dist/ folder next to the server.
+  appDistDir: trim(env.APP_DIST_DIR),
+  // After Stop in Kodi (only if the TV app asked for it): close Kodi, so you are back in the app. 0 = do not.
+  kodiQuitOnStop: !/^(0|false|no|nee|off)$/i.test(trim(env.KODI_QUIT_ON_STOP)),
+  // "Who is watching?" on the TV: remember profiles per TV, the administrator with a code from the phone. 0 = off.
+  tvProfiles: !/^(0|false|no|nee|off)$/i.test(trim(env.TV_PROFILES)),
+  // Extra allowed origins for requests that write, besides the address with which you open the app (commas).
+  allowedOrigins: trim(env.ALLOWED_ORIGINS).split(',').map((x) => x.trim().toLowerCase().replace(/\/+$/, '')).filter(Boolean),
+  dataDir: trim(env.DATA_DIR) || './data',
+  ...derive(),
+};
+
+export const enabled = {};
+
+function setFlags() {
+  enabled.tmdb = !!cfg.tmdb.key;
+  enabled.plex = !!(cfg.plex.url && cfg.plex.token);
+  enabled.jellyfin = !!(cfg.jellyfin.url && cfg.jellyfin.apiKey);
+  enabled.kodi = !!cfg.kodi.url;
+  enabled.radarr = !!(cfg.radarr.url && cfg.radarr.apiKey);
+  enabled.sonarr = !!(cfg.sonarr.url && cfg.sonarr.apiKey);
+  enabled.iptv = !!(cfg.iptv.url && cfg.iptv.user && cfg.iptv.password);
+  enabled.streamlinks = !!cfg.streamlinks.key;
+  enabled.omdb = !!cfg.omdb.key;
+}
+setFlags();
+
+// Applies new values from the app without a restart. The objects in cfg and enabled stay the same, so all parts that already hold them see
+// the new values at once.
+export function applyOverrides(next) {
+  overrides = { ...next };
+  const d = derive();
+  cfg.syncMinutes = d.syncMinutes;
+  for (const k of ['tmdb', 'plex', 'jellyfin', 'kodi', 'radarr', 'sonarr', 'iptv', 'streamlinks', 'omdb']) Object.assign(cfg[k], d[k]);
+  setFlags();
+}

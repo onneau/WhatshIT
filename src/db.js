@@ -1,0 +1,440 @@
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+import brand from './brand.js';
+import { t } from './i18n.js';
+
+// The IPTV tables are separate, because an update from version 3.1 and older has to rebuild the table iptv_items (see rebuildIptvItems).
+const IPTV_SCHEMA = `
+-- IPTV sources of users (3.2.0): an Xtream login or an m3u list. Login details are only kept here and are never
+-- returned by the API. The source from Settings (the administrator's) is not in this table; its number is 0.
+CREATE TABLE IF NOT EXISTS iptv_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,        -- 'xtream' or 'm3u'
+  label TEXT NOT NULL,
+  url TEXT NOT NULL,         -- xtream: the address up to and including the port; m3u: the address of the list
+  username TEXT,
+  password TEXT,
+  secret TEXT NOT NULL,      -- random: signs the play addresses of this source
+  created_at INTEGER NOT NULL,
+  refreshed_at INTEGER,
+  status TEXT,               -- outcome of the last refresh, without address or password
+  status_ok INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_iptv_sources_user ON iptv_sources (user_id);
+
+-- The movie and series list of an IPTV provider (only the list, no video). See iptv.js.
+CREATE TABLE IF NOT EXISTS iptv_items (
+  source_id INTEGER NOT NULL DEFAULT 0,  -- 0 = the provider from Settings, otherwise iptv_sources.id
+  kind TEXT NOT NULL,        -- 'movie' or 'tv'
+  ext_id INTEGER NOT NULL,   -- stream_id (movie) or series_id (series) at the provider
+  name TEXT NOT NULL,        -- the name as the provider calls it
+  norm TEXT NOT NULL,        -- that name without country tags, quality tags, year and articles, in lower case
+  year INTEGER,
+  tmdb_id INTEGER,           -- if the provider gives the TMDB number
+  ext TEXT,                  -- file type of a movie (mp4, mkv, ...)
+  category TEXT,
+  url TEXT,                  -- only with an m3u list: the address of the video
+  seen_at INTEGER NOT NULL,
+  PRIMARY KEY (source_id, kind, ext_id)
+);
+CREATE INDEX IF NOT EXISTS idx_iptv_tmdb ON iptv_items (source_id, kind, tmdb_id);
+CREATE INDEX IF NOT EXISTS idx_iptv_norm ON iptv_items (source_id, kind, norm);
+
+-- Episodes of a series from an m3u list. (With Xtream we ask for them per series at the provider.)
+CREATE TABLE IF NOT EXISTS iptv_episodes (
+  source_id INTEGER NOT NULL,
+  series_id INTEGER NOT NULL,
+  season INTEGER NOT NULL,
+  episode INTEGER NOT NULL,
+  ep_id INTEGER NOT NULL,
+  ext TEXT NOT NULL,
+  title TEXT,
+  url TEXT NOT NULL,
+  seen_at INTEGER NOT NULL,
+  PRIMARY KEY (source_id, ep_id)
+);
+CREATE INDEX IF NOT EXISTS idx_iptv_ep_series ON iptv_episodes (source_id, series_id, season, episode);
+
+-- When we last tried to read the provider from Settings (source 0), even if that failed. This keeps "at most
+-- once a day" true after an error and after a restart; otherwise a provider that refuses would be hit again every hour.
+-- attempted_at 0 means: never tried yet (after another login). Users' sources keep this in iptv_sources.refreshed_at.
+CREATE TABLE IF NOT EXISTS iptv_attempts (
+  source_id INTEGER PRIMARY KEY,
+  attempted_at INTEGER NOT NULL,
+  ok INTEGER NOT NULL,
+  message TEXT
+);
+
+-- If a source (or the user) disappears, so does what we had read from it.
+CREATE TRIGGER IF NOT EXISTS iptv_sources_gone AFTER DELETE ON iptv_sources
+BEGIN
+  DELETE FROM iptv_items WHERE source_id = OLD.id;
+  DELETE FROM iptv_episodes WHERE source_id = OLD.id;
+END;
+`;
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  plex_token TEXT,
+  jellyfin_user_id TEXT,
+  jellyfin_name TEXT,
+  writeback INTEGER NOT NULL DEFAULT 1,
+  kodi INTEGER NOT NULL DEFAULT 0, -- the watch status of Kodi belongs to this user (at most one)
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS titles (
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  original_title TEXT,
+  year INTEGER,
+  overview TEXT,
+  poster TEXT,
+  backdrop TEXT,
+  rating REAL,
+  status TEXT,
+  total_episodes INTEGER,
+  total_seasons INTEGER,
+  tvdb_id INTEGER,
+  imdb_id TEXT,
+  runtime INTEGER,
+  genres TEXT,
+  networks TEXT,
+  refresh_after INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (type, tmdb_id)
+);
+
+CREATE TABLE IF NOT EXISTS watched (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  season INTEGER NOT NULL DEFAULT 0,
+  episode INTEGER NOT NULL DEFAULT 0,
+  watched_at INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  PRIMARY KEY (user_id, type, tmdb_id, season, episode)
+);
+CREATE INDEX IF NOT EXISTS idx_watched_user_at ON watched (user_id, watched_at DESC);
+
+-- "Not interested": hidden per user in Discover.
+CREATE TABLE IF NOT EXISTS dismissed (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, type, tmdb_id)
+);
+
+-- Lists of your own per user ("Movie night", "Watching with Anna"): name and description are free text.
+CREATE TABLE IF NOT EXISTS lists (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS lists_user_name ON lists(user_id, name COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS list_items (
+  list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  added_at INTEGER NOT NULL,
+  PRIMARY KEY (list_id, type, tmdb_id)
+);
+CREATE INDEX IF NOT EXISTS list_items_title ON list_items(type, tmdb_id);
+-- Sharing a list with another user: view only (can_edit = 0) or add together (can_edit = 1).
+CREATE TABLE IF NOT EXISTS list_shares (
+  list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  can_edit INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (list_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS list_shares_user ON list_shares(user_id);
+
+CREATE TABLE IF NOT EXISTS watchlist (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  added_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, type, tmdb_id)
+);
+
+-- Resume point ("left off at"). position_ms is the truth in the app; plex_ms and jellyfin_ms are
+-- the values we last saw or wrote there, so that we know which side something changed on.
+CREATE TABLE IF NOT EXISTS progress (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  season INTEGER NOT NULL DEFAULT 0,
+  episode INTEGER NOT NULL DEFAULT 0,
+  position_ms INTEGER NOT NULL,
+  duration_ms INTEGER,
+  updated_at INTEGER NOT NULL,
+  plex_ms INTEGER,
+  jellyfin_ms INTEGER,
+  kodi_ms INTEGER,
+  PRIMARY KEY (user_id, type, tmdb_id, season, episode)
+);
+
+-- Queue of changes that still have to go to Plex or Jellyfin. season/episode -1 = whole title / whole season.
+CREATE TABLE IF NOT EXISTS outbox (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  server TEXT NOT NULL,
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  season INTEGER NOT NULL DEFAULT -1,
+  episode INTEGER NOT NULL DEFAULT -1,
+  created_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  PRIMARY KEY (user_id, server, type, tmdb_id, season, episode)
+);
+
+CREATE TABLE IF NOT EXISTS library (
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  ext_id TEXT,
+  added_at INTEGER,
+  seen_at INTEGER NOT NULL,
+  PRIMARY KEY (type, tmdb_id, source)
+);
+CREATE INDEX IF NOT EXISTS idx_library_ext ON library (source, ext_id);
+
+CREATE TABLE IF NOT EXISTS arr (
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  arr_id INTEGER,
+  monitored INTEGER NOT NULL DEFAULT 0,
+  has_file INTEGER NOT NULL DEFAULT 0,
+  file_count INTEGER NOT NULL DEFAULT 0,
+  episode_count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (type, tmdb_id)
+);
+
+-- Streaming services per country (TMDB, data from JustWatch). kind: flatrate, free, ads, rent or buy.
+CREATE TABLE IF NOT EXISTS providers (
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  region TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  provider_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  logo TEXT,
+  priority INTEGER,
+  PRIMARY KEY (type, tmdb_id, region, kind, provider_id)
+);
+
+-- Release calendar. kind: season, episode, digital or cinema. region is empty for series.
+CREATE TABLE IF NOT EXISTS releases (
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  region TEXT NOT NULL DEFAULT '',
+  season INTEGER NOT NULL DEFAULT 0,
+  episode INTEGER NOT NULL DEFAULT 0,
+  date TEXT NOT NULL,
+  PRIMARY KEY (type, tmdb_id, kind, region, season, episode)
+);
+CREATE INDEX IF NOT EXISTS idx_releases_date ON releases (date);
+
+CREATE TABLE IF NOT EXISTS cache (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  expires INTEGER NOT NULL
+);
+
+${IPTV_SCHEMA}
+-- Logging in (3.0.0). A session is a random number in a cookie; only its hash is kept here.
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  agent TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+-- One-time code to choose a password (invitation or recovery). Here too only a hash.
+CREATE TABLE IF NOT EXISTS auth_codes (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+-- Logging in on the TV (3.4.0): a device has a cookie of its own (only the hash is kept here) and remembers who has logged in before.
+CREATE TABLE IF NOT EXISTS tv_devices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  token_hash TEXT NOT NULL UNIQUE,
+  name TEXT,
+  created_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tv_profiles (
+  device_id INTEGER NOT NULL REFERENCES tv_devices(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  added_at INTEGER NOT NULL,
+  PRIMARY KEY (device_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS sync_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER NOT NULL,
+  ok INTEGER NOT NULL,
+  message TEXT
+);
+
+-- The log for the administrator (3.6.0), see applog.js. level: 0 detail, 1 info, 2 warning, 3 error.
+CREATE TABLE IF NOT EXISTS app_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts INTEGER NOT NULL,
+  level INTEGER NOT NULL,
+  area TEXT NOT NULL,
+  message TEXT NOT NULL,
+  detail TEXT
+);
+`;
+
+const tableExists = (db, name) =>
+  !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+const hasColumn = (db, table, col) =>
+  db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col);
+
+// Columns that were added later, for databases that already existed.
+function ensureColumns(db) {
+  if (!hasColumn(db, 'users', 'kodi')) db.exec('ALTER TABLE users ADD COLUMN kodi INTEGER NOT NULL DEFAULT 0');
+  if (!hasColumn(db, 'progress', 'kodi_ms')) db.exec('ALTER TABLE progress ADD COLUMN kodi_ms INTEGER');
+  // Sharing lists (3.1.0): who added a title to a shared list (empty = the owner, also for older titles).
+  if (!hasColumn(db, 'list_items', 'added_by')) db.exec('ALTER TABLE list_items ADD COLUMN added_by INTEGER');
+  // Accounts (3.0.0)
+  if (!hasColumn(db, 'users', 'password_hash')) db.exec('ALTER TABLE users ADD COLUMN password_hash TEXT');
+  if (!hasColumn(db, 'users', 'role')) db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'");
+  if (!hasColumn(db, 'users', 'disabled')) db.exec('ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0');
+  if (!hasColumn(db, 'users', 'can_kodi')) db.exec('ALTER TABLE users ADD COLUMN can_kodi INTEGER NOT NULL DEFAULT 1');
+  if (!hasColumn(db, 'users', 'can_request')) {
+    db.exec('ALTER TABLE users ADD COLUMN can_request INTEGER NOT NULL DEFAULT 0');
+    // Whoever was already there could already request from Radarr and Sonarr: that stays. New accounts start without that right.
+    db.exec('UPDATE users SET can_request = 1');
+  }
+}
+
+// There is always an administrator: if there is none, the first user becomes one (the owner of this installation).
+export function ensureAdmin(db) {
+  if (db.prepare("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1").get()) return;
+  db.prepare("UPDATE users SET role = 'admin', can_kodi = 1, can_request = 1, disabled = 0 WHERE id = (SELECT MIN(id) FROM users)").run();
+}
+
+export function ensureDefaultUser(db, o = {}) {
+  const existing = db.prepare('SELECT id FROM users ORDER BY id LIMIT 1').get();
+  if (existing) return Number(existing.id);
+  const r = db
+    .prepare(
+      'INSERT INTO users(name, plex_token, jellyfin_user_id, jellyfin_name, writeback, created_at) VALUES(?, ?, ?, ?, 1, ?)',
+    )
+    .run(o.defaultUser || t('Me'), o.plexToken || null, o.jellyfinUserId || null, o.jellyfinUser || null, Date.now());
+  return Number(r.lastInsertRowid);
+}
+
+// Up to and including 3.1, iptv_items had no source_id (there was one provider). That list stays as source 0, the provider from Settings.
+function rebuildIptvItems(db) {
+  if (!tableExists(db, 'iptv_items') || hasColumn(db, 'iptv_items', 'source_id')) return;
+  db.exec('BEGIN');
+  try {
+    db.exec('DROP INDEX IF EXISTS idx_iptv_tmdb; DROP INDEX IF EXISTS idx_iptv_norm; ALTER TABLE iptv_items RENAME TO iptv_items_v1;');
+    db.exec(IPTV_SCHEMA);
+    db.exec(
+      `INSERT INTO iptv_items(source_id, kind, ext_id, name, norm, year, tmdb_id, ext, category, seen_at)
+       SELECT 0, kind, ext_id, name, norm, year, tmdb_id, ext, category, seen_at FROM iptv_items_v1;
+       DROP TABLE iptv_items_v1;`,
+    );
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+
+// Converts a v1 database (without users) to v2. Existing watch history and watchlist go to the first user.
+function migrate(db, opts) {
+  rebuildIptvItems(db);
+  const version = db.prepare('PRAGMA user_version').get().user_version;
+  if (version >= 2) {
+    db.exec(SCHEMA);
+    ensureColumns(db);
+    // The log area Settings was called 'instellingen' until version 3.9.0.
+    db.exec("UPDATE app_log SET area = 'settings' WHERE area = 'instellingen'");
+    ensureDefaultUser(db, opts);
+    return;
+  }
+  const legacyWatched = tableExists(db, 'watched') && !hasColumn(db, 'watched', 'user_id');
+  const legacyWatchlist = tableExists(db, 'watchlist') && !hasColumn(db, 'watchlist', 'user_id');
+  db.exec('BEGIN');
+  try {
+    if (legacyWatched) db.exec('DROP INDEX IF EXISTS idx_watched_at; ALTER TABLE watched RENAME TO watched_v1;');
+    if (legacyWatchlist) db.exec('ALTER TABLE watchlist RENAME TO watchlist_v1;');
+    db.exec(SCHEMA);
+    ensureColumns(db);
+    if (!hasColumn(db, 'titles', 'networks')) db.exec('ALTER TABLE titles ADD COLUMN networks TEXT');
+    if (!hasColumn(db, 'titles', 'refresh_after')) {
+      db.exec('ALTER TABLE titles ADD COLUMN refresh_after INTEGER NOT NULL DEFAULT 0');
+    }
+    const uid = ensureDefaultUser(db, opts);
+    if (legacyWatched) {
+      db.prepare(
+        `INSERT OR IGNORE INTO watched(user_id, type, tmdb_id, season, episode, watched_at, source)
+         SELECT ?, type, tmdb_id, season, episode, watched_at, source FROM watched_v1`,
+      ).run(uid);
+      db.exec('DROP TABLE watched_v1');
+    }
+    if (legacyWatchlist) {
+      db.prepare(
+        'INSERT OR IGNORE INTO watchlist(user_id, type, tmdb_id, added_at) SELECT ?, type, tmdb_id, added_at FROM watchlist_v1',
+      ).run(uid);
+      db.exec('DROP TABLE watchlist_v1');
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  db.exec('PRAGMA user_version = 2');
+}
+
+export function openDb(dir, opts = {}) {
+  fs.mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(path.join(dir, `${brand.slug}.db`));
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
+  migrate(db, opts);
+  ensureAdmin(db);
+  // Clean up expired sessions and codes, like the cache.
+  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+  db.prepare('DELETE FROM auth_codes WHERE expires_at < ?').run(Date.now());
+  // Clean up expired cache rows at startup.
+  db.prepare('DELETE FROM cache WHERE expires < ?').run(Date.now() - 7 * 86400e3);
+  return db;
+}
+
+// Synchronous transaction. fn must not contain an await.
+export function tx(db, fn) {
+  db.exec('BEGIN');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}

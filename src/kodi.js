@@ -1,0 +1,232 @@
+import { http } from './http.js';
+import { t } from './i18n.js';
+
+// Kodi through the JSON-RPC interface (HTTP). In Kodi: Settings > Services > Control > "Allow remote control via HTTP".
+//
+// Like Plex and Jellyfin, this connection returns the data in the same shape, so the rest of the app does not have to adapt to it (see
+// servers.js). A movie has a movieid in Kodi, a series a tvshowid. Episodes get the reference "e<episodeid>" here, so that a reference
+// itself says whether it is a movie or an episode.
+//
+// Kodi has one watch status (no users). In the app that belongs to one user, see "Kodi" when editing a user.
+
+const num = (v) => {
+  const n = parseInt(v, 10);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
+// "2026-12-25 20:15:00" is the local time of the Kodi player.
+const when = (s) => {
+  const tt = Date.parse(String(s || '').replace(' ', 'T'));
+  return Number.isFinite(tt) && tt > 0 ? tt : null;
+};
+const stamp = (ms) => {
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+};
+
+const kindOf = (ref) => (String(ref).startsWith('e') ? 'episode' : 'movie');
+const idOf = (ref) => Number(String(ref).replace(/^e/, ''));
+
+// uniqueid is for example { imdb: "tt0133093", tmdb: "603" } or { tvdb: "121361" }.
+export function kodiIds(u) {
+  const x = u && typeof u === 'object' ? u : {};
+  return { tmdb: num(x.tmdb), tvdb: num(x.tvdb), imdb: /^tt\d+$/.test(x.imdb || '') ? x.imdb : null };
+}
+
+const STATE_PROPS = ['resume', 'playcount', 'lastplayed', 'runtime'];
+const PAGE = 500;
+
+export function createKodi(conf) {
+  let seq = 0;
+
+  // The password can be changed in the app, so the headers are built again with every request.
+  async function rpc(method, params) {
+    const headers = {};
+    if (conf.password) headers.Authorization = `Basic ${Buffer.from(`${conf.user || 'kodi'}:${conf.password}`).toString('base64')}`;
+    const data = await http(`${conf.url}/jsonrpc`, {
+      method: 'POST', headers, body: { jsonrpc: '2.0', id: ++seq, method, params }, timeout: 30000,
+    });
+    if (data?.error) {
+      const e = new Error(t('Kodi reports an error: {v1}', { v1: data.error.message || t('unknown') }));
+      e.rpc = data.error;
+      throw e;
+    }
+    return data?.result;
+  }
+
+  async function pageAll(method, key, params) {
+    const out = [];
+    let start = 0;
+    for (;;) {
+      const r = await rpc(method, { ...params, limits: { start, end: start + PAGE } });
+      const items = r?.[key] || [];
+      out.push(...items);
+      start += items.length;
+      if (!items.length || start >= (r?.limits?.total ?? out.length)) break;
+    }
+    return out;
+  }
+
+  const state = (x) => ({
+    watched: (x.playcount || 0) > 0,
+    offset: Math.round((x.resume?.position || 0) * 1000),
+    duration: Math.round((x.resume?.total || x.runtime || 0) * 1000) || null,
+    ts: when(x.lastplayed),
+  });
+
+  async function details(ref) {
+    const kind = kindOf(ref);
+    const id = idOf(ref);
+    let r;
+    try {
+      r = kind === 'movie'
+        ? (await rpc('VideoLibrary.GetMovieDetails', { movieid: id, properties: STATE_PROPS }))?.moviedetails
+        : (await rpc('VideoLibrary.GetEpisodeDetails', { episodeid: id, properties: STATE_PROPS }))?.episodedetails;
+    } catch (e) {
+      if (e.rpc) r = null; // Kodi does not know this number (any more)
+      else throw e;
+    }
+    if (!r) {
+      const e = new Error(t('Title not found in Kodi'));
+      e.status = 404;
+      throw e;
+    }
+    return r;
+  }
+
+  const setDetails = (ref, fields) =>
+    kindOf(ref) === 'movie'
+      ? rpc('VideoLibrary.SetMovieDetails', { movieid: idOf(ref), ...fields })
+      : rpc('VideoLibrary.SetEpisodeDetails', { episodeid: idOf(ref), ...fields });
+
+  const api = {
+    // Checks the connection and counts what is in the library.
+    async ping() {
+      await rpc('JSONRPC.Ping');
+      const v = (await rpc('Application.GetProperties', { properties: ['version'] }))?.version;
+      const count = async (method) => (await rpc(method, { limits: { start: 0, end: 1 } }))?.limits?.total ?? 0;
+      return {
+        version: v ? `${v.major}.${v.minor}` : null,
+        movies: await count('VideoLibrary.GetMovies'),
+        shows: await count('VideoLibrary.GetTVShows'),
+      };
+    },
+
+    async fetchLibrary(progress = () => {}) {
+      // Title and year are used to check the link to TMDB. If an old Kodi does not know one of those fields, we read without (the numbers
+      // from Kodi then count unchecked, as they used to).
+      const read = async (method, key) => {
+        const base = ['uniqueid', 'dateadded'];
+        try {
+          return await pageAll(method, key, { properties: [...base, 'title', 'originaltitle', 'year'] });
+        } catch (e) {
+          if (!e.rpc) throw e;
+          return pageAll(method, key, { properties: base });
+        }
+      };
+      const named = (x, ref) => ({
+        ref: String(ref), ids: kodiIds(x.uniqueid), addedAt: when(x.dateadded),
+        title: x.title || x.label || null, originalTitle: x.originaltitle || null, year: num(x.year),
+      });
+      progress(t('Kodi: reading movies'));
+      const movies = await read('VideoLibrary.GetMovies', 'movies');
+      progress(t('Kodi: reading series'));
+      const shows = await read('VideoLibrary.GetTVShows', 'tvshows');
+      return {
+        movies: movies.map((m) => named(m, m.movieid)),
+        shows: shows.map((s) => named(s, s.tvshowid)),
+      };
+    },
+
+    // Watch status and resume point of the Kodi user: only what has been watched or half watched.
+    async fetchUser(progress = () => {}) {
+      progress(t('Kodi: reading watch status of movies'));
+      const movies = await pageAll('VideoLibrary.GetMovies', 'movies', { properties: STATE_PROPS });
+      progress(t('Kodi: reading watch status of episodes'));
+      const eps = await pageAll('VideoLibrary.GetEpisodes', 'episodes', { properties: [...STATE_PROPS, 'tvshowid', 'season', 'episode'] });
+      const out = { movies: [], episodes: [] };
+      for (const m of movies) {
+        const s = state(m);
+        if (!s.watched && !s.offset) continue;
+        out.movies.push({ ref: String(m.movieid), watchedAt: s.watched ? s.ts || Date.now() : null, offset: s.offset, duration: s.duration, ts: s.ts });
+      }
+      for (const e of eps) {
+        if (!(e.season > 0) || !(e.episode > 0) || !e.tvshowid) continue;
+        const s = state(e);
+        if (!s.watched && !s.offset) continue;
+        out.episodes.push({
+          showRef: String(e.tvshowid), ref: `e${e.episodeid}`, season: e.season, episode: e.episode,
+          watchedAt: s.watched ? s.ts || Date.now() : null, offset: s.offset, duration: s.duration, ts: s.ts,
+        });
+      }
+      return out;
+    },
+
+    async episodes(showRef) {
+      const list = await pageAll('VideoLibrary.GetEpisodes', 'episodes', {
+        tvshowid: idOf(showRef), properties: [...STATE_PROPS, 'season', 'episode'],
+      });
+      return list
+        .filter((e) => e.season > 0 && e.episode > 0)
+        .map((e) => ({ ref: `e${e.episodeid}`, season: e.season, episode: e.episode, ...state(e) }));
+    },
+
+    async item(ref) {
+      return state(await details(ref));
+    },
+
+    markWatched: (ref, atMs) =>
+      setDetails(ref, { playcount: 1, lastplayed: stamp(atMs || Date.now()), resume: { position: 0, total: 0 } }),
+    // Also sets the resume point back to zero.
+    markUnwatched: (ref) => setDetails(ref, { playcount: 0, resume: { position: 0, total: 0 } }),
+    async setOffset(ref, ms) {
+      if (!(ms > 0)) return setDetails(ref, { resume: { position: 0, total: 0 } });
+      const d = await details(ref);
+      const total = Math.round(d.resume?.total || d.runtime || 0);
+      return setDetails(ref, { resume: { position: Math.round(ms / 1000), total } });
+    },
+
+    // Players that are busy now (empty = Kodi is playing nothing).
+    async activePlayers() {
+      const r = await rpc('Player.GetActivePlayers');
+      return Array.isArray(r) ? r : [];
+    },
+
+    // Quits Kodi. On Android the system then shows the app Kodi was started from again.
+    async quit() {
+      await rpc('Application.Quit');
+    },
+
+    // Waits until Kodi answers, for example when the app has just started. false = it did not work within maxMs.
+    async ready(maxMs = 45000) {
+      const end = Date.now() + maxMs;
+      for (;;) {
+        try {
+          await rpc('JSONRPC.Ping');
+          return true;
+        } catch (e) {
+          if (e.status === 401) return true; // Kodi is running; the password is wrong and playback will report that in a moment
+          if (Date.now() >= end) return false;
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+      }
+    },
+
+    // Plays an address, for example a movie from an IPTV provider that is not in Kodi's library.
+    async playFile(url) {
+      await rpc('Player.Open', { item: { file: url } });
+    },
+
+    // Starts a movie or episode on Kodi. With resume Kodi continues at the resume point it remembers itself; the app first sets that equal
+    // to what the app knows (positionMs), so that you continue where you stopped in Plex or Jellyfin.
+    async play(ref, { resume = false, positionMs = 0 } = {}) {
+      if (resume && positionMs > 0) await api.setOffset(ref, positionMs);
+      await rpc('Player.Open', {
+        item: kindOf(ref) === 'movie' ? { movieid: idOf(ref) } : { episodeid: idOf(ref) },
+        options: { resume: !!resume },
+      });
+    },
+  };
+  return api;
+}

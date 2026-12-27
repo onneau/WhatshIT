@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1416">
+  <title>WhatshIT</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; background: #0b1416; color: #e6efed; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; display: grid; place-items: center; padding: 24px; }
+    main { width: 100%; max-width: 440px; display: grid; gap: 16px; }
+    .logo { width: 56px; height: 56px; border-radius: 16px; background: #122025; border: 1px solid #27414a; display: grid; place-items: center; }
+    .logo svg { width: 24px; height: 31px; fill: #ff7a66; }
+    h1 { margin: 0; font-size: 28px; line-height: 1.15; }
+    p { margin: 0; color: #c5d3d1; }
+    code { background: #122025; border: 1px solid #27414a; border-radius: 6px; padding: 1px 6px; font-size: 14px; color: #e6efed; word-break: break-all; }
+    label { font-weight: 600; font-size: 14px; }
+    input { width: 100%; min-height: 52px; padding: 0 16px; border-radius: 14px; border: 1px solid #27414a; background: #122025; color: #e6efed; font: inherit; }
+    input:focus, button:focus { outline: 3px solid #86b8ff; outline-offset: 2px; }
+    /* Android TV: bigger, because you sit a few metres from the screen */
+    html.tv { zoom: 1.4; }
+    button { min-height: 52px; border-radius: 999px; border: 1px solid transparent; font: 600 16px/1 inherit; cursor: pointer; width: 100%; }
+    .go { background: #ff7a66; color: #230d09; }
+    .force { background: transparent; border-color: #27414a; color: #e6efed; }
+    button:disabled { opacity: .6; }
+    .err { border: 1px solid #ff7a66; border-radius: 14px; padding: 12px 14px; color: #ffd4cc; background: #2a1613; }
+    .note { font-size: 13px; color: #8ba5a6; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <div class="logo" aria-hidden="true"><svg viewBox="12 7 40 51"><path fill-rule="evenodd" d="M16 7h32a4 4 0 0 1 4 4v47L32 45 12 58V11a4 4 0 0 1 4-4zM25.2 19.4Q25.2 16.2 27.91 17.9L39.69 25.3Q42.4 27 39.69 28.7L27.91 36.1Q25.2 37.8 25.2 34.6Z"/></svg></div>
+  <h1 data-i="h1">Connect to your WhatshIT</h1>
+  <p data-i="intro" data-html="1">Enter the address where WhatshIT runs, for example <code>http://192.168.1.10:8686</code>. That is the address of your server at home, with the port after it.</p>
+
+  <div id="err" class="err" role="alert" hidden></div>
+
+  <form id="form" novalidate>
+    <div style="display:grid;gap:8px">
+      <label for="url" data-i="label">Server address</label>
+      <input id="url" type="text" inputmode="url" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="http://192.168.1.10:8686">
+    </div>
+    <div style="display:grid;gap:10px;margin-top:16px">
+      <button id="go" class="go" type="submit" data-i="go">Connect</button>
+      <button id="force" class="force" type="button" hidden data-i="force">Use this address anyway</button>
+    </div>
+  </form>
+
+  <p class="note" data-i="note">Away from home, WhatshIT only works if your phone can reach your server, for example through a VPN such as WireGuard or Tailscale. Only expose your server to the internet behind https (for example through a reverse proxy): without https your login and password travel unencrypted.</p>
+</main>
+
+<script>
+  (function () {
+    var bridge = window.WhatshITApp;
+    var APP = 'WhatshIT';
+
+    // Texts: Dutch if the phone is set to Dutch, otherwise English. Messages from the app come as a code ("@connect_failed|address|reason").
+    var TEXT = {
+      nl: {
+        h1: 'Verbind met je {app}',
+        intro: 'Vul het adres in waarop {app} draait, bijvoorbeeld <code>http://192.168.1.10:8686</code>. Dat is het adres van je server thuis, met de poort erachter.',
+        label: 'Serveradres',
+        go: 'Verbinden',
+        force: 'Toch dit adres gebruiken',
+        note: 'Onderweg werkt {app} alleen als je telefoon je server kan bereiken, bijvoorbeeld via een VPN zoals WireGuard of Tailscale. Zet je server op internet alleen open achter https (bijvoorbeeld via een reverse proxy): zonder https gaan je inlog en wachtwoord onversleuteld over het net.',
+        open_in_app: 'Open dit scherm in de {app}-app op je telefoon.',
+        enter_address: 'Vul het adres van je server in.',
+        testing: 'Verbinding testen…',
+        no_answer: 'Er komt geen antwoord van dit adres. Controleer het adres en de poort, en of je thuis op wifi zit of via je VPN verbonden bent.',
+        connect_failed: 'Geen verbinding met {url} ({desc}). Controleer het adres en of je thuis of via je VPN verbonden bent.',
+        bad_server_url: 'Dat is geen geldig adres. Gebruik bijvoorbeeld http://192.168.1.10:8686'
+      },
+      en: {
+        h1: 'Connect to your {app}',
+        intro: 'Enter the address where {app} runs, for example <code>http://192.168.1.10:8686</code>. That is the address of your server at home, with the port after it.',
+        label: 'Server address',
+        go: 'Connect',
+        force: 'Use this address anyway',
+        note: 'Away from home, {app} only works if your phone can reach your server, for example through a VPN such as WireGuard or Tailscale. Only expose your server to the internet behind https (for example through a reverse proxy): without https your login and password travel unencrypted.',
+        open_in_app: 'Open this screen in the {app} app on your phone.',
+        enter_address: 'Enter the address of your server.',
+        testing: 'Testing the connection…',
+        no_answer: 'There is no answer from this address. Check the address and the port, and whether you are on your home wifi or connected through your VPN.',
+        connect_failed: 'No connection to {url} ({desc}). Check the address and whether you are at home or connected through your VPN.',
+        bad_server_url: 'That is not a valid address. Use, for example, http://192.168.1.10:8686'
+      }
+    };
+    var lang = /^nl(\b|-)/i.test(navigator.language || '') ? 'nl' : 'en';
+    function tr(key, vars) {
+      return (TEXT[lang][key] || key).replace(/\{(\w+)\}/g, function (m, k) { return k === 'app' ? APP : (vars && vars[k] != null ? vars[k] : m); });
+    }
+    // "@code|a|b" from the app, or plain text (an older app)
+    function msg(raw) {
+      raw = String(raw || '');
+      if (raw.charAt(0) !== '@') return raw;
+      var parts = raw.slice(1).split('|');
+      return tr(parts[0], { url: parts[1], desc: parts.slice(2).join('|') });
+    }
+    document.documentElement.lang = lang;
+    document.title = APP;
+    Array.prototype.forEach.call(document.querySelectorAll('[data-i]'), function (el) {
+      var text = tr(el.getAttribute('data-i'));
+      if (el.getAttribute('data-html')) el.innerHTML = text; else el.textContent = text;
+    });
+    var form = document.getElementById('form');
+    var input = document.getElementById('url');
+    var errBox = document.getElementById('err');
+    var go = document.getElementById('go');
+    var force = document.getElementById('force');
+
+    function show(msg, canForce) {
+      errBox.textContent = msg;
+      errBox.hidden = !msg;
+      force.hidden = !canForce;
+    }
+
+    function full(raw) {
+      var u = raw.trim();
+      if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = 'http://' + u;
+      return u.replace(/\/+$/, '');
+    }
+
+    // The server sends no CORS headers. With no-cors we only see whether anything answers, and that is enough.
+    function reachable(url) {
+      return new Promise(function (resolve) {
+        var done = false;
+        var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+        var timer = setTimeout(function () { if (!done) { done = true; if (ctl) ctl.abort(); resolve(false); } }, 6000);
+        fetch(url + '/health', { mode: 'no-cors', cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+          .then(function () { if (!done) { done = true; clearTimeout(timer); resolve(true); } })
+          .catch(function () { if (!done) { done = true; clearTimeout(timer); resolve(false); } });
+      });
+    }
+
+    function save(raw) {
+      var r = String(bridge.saveServerUrl(raw));
+      if (r.indexOf('error:') === 0) {
+        show(msg(r.slice(6)), false);
+        go.disabled = false;
+      }
+    }
+
+    var params = new URLSearchParams(location.search);
+    if (params.get('error')) show(msg(params.get('error')), false);
+    if (!bridge) {
+      show(tr('open_in_app'), false);
+      go.disabled = true;
+    } else {
+      input.value = String(bridge.getServerUrl() || '');
+    }
+
+    // Android TV: operation with the remote control. Up and down go along the fields, and OK on the address field
+    // shows the on-screen keyboard (the first time, or as long as the field is empty). After that OK connects.
+    var tv = false;
+    try { tv = !!(bridge && typeof bridge.isTv === 'function' && bridge.isTv()); } catch (e) { tv = false; }
+    if (tv) {
+      document.documentElement.className += ' tv';
+      document.addEventListener('keydown', function (e) {
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        var items = [input, go, force].filter(function (el) { return !el.hidden && !el.disabled; });
+        var at = items.indexOf(document.activeElement);
+        var next = at === -1 ? 0 : (e.key === 'ArrowDown' ? at + 1 : at - 1);
+        if (next < 0 || next >= items.length) return;
+        e.preventDefault();
+        items[next].focus();
+      });
+      input.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter') return;
+        if (input.getAttribute('data-kb') === '1' && input.value.trim()) return; // then the form submits
+        e.preventDefault();
+        input.setAttribute('data-kb', '1');
+        try { bridge.showKeyboard(); } catch (x) { /* no keyboard to show */ }
+      });
+      input.addEventListener('blur', function () { input.removeAttribute('data-kb'); });
+      input.focus();
+    }
+
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (!bridge) return;
+      var raw = input.value;
+      if (!raw.trim()) return show(tr('enter_address'), false);
+      show('', false);
+      go.disabled = true;
+      go.textContent = tr('testing');
+      reachable(full(raw)).then(function (ok) {
+        go.textContent = tr('go');
+        if (ok) return save(raw);
+        go.disabled = false;
+        show(tr('no_answer'), true);
+      });
+    });
+
+    force.addEventListener('click', function () {
+      if (bridge && input.value.trim()) save(input.value);
+    });
+  })();
+</script>
+</body>
+</html>

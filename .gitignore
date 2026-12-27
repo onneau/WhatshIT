@@ -1,0 +1,10 @@
+.env
+data/
+node_modules/
+*.apk
+# The build step puts the newest app here for the app update (see .github/workflows/android.yml)
+!dist/WhatshIT.apk
+
+# Never commit signing keys
+*.keystore
+*.jks

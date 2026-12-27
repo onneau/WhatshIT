@@ -1,0 +1,286 @@
+import { http, sleep } from './http.js';
+import { REGIONS, CINEMA_REGION, DEFAULT_TMDB_LANGUAGE } from './config.js';
+import { PROVIDER_KINDS, storeExtras } from './releases.js';
+import { t } from './i18n.js';
+
+const H = 3600e3;
+const D = 24 * H;
+
+const year = (d) => (d ? parseInt(String(d).slice(0, 4), 10) || null : null);
+
+// Streaming services per country, only for NL, UK (GB) and US. No service is skipped.
+export function pickProviders(d) {
+  const results = d['watch/providers']?.results || {};
+  const out = {};
+  for (const region of REGIONS) {
+    const x = results[region];
+    if (!x) continue;
+    out[region] = { link: x.link || null };
+    for (const kind of PROVIDER_KINDS) {
+      out[region][kind] = (x[kind] || []).map((p) => ({
+        id: p.provider_id,
+        name: p.provider_name,
+        logo: p.logo_path || null,
+        priority: p.display_priority ?? 999,
+      }));
+    }
+  }
+  return out;
+}
+
+// Release dates of movies: cinema (type 2 and 3) and digital (type 4), per country, the earliest date per kind.
+export function pickReleases(d) {
+  const out = [];
+  for (const entry of d.release_dates?.results || []) {
+    if (!REGIONS.includes(entry.iso_3166_1)) continue;
+    const best = {};
+    for (const r of entry.release_dates || []) {
+      const kind = r.type === 4 ? 'digital' : r.type === 2 || r.type === 3 ? 'cinema' : null;
+      const date = String(r.release_date || '').slice(0, 10);
+      if (!kind || !date) continue;
+      if (kind === 'cinema' && entry.iso_3166_1 !== CINEMA_REGION) continue;
+      if (!best[kind] || date < best[kind]) best[kind] = date;
+    }
+    for (const [kind, date] of Object.entries(best)) out.push({ region: entry.iso_3166_1, kind, date });
+  }
+  return out;
+}
+
+// The lead actors: name, role and photo (path at TMDB), in credit order.
+export function pickCast(d, limit = 12) {
+  return (d.credits?.cast || [])
+    .filter((c) => c && c.id && c.name)
+    .sort((a, b) => (a.order ?? 999) - (b.order ?? 999))
+    .slice(0, limit)
+    .map((c) => ({ id: c.id, name: c.name, character: c.character || '', photo: c.profile_path || null }));
+}
+
+// The best YouTube video for a title: preferably a trailer, in the language of the titles or in English, then a teaser.
+export function pickTrailer(d, lang = 'nl') {
+  const list = (d.videos?.results || []).filter(
+    (v) => v.site === 'YouTube' && /^[\w-]{6,20}$/.test(v.key || '') && (v.type === 'Trailer' || v.type === 'Teaser'),
+  );
+  const rank = (v) => (v.type === 'Trailer' ? 0 : 10) + (v.iso_639_1 === lang ? 0 : v.iso_639_1 === 'en' ? 1 : 2) + (v.official ? 0 : 0.5);
+  list.sort((a, b) => rank(a) - rank(b) || String(b.published_at || '').localeCompare(String(a.published_at || '')));
+  const v = list[0];
+  return v
+    ? { key: v.key, name: v.name || '', type: v.type, lang: v.iso_639_1 || null, url: `https://www.youtube.com/watch?v=${v.key}` }
+    : null;
+}
+
+const episodeRef = (e) =>
+  e ? { season: e.season_number, episode: e.episode_number, air_date: e.air_date || null, name: e.name || '' } : null;
+
+export function normalize(raw, typeHint) {
+  const type = raw.media_type || typeHint;
+  if (type !== 'movie' && type !== 'tv') return null;
+  if (!raw.id) return null;
+  return {
+    type,
+    tmdb_id: raw.id,
+    title: raw.title || raw.name || '',
+    original_title: raw.original_title || raw.original_name || '',
+    year: year(raw.release_date || raw.first_air_date),
+    overview: raw.overview || '',
+    poster: raw.poster_path || null,
+    backdrop: raw.backdrop_path || null,
+    rating: raw.vote_average ? Math.round(raw.vote_average * 10) / 10 : null,
+  };
+}
+
+// Number of episodes that have already aired (without specials).
+function airedEpisodes(d) {
+  const last = d.last_episode_to_air;
+  const seasons = (d.seasons || []).filter((s) => s.season_number > 0);
+  if (!last) return 0;
+  if (last.season_number > 0) {
+    let n = last.episode_number || 0;
+    for (const s of seasons) if (s.season_number < last.season_number) n += s.episode_count || 0;
+    return n;
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  return seasons.filter((s) => s.air_date && s.air_date <= today).reduce((a, s) => a + (s.episode_count || 0), 0);
+}
+
+export function normalizeDetails(d, type, lang = 'nl') {
+  const base = normalize(d, type);
+  if (!base) return null;
+  const isTv = type === 'tv';
+  return {
+    ...base,
+    status: d.status || null,
+    tagline: d.tagline || '',
+    genres: (d.genres || []).map((g) => g.name),
+    runtime: isTv ? (d.episode_run_time?.[0] ?? null) : (d.runtime ?? null),
+    tvdb_id: d.external_ids?.tvdb_id ?? null,
+    imdb_id: d.external_ids?.imdb_id || d.imdb_id || null,
+    total_episodes: isTv ? airedEpisodes(d) : null,
+    total_seasons: isTv ? (d.number_of_seasons ?? null) : null,
+    next_air_date: isTv ? d.next_episode_to_air?.air_date || null : null,
+    release_date: isTv ? null : d.release_date || null,
+    networks: isTv ? (d.networks || []).map((n) => n.name).filter(Boolean) : [],
+    providers: pickProviders(d),
+    trailer: pickTrailer(d, lang),
+    cast: pickCast(d),
+    overview_lang: null,
+    release_dates: isTv ? [] : pickReleases(d),
+    next_episode: isTv ? episodeRef(d.next_episode_to_air) : null,
+    last_episode: isTv ? episodeRef(d.last_episode_to_air) : null,
+    seasons: isTv
+      ? (d.seasons || []).map((s) => ({
+          number: s.season_number,
+          name: s.name,
+          episode_count: s.episode_count,
+          air_date: s.air_date || null,
+        }))
+      : null,
+  };
+}
+
+export function createTmdb({ cfg, db }) {
+  const getCache = db.prepare('SELECT value, expires FROM cache WHERE key = ?');
+  const putCache = db.prepare(
+    'INSERT INTO cache(key, value, expires) VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires = excluded.expires',
+  );
+  const upsertTitle = db.prepare(`
+    INSERT INTO titles(type, tmdb_id, title, original_title, year, overview, poster, backdrop, rating, status,
+                       total_episodes, total_seasons, tvdb_id, imdb_id, runtime, genres, updated_at)
+    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(type, tmdb_id) DO UPDATE SET
+      title = excluded.title, original_title = excluded.original_title, year = excluded.year,
+      overview = excluded.overview, poster = excluded.poster, backdrop = excluded.backdrop,
+      rating = excluded.rating, status = excluded.status, total_episodes = excluded.total_episodes,
+      total_seasons = excluded.total_seasons, tvdb_id = excluded.tvdb_id, imdb_id = excluded.imdb_id,
+      runtime = excluded.runtime, genres = excluded.genres, updated_at = excluded.updated_at`);
+
+  const inflight = new Map();
+  // The key can be changed in the app, so with every request we look again at whether it is a long (bearer) or a short key.
+  async function request(path, params) {
+    const bearer = cfg.key.length > 40;
+    const q = new URLSearchParams({ language: cfg.language, ...params });
+    if (!bearer) q.set('api_key', cfg.key);
+    const opts = { headers: bearer ? { Authorization: `Bearer ${cfg.key}` } : {}, timeout: 15000 };
+    try {
+      return await http(`${cfg.base}${path}?${q}`, opts);
+    } catch (e) {
+      if (e.status === 429) {
+        await sleep(1500);
+        return http(`${cfg.base}${path}?${q}`, opts);
+      }
+      throw e;
+    }
+  }
+
+  // Cached call. On an error an expired cache row is still used.
+  async function api(path, params = {}, ttl = D) {
+    if (!cfg.key) {
+      const e = new Error(t('TMDB_API_KEY is missing in the settings'));
+      e.status = 503;
+      throw e;
+    }
+    const id = `${path}?${Object.entries({ language: cfg.language, ...params })
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}=${v}`)
+      .join('&')}`;
+    const row = getCache.get(id);
+    const now = Date.now();
+    if (row && row.expires > now) return JSON.parse(row.value);
+    if (inflight.has(id)) return inflight.get(id);
+    const p = (async () => {
+      try {
+        const data = await request(path, params);
+        putCache.run(id, JSON.stringify(data), now + ttl);
+        return data;
+      } catch (e) {
+        if (row) return JSON.parse(row.value);
+        if (e.status === 401) {
+          const err = new Error(t('TMDB refuses the API key (401). Check the key under Settings.'));
+          err.status = 503;
+          throw err;
+        }
+        throw e;
+      } finally {
+        inflight.delete(id);
+      }
+    })();
+    inflight.set(id, p);
+    return p;
+  }
+
+  const list = (r, hint) => (r?.results || []).map((x) => normalize(x, hint)).filter(Boolean);
+
+  const lang2 = () => String(cfg.language || DEFAULT_TMDB_LANGUAGE).slice(0, 2).toLowerCase();
+
+  async function details(type, id) {
+    const append = type === 'movie' ? 'external_ids,watch/providers,release_dates,videos,credits' : 'external_ids,watch/providers,videos,credits';
+    // Without include_video_language TMDB only gives videos in the language of the titles.
+    const params = { append_to_response: append, include_video_language: `${lang2()},en,null` }; // i18n-ignore: taalcodes
+    const d = await api(`/${type}/${id}`, params, 12 * H);
+    const out = normalizeDetails({ ...d, id: d.id ?? id }, type, lang2());
+    // No description in Dutch? Then the English one, with a label, instead of nothing.
+    if (out && !out.overview && lang2() !== 'en') {
+      try {
+        const en = await api(`/${type}/${id}`, { language: 'en-US' }, 12 * H);
+        if (en?.overview) Object.assign(out, { overview: en.overview, overview_lang: 'en' });
+      } catch { /* the Dutch (empty) description stays */ }
+    }
+    return out;
+  }
+
+  return {
+    // Asks the TMDB settings without cache; a small call to check the key.
+    async ping() {
+      if (!cfg.key) throw Object.assign(new Error(t('No key entered yet')), { status: 400 });
+      await request('/configuration', {});
+    },
+    async search(query, page = 1) {
+      const r = await api('/search/multi', { query, page, include_adult: 'false' }, H);
+      return { results: list(r), page: r.page || 1, total_pages: r.total_pages || 1 };
+    },
+    async discover(kind, page = 1) {
+      if (kind === 'movies') return { results: list(await api('/movie/popular', { page }, 6 * H), 'movie') };
+      if (kind === 'tv') return { results: list(await api('/tv/popular', { page }, 6 * H), 'tv') };
+      return { results: list(await api('/trending/all/week', { page }, 6 * H)) };
+    },
+    details,
+    async seasonEpisodes(id, n) {
+      const r = await api(`/tv/${id}/season/${n}`, {}, 12 * H);
+      const eps = r.episodes || [];
+      // If the description is missing for aired episodes, we fill in with the English one.
+      const today = new Date().toISOString().slice(0, 10);
+      let en = null;
+      if (lang2() !== 'en' && eps.some((e) => !e.overview && e.air_date && e.air_date <= today)) {
+        en = await api(`/tv/${id}/season/${n}`, { language: 'en-US' }, 12 * H).catch(() => null);
+      }
+      return eps.map((e) => {
+        const alt = en?.episodes?.find((x) => x.episode_number === e.episode_number)?.overview || '';
+        return {
+          episode_number: e.episode_number,
+          name: e.name || '',
+          air_date: e.air_date || null,
+          overview: e.overview || alt || '',
+          overview_lang: !e.overview && alt ? 'en' : null,
+          runtime: e.runtime ?? null,
+        };
+      });
+    },
+    async findByTvdb(tvdbId) {
+      const r = await api(`/find/${tvdbId}`, { external_source: 'tvdb_id' }, 30 * D);
+      return r.tv_results?.[0]?.id ?? null;
+    },
+    async findByImdb(imdbId, type) {
+      const r = await api(`/find/${imdbId}`, { external_source: 'imdb_id' }, 30 * D);
+      return (type === 'movie' ? r.movie_results : r.tv_results)?.[0]?.id ?? null;
+    },
+    // Fetches details and stores them in the titles table.
+    async ensureTitle(type, id) {
+      const d = await details(type, id);
+      upsertTitle.run(
+        type, id, d.title, d.original_title || null, d.year, d.overview || null, d.poster, d.backdrop, d.rating,
+        d.status, d.total_episodes, d.total_seasons, d.tvdb_id, d.imdb_id, d.runtime, JSON.stringify(d.genres), Date.now(),
+      );
+      storeExtras(db, d); // streaming services and release data for the calendar
+      return d;
+    },
+  };
+}

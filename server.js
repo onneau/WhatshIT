@@ -1,0 +1,1323 @@
+import crypto from 'node:crypto';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { cfg, enabled, REGIONS } from './src/config.js';
+import { openDb } from './src/db.js';
+import { httpError } from './src/http.js';
+import { createTmdb } from './src/tmdb.js';
+import { createPlex, createJellyfin } from './src/servers.js';
+import { createArr } from './src/arr.js';
+import { createUsers } from './src/users.js';
+import { createQueries } from './src/queries.js';
+import { createWriteback } from './src/writeback.js';
+import { createUserSync } from './src/usersync.js';
+import { createWatch } from './src/watch.js';
+import { createSync } from './src/sync.js';
+import { createSources, PARTS } from './src/sources.js';
+import { createStreamLinks } from './src/streamlinks.js';
+import { createSettings } from './src/settings.js';
+import { createCalendar, iso } from './src/releases.js';
+import { createRecap } from './src/recap.js';
+import { createExtras } from './src/extras.js';
+import { createKodi } from './src/kodi.js';
+import { createAuth } from './src/auth.js';
+import { createIptv } from './src/iptv.js';
+import { createLists } from './src/lists.js';
+import { createAppDist } from './src/appdist.js';
+import { createKodiWatch } from './src/kodiwatch.js';
+import { createTvLogin } from './src/tvlogin.js';
+import { createLog } from './src/applog.js';
+import brand from './src/brand.js';
+import { t, tn, fmtNum, locale, language, dictionary, renderPage } from './src/i18n.js';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC = path.join(ROOT, 'public');
+let VERSION = '';
+try {
+  VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version || '';
+} catch { /* leaving the version out of the log is fine too */ }
+
+const db = openDb(cfg.dataDir, {
+  defaultUser: cfg.defaultUser,
+  plexToken: enabled.plex ? cfg.plex.token : null,
+  jellyfinUserId: cfg.jellyfin.userId,
+  jellyfinUser: cfg.jellyfin.user,
+});
+// The log for the administrator. Everything that goes into it passes through redact(): the keys, passwords and login names the app knows
+// are replaced, including those of users' own IPTV sources.
+const log = createLog({
+  db,
+  secrets: () => {
+    const v = [
+      cfg.tmdb.key, cfg.plex.token, cfg.jellyfin.apiKey, cfg.kodi.user, cfg.kodi.password, cfg.radarr.apiKey, cfg.sonarr.apiKey,
+      cfg.iptv.user, cfg.iptv.password, cfg.streamlinks.key, cfg.omdb.key,
+    ];
+    for (const r of db.prepare('SELECT username, password, url FROM iptv_sources').all()) {
+      v.push(r.username, r.password);
+      try {
+        v.push(new URL(r.url).hostname); // the address of a user's provider belongs to that user
+      } catch { /* not a valid address */ }
+    }
+    for (const r of db.prepare('SELECT plex_token FROM users WHERE plex_token IS NOT NULL').all()) v.push(r.plex_token);
+    return v;
+  },
+});
+const tmdb = createTmdb({ cfg: cfg.tmdb, db });
+const arr = createArr({ cfg });
+const plex = createPlex(cfg.plex);
+const jellyfin = createJellyfin(cfg.jellyfin);
+const kodi = createKodi(cfg.kodi);
+const iptv = createIptv({ db, conf: cfg.iptv, enabled, log });
+const appDist = createAppDist({ dir: cfg.appDistDir || path.join(ROOT, 'dist') });
+const kodiWatch = createKodiWatch({
+  kodi,
+  pollMs: Number(process.env.KODI_WATCH_POLL_MS) || 2000, // only for testing
+  onStopped: () => {
+    const n = iptv.dropKodiStreams();
+    log.add('info', 'kodi', tn(n, 'Stop in Kodi: {n} IPTV stream cut off', 'Stop in Kodi: {n} IPTV streams cut off') + (cfg.kodiQuitOnStop && enabled.kodi ? t(', Kodi is being closed') : ''));
+  },
+  quit: () => cfg.kodiQuitOnStop && enabled.kodi,
+  log: (m) => log.add('warn', 'kodi', m), // also goes to the server log
+});
+const users = createUsers({ db, cfg });
+const auth = createAuth({ db, cfg });
+const tvLogin = createTvLogin({ db, auth, users, cfg });
+const queries = createQueries(db);
+const writeback = createWriteback({ db, enabled, plex, jellyfin, kodi, users });
+const userSync = createUserSync({ db, enabled, plex, jellyfin, kodi, writeback });
+const watch = createWatch({ db, tmdb, queries, writeback });
+const calendar = createCalendar(db);
+const recap = createRecap({ db, tmdb });
+const lists = createLists({ db, tmdb });
+const extras = createExtras({ db, cfg });
+const streamlinks = createStreamLinks({ cfg, enabled });
+const sources = createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin, kodi, iptv, users, streamlinks, log, deadlines: process.env.WATCH_DEADLINE_MS ? Object.fromEntries(PARTS.map((n) => [n, Number(process.env.WATCH_DEADLINE_MS)])) : undefined }); // (the variable is only for the tests)
+const sync = createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodi, users, userSync, writeback, log });
+
+// Kodi has one watch status. If no user is linked to it yet, it becomes the first user.
+function adoptKodi() {
+  if (!enabled.kodi || users.all().some((u) => u.kodi)) return;
+  const first = users.all()[0];
+  if (first) users.update(Number(first.id), { kodi: true });
+}
+
+// Addresses and keys entered under Settings. They take precedence over .env and apply immediately, without a restart.
+const settings = createSettings({
+  db,
+  onChange(changed) {
+    // Which groups changed, never what is in them.
+    log.add('info', 'settings', t('Connections changed: {names}', { names: [...changed].join(', ') }));
+    jellyfin.reset();
+    sources.reset();
+    extras.reset();
+    // The Plex token of the server owner is also the token of the first user, as long as that user has none of their own.
+    if (changed.has('plex') && enabled.plex) {
+      const first = users.all()[0];
+      if (first && !first.plex_token) users.update(Number(first.id), { plex_token: cfg.plex.token });
+    }
+    if (changed.has('kodi')) adoptKodi();
+    // A different provider or login: the old list is no longer right. With a complete login, fetch the new list straight away.
+    if (changed.has('iptv')) {
+      iptv.reset();
+      if (enabled.iptv) sync.run(['iptv']);
+    }
+    sync.start(); // new interval or new connections
+  },
+});
+settings.load();
+adoptKodi();
+
+/* ------------------------------ hulpfuncties ------------------------------ */
+
+function ref(type, id) {
+  const n = Number(id);
+  if ((type !== 'movie' && type !== 'tv') || !Number.isInteger(n) || n <= 0) {
+    throw httpError(400, t('Invalid type or id'));
+  }
+  return { type, id: n };
+}
+
+const optInt = (v) => {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0) throw httpError(400, t('Invalid season or episode number'));
+  return n;
+};
+
+const intParam = (v, d, max) => Math.min(Math.max(parseInt(v, 10) || d, 0), max);
+
+const dateParam = (v, fallback) => {
+  if (!v) return fallback;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(v))) throw httpError(400, t('Use dates as YYYY-MM-DD'));
+  return v;
+};
+
+// The address with which this request reached the app, for a player that has to be able to reach the app itself (Kodi).
+function originOf(req) {
+  const first = (v) => String(v || '').split(',')[0].trim();
+  const host = first(req.headers['x-forwarded-host']) || first(req.headers.host);
+  if (!/^[\w.\-]+(:\d{1,5})?$|^\[[\da-f:]+\](:\d{1,5})?$/i.test(host)) throw httpError(400, t('Invalid Host header'));
+  const proto = first(req.headers['x-forwarded-proto']) === 'https' ? 'https' : 'http';
+  return `${proto}://${host}`;
+}
+
+const reason = (e) =>
+  e.status === 401 ? t('access refused (401)') : /fetch failed|ECONN|ENOTFOUND/i.test(e.message) ? t('unreachable') : e.message;
+
+/* --------------------------------- routes --------------------------------- */
+
+const routes = [];
+// Every route has an access level, and without a choice it is "user" (logged in). A route is only reachable without logging in if it has {
+// access: 'public' } on purpose; { access: 'admin' } is only for the administrator.
+const route = (method, re, fn, opts = {}) => routes.push({ method, re, fn, access: opts.access || 'user' });
+const RAW = Symbol('raw'); // the route wrote the response itself (a file, for example)
+
+route('GET', /^\/health$/, async () => ({ ok: true }), { access: 'public' });
+
+route('GET', /^\/api\/config$/, async () => ({
+  ...enabled,
+  images: cfg.tmdb.images,
+  language: cfg.tmdb.language,
+  regions: REGIONS,
+  trusted_header: !!cfg.trustedUserHeader,
+}));
+
+/* ---- connections (addresses and keys of the servers) ---- */
+
+route('GET', /^\/api\/server-settings$/, async () => settings.view(), { access: 'admin' });
+route('PUT', /^\/api\/server-settings$/, async ({ body }) => settings.save(body), { access: 'admin' });
+
+const SERVICE = { tmdb: 'TMDB', plex: 'Plex', jellyfin: 'Jellyfin', kodi: 'Kodi', radarr: 'Radarr', sonarr: 'Sonarr', iptv: 'IPTV', streamlinks: 'Streaming-links', omdb: 'OMDb' };
+// Usual ports, only for a hint when someone forgets the port.
+const DEFAULT_PORT = { plex: 32400, jellyfin: 8096, kodi: 8080, radarr: 7878, sonarr: 8989, iptv: 8080 };
+const portTip = (g) => {
+  try {
+    if (DEFAULT_PORT[g] && !new URL(cfg[g].url).port) {
+      return t('. There is no port in the address; {v1} usually uses port {v2}, for example http://192.168.2.10:{v3}', { v1: SERVICE[g], v2: DEFAULT_PORT[g], v3: DEFAULT_PORT[g] });
+    }
+  } catch { /* not a valid address: the message of the connection itself is enough */ }
+  return '';
+};
+
+// Checks one connection with what is set now, without changing anything.
+route('POST', /^\/api\/server-settings\/test$/, async ({ body }) => {
+  const g = body?.group;
+  if (!SERVICE[g]) throw httpError(400, t('Unknown connection'));
+  const done = (ok, message) => ({ server: g, ok, message });
+  if (!enabled[g]) {
+    return done(false, ['tmdb', 'streamlinks', 'omdb'].includes(g)
+      ? t('No key entered yet')
+      : g === 'kodi' ? t('Enter the address of Kodi')
+        : g === 'iptv' ? t('Enter the address, username and password of your IPTV provider')
+          : t('Enter the address and key of {v1}', { v1: SERVICE[g] }));
+  }
+  try {
+    if (g === 'tmdb') {
+      await tmdb.ping();
+      return done(true, t('The key is accepted by TMDB'));
+    }
+    if (g === 'plex') {
+      const n = await plex.sectionCount(cfg.plex.token);
+      return done(n > 0, n > 0 ? t('Connected, {n} libraries found', { n }) : t('Connected, but this token sees no libraries'));
+    }
+    if (g === 'streamlinks') {
+      const r = await streamlinks.ping();
+      return done(r.found, r.found
+        ? t('Connected. For a test movie {options} links were found. The free plan allows 100 requests a day; {app} remembers every answer for a day.', { options: r.options })
+        : t('Connected, but the test movie was not found'));
+    }
+    if (g === 'kodi') {
+      const r = await kodi.ping();
+      const owner = users.all().find((u) => u.kodi);
+      return done(true, t('Connected{v1}: {movies} movies and {shows} series in the library. {v4}', { v1: r.version ? t(' with Kodi {version}', { version: r.version }) : '', movies: r.movies, shows: r.shows, v4: owner ? t("Kodi's watch status belongs to {name}.", { name: owner.name }) : t('Under Users, choose whose watch status comes from Kodi.') }));
+    }
+    if (g === 'iptv') {
+      const r = await iptv.ping();
+      const bits = [];
+      if (r.status) bits.push(t('account {status}', { status: r.status.toLowerCase() === 'active' ? t('active') : r.status }));
+      if (r.trial) bits.push(t('trial subscription'));
+      if (r.expires) bits.push(`${r.expires < Date.now() ? t('expired on') : t('until')} ${new Date(r.expires).toLocaleDateString(locale(), { day: 'numeric', month: 'long', year: 'numeric' })}`);
+      if (r.maxConnections) bits.push(tn(r.maxConnections, '{n} connection at a time', '{n} connections at a time'));
+      const cats = r.movieCategories != null ? t(' {movieCategories} movie categories and {v2} series categories.', { movieCategories: r.movieCategories, v2: r.seriesCategories ?? 0 }) : '';
+      const s = iptv.summary();
+      const have = s.movies + s.shows ? t(' The catalogue holds {v1} movies and {v2} series.', { v1: fmtNum(s.movies), v2: fmtNum(s.shows) }) : t(' The list will be fetched at the next sync.');
+      return done(r.expires == null || r.expires > Date.now(), t('Connected{bits}.{cats}{have}', { bits: bits.length ? ` (${bits.join(', ')})` : '', cats, have }));
+    }
+    if (g === 'omdb') {
+      const r = await extras.pingOmdb();
+      return done(!!r, r
+        ? t('Connected. For a test movie {app} got IMDb {v1}. The free plan allows 1000 requests a day; {app} remembers every answer for a week.', { v1: r.imdb?.score != null ? fmtNum(r.imdb.score) : '?' })
+        : t('Connected, but the test movie was not found'));
+    }
+    if (g === 'jellyfin') {
+      const list = await jellyfin.users();
+      return done(true, t('Connected, {n} users found', { n: list.length }));
+    }
+    const info = await arr.info(g);
+    const profiles = info.profiles.map((p) => `${p.id} = ${p.name}`).join(', ') || t('none');
+    const roots = info.roots.join(', ') || t('none');
+    return done(true, t('Connected{v1}. Quality profiles: {profiles}. Root folders: {roots}. If you leave this empty, {app} uses the first profile and the first folder.', { v1: info.version ? t(' with version {version}', { version: info.version }) : '', profiles, roots }));
+  } catch (e) {
+    // OMDb explains what is wrong itself (key or daily limit); with the other services 401 is simply "access denied".
+    return done(false, (e.friendly || (g === 'omdb' && e.status) ? e.message : reason(e)) + portTip(g));
+  }
+}, { access: 'admin' });
+
+/* ---- logging in ---- */
+
+const AUTH_MODE = cfg.trustedUserHeader ? 'header' : 'accounts';
+
+// Who is making the request? With TRUSTED_USER_HEADER the reverse proxy decides that, otherwise the app's own session cookie.
+function identify(req, optional) {
+  if (cfg.trustedUserHeader) {
+    try {
+      return users.fromProxyHeader(req);
+    } catch (e) {
+      if (optional) return null;
+      throw e;
+    }
+  }
+  const u = auth.authenticate(req);
+  if (!u && !optional) throw httpError(401, t('Log in first'));
+  return u;
+}
+
+// As long as nobody has a password, the owner picks the first one with a code from the server log.
+function announceSetup() {
+  const code = auth.prepareSetup();
+  if (code) {
+    console.log(t('{app} has not been set up yet. Open {app} in the browser and use the setup code {code} to choose the password of {v2}.', { code, v2: auth.setupUser()?.name || t('the admin') }));
+  }
+}
+
+route('GET', /^\/api\/session$/, async ({ user, req }) => {
+  const out = { mode: AUTH_MODE, authenticated: !!user, tv_profiles: AUTH_MODE === 'accounts' && tvLogin.enabled() };
+  if (user) out.user = users.pub(user);
+  else if (AUTH_MODE === 'header') {
+    try {
+      users.fromProxyHeader(req);
+    } catch (e) {
+      out.error = e.message;
+    }
+  }
+  else if (AUTH_MODE === 'accounts' && auth.setupRequired()) {
+    if (!auth.setupCode) announceSetup();
+    out.setup_required = true;
+    out.setup_user = auth.setupUser()?.name || null;
+  }
+  return out;
+}, { access: 'public' });
+
+const needAccounts = () => {
+  if (cfg.trustedUserHeader) throw httpError(400, t("You don't log in to {app} here: your reverse proxy does that."));
+};
+
+// What happens when someone logs in goes into the log, with the address it came from. The name someone typed in a failed attempt stays out:
+// a password may have been typed in that field.
+async function tracked(what, req, fn) {
+  try {
+    const r = await fn();
+    log.add('info', 'login', t('{what}: succeeded for {name} (from {v3})', { what, name: r.user.name, v3: auth.clientIp(req) }));
+    return r;
+  } catch (e) {
+    const where = auth.clientIp(req);
+    if (e.status === 429) log.add('warn', 'login', t('{what}: blocked after too many attempts (from {where}): {message}', { what, where, message: e.message }));
+    else if (e.status === 401) log.add('warn', 'login', t('{what}: failed, the name or the password/code is wrong (from {where})', { what, where }));
+    else log.add('debug', 'login', t('{what}: {message} (from {where})', { what, message: e.message, where }));
+    throw e;
+  }
+}
+
+route('POST', /^\/api\/login$/, async ({ body, req, setCookie }) => {
+  needAccounts();
+  const { user, token } = await tracked(t('Log in'), req, () => auth.login(body, req));
+  setCookie(auth.cookieFor(token, req));
+  return { user: users.pub(user) };
+}, { access: 'public' });
+
+// Redeem an invitation or recovery code for a password of your own.
+route('POST', /^\/api\/redeem$/, async ({ body, req, setCookie }) => {
+  needAccounts();
+  const { user, token } = await tracked(t('Use code and choose password'), req, () => auth.redeem(body, req));
+  setCookie(auth.cookieFor(token, req));
+  return { user: users.pub(user) };
+}, { access: 'public' });
+
+// The very first time: the owner chooses a password with the setup code from the server log.
+route('POST', /^\/api\/setup$/, async ({ body, req, setCookie }) => {
+  needAccounts();
+  const { user, token } = await tracked(t('First-time setup with the setup code'), req, () => auth.setup(body, req));
+  setCookie(auth.cookieFor(token, req));
+  return { user: users.pub(user) };
+}, { access: 'public' });
+
+route('POST', /^\/api\/logout$/, async ({ req, setCookie }) => {
+  auth.logout(req);
+  setCookie(auth.clearCookie(req));
+  return { ok: true };
+}, { access: 'public' });
+
+/* ---- logging in on the TV: "Who is watching?" (src/tvlogin.js) ---- */
+
+// Which profiles are on this TV? Only whoever has the cookie of this device gets to see names.
+route('GET', /^\/api\/tv\/profiles$/, async ({ req }) => (AUTH_MODE === 'accounts' ? tvLogin.profiles(req) : { enabled: false, profiles: [] }), { access: 'public' });
+
+// Pick a profile on this TV, without a password (not for the administrator).
+route('POST', /^\/api\/tv\/login$/, async ({ body, req, setCookie }) => {
+  needAccounts();
+  let r;
+  try {
+    r = tvLogin.login(body, req);
+  } catch (e) {
+    log.add('warn', 'login', t('Choosing a profile on a TV failed (from {v1}): {message}', { v1: auth.clientIp(req), message: e.message }));
+    throw e;
+  }
+  const { user, token } = r;
+  log.add('info', 'login', t('Profile chosen on a TV: {name} (from {v2})', { name: user.name, v2: auth.clientIp(req) }));
+  setCookie(auth.cookieFor(token, req));
+  return { user: users.pub(user) };
+}, { access: 'public' });
+
+// Just logged in on the TV with a password: this device remembers you, so next time you only pick your profile.
+route('POST', /^\/api\/tv\/remember$/, async ({ user, body, req, setCookie }) => {
+  needAccounts();
+  const r = tvLogin.remember(user, body, req);
+  if (r.cookie) setCookie(r.cookie);
+  return { ok: true };
+});
+
+// The administrator on the TV: the TV asks for a code, the administrator's phone approves and shows the 6-digit code.
+route('POST', /^\/api\/tv\/link$/, async ({ req }) => {
+  needAccounts();
+  const out = await tvLogin.startLink(req);
+  log.add('info', 'login', t('A TV asks to be linked to the admin (from {v1})', { v1: auth.clientIp(req) }));
+  return out;
+}, { access: 'public' });
+
+route('POST', /^\/api\/tv\/link\/confirm$/, async ({ body, req, setCookie }) => {
+  needAccounts();
+  let c;
+  try {
+    c = tvLogin.confirm(body, req);
+  } catch (e) {
+    log.add('warn', 'login', t("Entering the TV's code failed (from {v1}): {message}", { v1: auth.clientIp(req), message: e.message })); // the code itself is never included
+    throw e;
+  }
+  const { user, token, deviceCookie } = c;
+  log.add('info', 'login', t('Admin logged in on a TV with the code (from {v1})', { v1: auth.clientIp(req) }));
+  setCookie(deviceCookie ? [auth.cookieFor(token, req), deviceCookie] : auth.cookieFor(token, req));
+  return { user: users.pub(user) };
+}, { access: 'public' });
+
+route('GET', /^\/api\/tv\/requests$/, async () => ({ requests: tvLogin.pending() }), { access: 'admin' });
+route('POST', /^\/api\/tv\/requests\/([0-9a-f]{32})\/approve$/, async ({ params, user }) => {
+  const out = tvLogin.approve(params[0], user);
+  log.add('info', 'login', t('TV request approved by the admin'));
+  return out;
+}, { access: 'admin' });
+route('DELETE', /^\/api\/tv\/requests\/([0-9a-f]{32})$/, async ({ params }) => {
+  tvLogin.deny(params[0]);
+  log.add('info', 'login', t('TV request declined by the admin'));
+  return { ok: true };
+}, { access: 'admin' });
+route('GET', /^\/api\/tv\/devices$/, async () => ({ devices: tvLogin.devices() }), { access: 'admin' });
+route('DELETE', /^\/api\/tv\/devices\/(\d+)$/, async ({ params }) => {
+  tvLogin.removeDevice(Number(params[0]));
+  return { ok: true };
+}, { access: 'admin' });
+route('DELETE', /^\/api\/tv\/devices\/(\d+)\/users\/(\d+)$/, async ({ params }) => {
+  tvLogin.removeProfile(Number(params[0]), Number(params[1]));
+  return { ok: true };
+}, { access: 'admin' });
+
+/* ---- users ---- */
+
+route('GET', /^\/api\/me$/, async ({ user }) => users.pub(user));
+
+// What a user may change themselves: name, own Plex token and write-back. Rights and connections to the servers are up to the
+// administrator.
+route('PUT', /^\/api\/me$/, async ({ user, body }) => {
+  const own = {};
+  for (const k of ['name', 'plex_token', 'writeback']) if (body[k] !== undefined) own[k] = body[k];
+  users.update(user.id, own);
+  return users.pub(users.get(user.id));
+});
+
+/* ---- updating the Android app ---- */
+
+// What the server can offer the app. The app compares version_code with its own; downloading only happens on wifi (in the app).
+route('GET', /^\/api\/app$/, async () => {
+  const i = appDist.info();
+  return i ? { available: true, ...i } : { available: false };
+});
+
+route('GET', /^\/api\/app\/download$/, async ({ res }) => {
+  const f = await appDist.open();
+  if (!f) throw httpError(404, t('There is no app update ready on this server'));
+  res.writeHead(200, {
+    'Content-Type': 'application/vnd.android.package-archive',
+    'Content-Length': f.info.size,
+    'Content-Disposition': `attachment; filename="${brand.name}.apk"`,
+    'Cache-Control': 'no-store',
+  });
+  const stream = f.fh.createReadStream({ autoClose: true });
+  stream.on('error', () => res.destroy());
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
+  return RAW;
+});
+
+/* ---- my IPTV (Xtream or m3u). Login details go in and never come out of the API again. ---- */
+
+route('GET', /^\/api\/me\/iptv$/, async ({ user }) => iptv.list(user));
+route('POST', /^\/api\/me\/iptv$/, async ({ user, body }) => iptv.add(user, body));
+route('PUT', /^\/api\/me\/iptv\/(\d+)$/, async ({ user, params, body }) => iptv.update(user, params[0], body));
+route('DELETE', /^\/api\/me\/iptv\/(\d+)$/, async ({ user, params }) => iptv.remove(user, params[0]));
+route('POST', /^\/api\/me\/iptv\/(\d+)\/refresh$/, async ({ user, params }) => iptv.refreshNow(user, params[0]));
+
+route('PUT', /^\/api\/me\/password$/, async ({ user, body, req }) => {
+  needAccounts();
+  await auth.changePassword(user, body, req);
+  return { ok: true };
+});
+
+route('POST', /^\/api\/me\/logout-others$/, async ({ user, req }) => {
+  auth.logoutOthers(user, req);
+  return { ok: true };
+});
+
+// Names of the other users, to share lists with. Nothing else.
+route('GET', /^\/api\/people$/, async ({ user }) => ({
+  people: users.all().filter((u) => !u.disabled && u.id !== user.id).map((u) => ({ id: Number(u.id), name: u.name })),
+}));
+
+const adminView = (u) => ({ ...users.pub(u), pending_code: auth.pendingCode(u.id) });
+
+route('GET', /^\/api\/users$/, async () => ({ users: users.all().map(adminView) }), { access: 'admin' });
+
+// A new account gets a one-time code. The administrator passes it on; the user chooses their own password with it.
+route('POST', /^\/api\/users$/, async ({ body }) => {
+  const created = users.create(body);
+  log.add('info', 'login', t('Account created: {name}', { name: created.name }));
+  if (cfg.trustedUserHeader) return created;
+  const c = auth.issueCode(created.id, 'invite');
+  return { ...adminView(users.get(created.id)), code: c.code, code_expires_at: c.expires_at };
+}, { access: 'admin' });
+
+route('POST', /^\/api\/users\/(\d+)\/code$/, async ({ params }) => {
+  needAccounts();
+  const target = users.get(Number(params[0]));
+  if (!target) throw httpError(404, t('User not found'));
+  const c = auth.issueCode(target.id, target.password_hash ? 'reset' : 'invite');
+  log.add('info', 'login', t('Code created for {name} ({v2})', { name: target.name, v2: target.password_hash ? t('password reset') : t('invitation') })); // the code is never included
+  return { ...adminView(target), code: c.code, code_expires_at: c.expires_at };
+}, { access: 'admin' });
+
+route('PUT', /^\/api\/users\/(\d+)$/, async ({ params, body }) => {
+  const out = users.update(Number(params[0]), body);
+  log.add('info', 'login', t('Account updated: {name} ({fields})', { name: out?.name || t('number {id}', { id: params[0] }), fields: (Object.keys(body || {}).filter((k) => k !== 'plex_token').join(', ') || t('nothing')) + (body?.plex_token !== undefined ? ', plex_token' : '') }));
+  return out;
+}, { access: 'admin' });
+route('DELETE', /^\/api\/users\/(\d+)$/, async ({ params, user }) => {
+  if (Number(params[0]) === Number(user.id)) throw httpError(409, t('You cannot delete your own account. Ask another admin to do it.'));
+  const gone = users.get(Number(params[0]));
+  users.remove(Number(params[0]));
+  log.add('info', 'login', t('Account deleted: {name}', { name: gone?.name || t('number {id}', { id: params[0] }) }));
+  return { ok: true };
+}, { access: 'admin' });
+
+route('GET', /^\/api\/jellyfin\/users$/, async () => {
+  if (!enabled.jellyfin) throw httpError(400, t('Jellyfin has not been set up. Enter the details under Settings, Connections.'));
+  return { users: await jellyfin.users() };
+}, { access: 'admin' });
+
+// Checks whether one user's connections work, without changing anything.
+route('POST', /^\/api\/users\/(\d+)\/test$/, async ({ params, user: me }) => {
+  if (Number(params[0]) !== Number(me.id) && me.role !== 'admin') throw httpError(403, t('Only the admin may do this'));
+  const user = users.get(Number(params[0]));
+  if (!user) throw httpError(404, t('User not found'));
+  const results = [];
+  if (!enabled.plex) results.push({ server: 'plex', ok: false, message: t('Plex has not been set up (see Connections)') });
+  else if (!user.plex_token) results.push({ server: 'plex', ok: false, message: t('No Plex token entered yet') });
+  else {
+    try {
+      const n = await plex.sectionCount(user.plex_token);
+      results.push({ server: 'plex', ok: n > 0, message: n > 0 ? t('Works: {n} libraries visible', { n }) : t('The token works, but no libraries are visible for this user') });
+    } catch (e) {
+      results.push({ server: 'plex', ok: false, message: reason(e) });
+    }
+  }
+  if (!enabled.jellyfin) results.push({ server: 'jellyfin', ok: false, message: t('Jellyfin has not been set up (see Connections)') });
+  else if (!user.jellyfin_user_id && !user.jellyfin_name) results.push({ server: 'jellyfin', ok: false, message: t('No Jellyfin user chosen yet') });
+  else {
+    try {
+      const list = await jellyfin.users();
+      const hit = list.find((u) => u.id === user.jellyfin_user_id) || list.find((u) => u.name.toLowerCase() === (user.jellyfin_name || '').toLowerCase());
+      results.push({ server: 'jellyfin', ok: !!hit, message: hit ? t('Works: linked to "{name}"', { name: hit.name }) : t('This Jellyfin user does not exist (any more)') });
+    } catch (e) {
+      results.push({ server: 'jellyfin', ok: false, message: reason(e) });
+    }
+  }
+  return { results };
+});
+
+/* ---- discover, library, details ---- */
+
+route('GET', /^\/api\/search$/, async ({ query, user }) => {
+  const q = (query.get('q') || '').trim();
+  if (!q) return { results: [], page: 1, total_pages: 1 };
+  const r = await tmdb.search(q, intParam(query.get('page'), 1, 50) || 1);
+  return { ...r, results: queries.decorate(user.id, r.results) };
+});
+
+// Discover. Titles this user is "not interested" in are filtered out. kind=dismissed shows exactly those titles.
+const DISCOVER_MAX_PAGES = 10; // this many TMDB pages per list, at most
+const DISCOVER_MIN_SHOWN = 12; // a response tries to give at least this many titles
+
+// Handled: the user or the household has already done something with it, so it no longer needs to be discovered.
+const isProcessed = (s) => s.status !== 'unseen' || s.wanted || s.watchlist || s.lists > 0
+  || s.in_plex || s.in_jellyfin || s.in_kodi || !!s.arr;
+
+route('GET', /^\/api\/discover$/, async ({ query, user }) => {
+  if (query.get('kind') === 'dismissed') {
+    const rows = queries.listDismissed(user.id, 60, intParam(query.get('offset'), 0, 1e6));
+    // A title we do not know yet (for example because of a TMDB outage when hiding it) is fetched now.
+    await Promise.allSettled(rows.filter((x) => x.title.startsWith(t('Title #{id}', { id: '' }))).map((x) => tmdb.ensureTitle(x.type, x.tmdb_id)));
+    return { results: queries.decorate(user.id, queries.listDismissed(user.id, 60, intParam(query.get('offset'), 0, 1e6))), more: false };
+  }
+  const kind = ['movies', 'tv'].includes(query.get('kind')) ? query.get('kind') : 'trending';
+  // The recommended lists only show what has not been "handled" yet: nothing that is already in your library (Plex, Jellyfin or Kodi), with
+  // Radarr or Sonarr (requested or in), on your watchlist or in a list of your own, nothing you already watched or started, or are not
+  // interested in. Searching still shows everything. If a TMDB page ends up (almost) empty because of that, the server looks at the next
+  // page itself. The client passes `next` back.
+  let page = intParam(query.get('page'), 1, DISCOVER_MAX_PAGES + 1) || 1;
+  const hidden = queries.dismissedKeys(user.id);
+  const results = [];
+  const have = new Set();
+  let last = 0;
+  while (page <= DISCOVER_MAX_PAGES && results.length < DISCOVER_MIN_SHOWN) {
+    const r = await tmdb.discover(kind, page);
+    page++;
+    last = r.results.length;
+    if (!last) break;
+    const fresh = r.results.filter((x) => {
+      const key = `${x.type}:${x.tmdb_id}`;
+      if (hidden.has(key) || have.has(key)) return false;
+      have.add(key);
+      return true;
+    });
+    for (const it of queries.decorate(user.id, fresh)) if (!isProcessed(it.state)) results.push(it);
+  }
+  return { results, more: last > 0 && page <= DISCOVER_MAX_PAGES, next: page };
+});
+
+route('POST', /^\/api\/dismiss$/, async ({ body, user }) => {
+  const { type, id } = ref(body.type, body.tmdb_id);
+  if (body.on === false) {
+    db.prepare('DELETE FROM dismissed WHERE user_id = ? AND type = ? AND tmdb_id = ?').run(user.id, type, id);
+  } else {
+    // Store the title, so you can see it again later with its poster in the "Not interested" list. If that fails, we hide it anyway.
+    await tmdb.ensureTitle(type, id).catch(() => null);
+    db.prepare('INSERT OR REPLACE INTO dismissed(user_id, type, tmdb_id, at) VALUES(?, ?, ?, ?)').run(user.id, type, id, Date.now());
+    // "Not interested" and "on your watchlist" at the same time do not go together.
+    db.prepare('DELETE FROM watchlist WHERE user_id = ? AND type = ? AND tmdb_id = ?').run(user.id, type, id);
+  }
+  return { state: queries.getState(user.id, type, id) };
+});
+
+route('GET', /^\/api\/library$/, async ({ query, user }) =>
+  queries.listLibrary({
+    userId: user.id,
+    type: query.get('type'),
+    status: query.get('status'),
+    q: (query.get('q') || '').trim(),
+    sort: query.get('sort'),
+    list: query.get('list'),
+    source: query.get('source'),
+    limit: intParam(query.get('limit'), 60, 200) || 60,
+    offset: intParam(query.get('offset'), 0, 1e6),
+  }),
+);
+
+// The number of titles in each standard list (Watchlist, In progress, Library, Requested, Watched, Not interested).
+route('GET', /^\/api\/library\/counts$/, async ({ user }) => queries.counts(user.id));
+
+route('GET', /^\/api\/history$/, async ({ query, user }) => ({
+  items: queries.history(user.id, intParam(query.get('limit'), 40, 200) || 40, intParam(query.get('offset'), 0, 1e6)),
+  stats: queries.stats(user.id),
+}));
+
+route('GET', /^\/api\/title\/(\w+)\/(\d+)$/, async ({ params, user }) => {
+  const { type, id } = ref(params[0], params[1]);
+  const d = await tmdb.details(type, id);
+  const state = queries.getState(user.id, type, id, d.total_episodes);
+  let seasons = null;
+  if (type === 'tv') {
+    const progress = queries.seasonProgress(user.id, id);
+    seasons = d.seasons.filter((s) => s.number > 0).map((s) => ({ ...s, watched: progress.get(s.number) || 0 }));
+  }
+  // The IPTV provider is not a library, but we do show whether it has the title (the "In IPTV" label).
+  return { ...d, seasons, state, in_iptv: iptv.find(iptv.sourcesFor(user), type, id, d).length > 0 };
+});
+
+// Additional sources for the detail page: ratings (OMDb) and broadcast time (TVmaze). Never fails: what does not work is simply missing.
+route('GET', /^\/api\/extras\/(\w+)\/(\d+)$/, async ({ params }) => {
+  const { type, id } = ref(params[0], params[1]);
+  const d = await tmdb.details(type, id);
+  return extras.forTitle(type, { ...d, tmdb_id: id });
+});
+
+// Recap: the descriptions of the last episodes you watched, plus a search for a recap video.
+route('GET', /^\/api\/recap\/(\d+)$/, async ({ params, user }) => recap.forShow(user.id, ref('tv', params[0]).id));
+
+route('GET', /^\/api\/season\/(\d+)\/(\d+)$/, async ({ params, user }) => {
+  const id = Number(params[0]);
+  const n = Number(params[1]);
+  const eps = await tmdb.seasonEpisodes(id, n);
+  const seen = queries.watchedEpisodes(user.id, id, n);
+  const partial = queries.progressEpisodes(user.id, id, n);
+  const today = new Date().toISOString().slice(0, 10);
+  return {
+    episodes: eps.map((e) => ({
+      ...e,
+      watched: seen.has(e.episode_number),
+      resume: partial.get(e.episode_number) || null,
+      aired: !!e.air_date && e.air_date <= today,
+    })),
+  };
+});
+
+// Where can you watch this? Plex, Jellyfin and streaming services, for a movie or an episode. Without ?season and ?episode the app picks
+// the next episode for this user. Starts a movie or episode on Kodi (without season and episode: the next episode).
+route('POST', /^\/api\/kodi\/play$/, async ({ body, user }) => {
+  if (!users.pub(user).can_kodi) throw httpError(403, t('You may not watch via Kodi. Ask the admin.'));
+  const { type, id } = ref(body.type, body.tmdb_id);
+  const season = optInt(body.season);
+  const episode = optInt(body.episode);
+  if (!!season !== !!episode) throw httpError(400, t('Give season and episode together'));
+  const out = await kodiPlay(t('Playing via Kodi on the TV'), body, () => sources.playOnKodi(user, type, id, season ? { season, episode } : null));
+  watchAfterStop(body);
+  return out;
+});
+
+// The TV app starts Kodi itself before playing and then asks to wait until Kodi answers (wait). With back we watch for Stop, so that the
+// IPTV stream is cut and Kodi closes (see src/kodiwatch.js).
+async function kodiReady(body) {
+  if (body?.wait === true && enabled.kodi) {
+    const t0 = Date.now();
+    const ok = await kodi.ready(45000).catch(() => false);
+    log.add(ok ? 'info' : 'warn', 'kodi', ok ? t('Kodi responds after {seconds} s', { seconds: fmtNum((Date.now() - t0) / 1000, 1) }) : t('Kodi did not respond within 45 seconds'));
+  }
+}
+// What happens when playing through Kodi, without saying what or for whom.
+async function kodiPlay(what, body, fn) {
+  await kodiReady(body);
+  try {
+    const out = await fn();
+    log.add('info', 'kodi', body?.wait === true ? t('{what}: started (the TV app started Kodi first)', { what }) : t('{what}: started', { what }));
+    return out;
+  } catch (e) {
+    log.add('warn', 'kodi', t('{what}: failed: {message}', { what, message: e.message }));
+    throw e;
+  }
+}
+function watchAfterStop(body) {
+  if (body?.back === true && enabled.kodi) kodiWatch.start();
+}
+
+// The TV app played something in a video player (Kodi itself, for example, chosen from the list): then we also watch for Stop.
+route('POST', /^\/api\/kodi\/watch$/, async ({ user }) => {
+  if (!enabled.kodi) throw httpError(400, t('Kodi has not been set up.'));
+  if (!users.pub(user).can_kodi) throw httpError(403, t('You may not watch via Kodi. Ask the admin.'));
+  kodiWatch.start();
+  return { ok: true };
+});
+
+// Start a movie or episode from your IPTV provider on Kodi. ext_id and source_id are the numbers the app showed with the title.
+route('POST', /^\/api\/iptv\/play$/, async ({ body, user, req }) => {
+  const { type, id } = ref(body.type, body.tmdb_id);
+  const extId = optInt(body.ext_id);
+  if (!extId) throw httpError(400, t('Give the number at the provider (ext_id)'));
+  const season = optInt(body.season);
+  const episode = optInt(body.episode);
+  if (!!season !== !!episode) throw httpError(400, t('Give season and episode together'));
+  const out = await kodiPlay(t('IPTV playing via Kodi on the TV'), body, () => sources.playIptvOnKodi(user, type, id, extId, season ? { season, episode } : null, originOf(req), optInt(body.source_id) || 0));
+  watchAfterStop(body);
+  return out;
+});
+
+route('GET', /^\/api\/sources\/(\w+)\/(\d+)$/, async ({ params, query, user }) => {
+  const { type, id } = ref(params[0], params[1]);
+  const season = optInt(query.get('season'));
+  const episode = optInt(query.get('episode'));
+  if (!!season !== !!episode) throw httpError(400, t('Give season and episode together'));
+  const part = query.get('part');
+  return sources.forTitle(user, type, id, season ? { season, episode } : null, part && part !== 'all' ? part : 'all');
+});
+
+/* ---- watch status ---- */
+
+route('POST', /^\/api\/watched$/, async ({ body, user }) => {
+  const { type, id } = ref(body.type, body.tmdb_id);
+  return watch.set({
+    userId: user.id,
+    type,
+    id,
+    season: optInt(body.season),
+    episode: optInt(body.episode),
+    watched: body.watched !== false,
+    at: body.watched_at,
+  });
+});
+
+// Set or clear the resume point ("stopped at"). position_ms or position_seconds; empty or 0 clears it.
+route('POST', /^\/api\/progress$/, async ({ body, user }) => {
+  const { type, id } = ref(body.type, body.tmdb_id);
+  const ms = body.position_ms ?? (body.position_seconds != null ? Number(body.position_seconds) * 1000 : 0);
+  if (!Number.isFinite(Number(ms)) || Number(ms) < 0) throw httpError(400, t('Invalid position'));
+  return watch.setProgress({
+    userId: user.id,
+    type,
+    id,
+    season: optInt(body.season),
+    episode: optInt(body.episode),
+    positionMs: Number(ms),
+    durationMs: body.duration_ms,
+  });
+});
+
+// Putting a title on your watchlist (again) counts from now on: even a title you already watched is on it again, until you watch it again.
+// "Not interested" and "on your watchlist" do not go together.
+const putOnWatchlist = (userId, type, id) => {
+  db.prepare(
+    'INSERT INTO watchlist(user_id, type, tmdb_id, added_at) VALUES(?, ?, ?, ?) ON CONFLICT(user_id, type, tmdb_id) DO UPDATE SET added_at = excluded.added_at',
+  ).run(userId, type, id, Date.now());
+  db.prepare('DELETE FROM dismissed WHERE user_id = ? AND type = ? AND tmdb_id = ?').run(userId, type, id);
+};
+
+route('POST', /^\/api\/watchlist$/, async ({ body, user }) => {
+  const { type, id } = ref(body.type, body.tmdb_id);
+  if (body.on === false) {
+    db.prepare('DELETE FROM watchlist WHERE user_id = ? AND type = ? AND tmdb_id = ?').run(user.id, type, id);
+  } else {
+    await tmdb.ensureTitle(type, id);
+    putOnWatchlist(user.id, type, id);
+  }
+  return { state: queries.getState(user.id, type, id) };
+});
+
+/* ---- own lists (per user) ---- */
+
+const listIdOf = (v) => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0) throw httpError(404, t('This list does not exist (any more)'));
+  return n;
+};
+
+// With ?type=movie&tmdb_id=603 each list says whether that title is in it (has).
+route('GET', /^\/api\/lists$/, async ({ query, user }) => {
+  const tt = query.get('tmdb_id') ? ref(query.get('type'), query.get('tmdb_id')) : null;
+  return { lists: lists.all(user.id, tt?.type, tt?.id) };
+});
+
+route('POST', /^\/api\/lists$/, async ({ body, user }) => ({ list: lists.create(user.id, body) }));
+
+route('GET', /^\/api\/lists\/(\d+)$/, async ({ params, query, user }) => {
+  const id = listIdOf(params[0]);
+  const list = lists.get(user.id, id);
+  const r = queries.listLibrary({
+    userId: user.id,
+    listId: id,
+    type: query.get('type'),
+    status: query.get('status'),
+    q: (query.get('q') || '').trim(),
+    sort: query.get('sort'),
+    limit: intParam(query.get('limit'), 60, 200) || 60,
+    offset: intParam(query.get('offset'), 0, 1e6),
+  });
+  // With a shared list, each title says who added it.
+  if (list.shared_count > 0 || !list.mine) r.items = lists.annotate(id, r.items);
+  return { list, ...r };
+});
+
+route('PUT', /^\/api\/lists\/(\d+)$/, async ({ params, body, user }) => ({ list: lists.update(user.id, listIdOf(params[0]), body) }));
+
+route('DELETE', /^\/api\/lists\/(\d+)$/, async ({ params, user }) => {
+  lists.remove(user.id, listIdOf(params[0]));
+  return { ok: true };
+});
+
+// Sharing: the whole list of people in one go, [{ user_id, can_edit }]. Owner only.
+route('PUT', /^\/api\/lists\/(\d+)\/shares$/, async ({ params, body, user }) => ({ list: lists.setShares(user.id, listIdOf(params[0]), body.shares) }));
+
+// Let go of a list that was shared with you.
+route('POST', /^\/api\/lists\/(\d+)\/leave$/, async ({ params, user }) => {
+  lists.leave(user.id, listIdOf(params[0]));
+  return { ok: true };
+});
+
+// Put a title in or out of a list: { type, tmdb_id, on }. on:false takes it out. Owner or collaborative.
+route('POST', /^\/api\/lists\/(\d+)\/items$/, async ({ params, body, user }) => {
+  const { type, id } = ref(body.type, body.tmdb_id);
+  const list = await lists.setItem(user.id, listIdOf(params[0]), type, id, body.on);
+  return { list, state: queries.getState(user.id, type, id) };
+});
+
+// Adding to Radarr/Sonarr applies to everyone, not per user.
+route('POST', /^\/api\/add$/, async ({ body, user }) => {
+  if (!users.pub(user).can_request) throw httpError(403, t('You may not request anything from Radarr or Sonarr. Ask the admin.'));
+  const { type, id } = ref(body.type, body.tmdb_id);
+  const service = type === 'movie' ? 'radarr' : 'sonarr';
+  const name = type === 'movie' ? 'Radarr' : 'Sonarr';
+  if (!enabled[service]) throw httpError(400, t('{name} has not been set up. Enter the details under Settings, Connections.', { name }));
+  if (queries.getState(user.id, type, id).arr) throw httpError(409, t('Already in {name}', { name }));
+
+  const d = await tmdb.ensureTitle(type, id);
+  let created;
+  if (type === 'movie') {
+    created = await arr.addMovie({ tmdbId: id, title: d.title, year: d.year });
+  } else {
+    if (!d.tvdb_id) throw httpError(422, t('This series has no TVDB id at TMDB, so Sonarr cannot find it.'));
+    created = await arr.addSeries({ tvdbId: d.tvdb_id, tmdbId: id, title: d.title });
+  }
+  db.prepare('INSERT OR REPLACE INTO arr(type, tmdb_id, arr_id, monitored, has_file, file_count, episode_count) VALUES(?, ?, ?, 1, 0, 0, 0)')
+    .run(type, id, created.id);
+  // Whoever requests something wants to watch it: it is on their own watchlist straight away. Requested stays the list for everyone.
+  putOnWatchlist(user.id, type, id);
+  return { state: queries.getState(user.id, type, id), message: t('Added to {name} and to your watchlist', { name }) };
+});
+
+/* ---- calendar ---- */
+
+route('GET', /^\/api\/calendar$/, async ({ query, user }) => {
+  const now = Date.now();
+  const from = dateParam(query.get('from'), iso(now - 7 * 86400e3));
+  const to = dateParam(query.get('to'), iso(now + 180 * 86400e3));
+  const scope = query.get('scope') === 'all' ? 'all' : 'mine';
+  const type = query.get('type');
+  return { today: iso(now), from, to, scope, items: calendar.list({ userId: user.id, scope, from, to, type }) };
+});
+
+/* ---- synchronisation and export ---- */
+
+// The details of the synchronisation (addresses, numbers, error messages from the servers) are for the administrator.
+const syncView = (user) => {
+  const st = sync.status();
+  if (user.role === 'admin') return st;
+  return { running: st.running, progress: st.progress, started_at: st.started_at, finished_at: st.finished_at, restricted: true };
+};
+route('GET', /^\/api\/sync$/, async ({ user }) => syncView(user));
+
+// Everyone may start a sync, but an ordinary user at most once every two minutes.
+let lastUserSync = 0;
+route('POST', /^\/api\/sync$/, async ({ body, user }) => {
+  const admin = user.role === 'admin';
+  if (!admin && Date.now() - lastUserSync < 120e3) return { started: false, status: syncView(user) };
+  const only = admin && Array.isArray(body.sources) ? body.sources.map(String) : null;
+  const r = sync.run(only);
+  if (r.started && !admin) lastUserSync = Date.now();
+  return { ...r, status: syncView(user) };
+});
+
+/* ---- log (administrator only, see src/applog.js) ---- */
+
+const logFilter = (q) => ({ area: q.get('area') || undefined, level: q.get('level') || 'info', q: q.get('q') || undefined });
+
+route('GET', /^\/api\/log$/, async ({ query }) => log.list({ ...logFilter(query), before: query.get('before'), limit: query.get('limit') }), { access: 'admin' });
+
+// Everything as plain text, to keep or to show someone. The same filters as the screen.
+route('GET', /^\/api\/log\/export$/, async ({ query, res }) => {
+  const text = log.text(logFilter(query));
+  const head = t('{app} log, created on {v1}. Passwords, keys and login names are not in it.\n\n', { v1: new Date().toLocaleString(locale()) });
+  res.writeHead(200, {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Content-Disposition': `attachment; filename="${t('{slug}-log.txt', { slug: brand.slug })}"`,
+    'Cache-Control': 'no-store',
+  });
+  res.end(head + (text || t('(empty)')) + '\n');
+  return RAW;
+}, { access: 'admin' });
+
+route('DELETE', /^\/api\/log$/, async () => {
+  const n = log.clear();
+  log.add('info', 'app', t('Log cleared ({n} lines)', { n }));
+  return { ok: true, removed: n };
+}, { access: 'admin' });
+
+// Verbose: also every individual request to a provider and every request to the app itself.
+route('PUT', /^\/api\/log\/settings$/, async ({ body }) => {
+  log.setVerbose(body.verbose === true);
+  log.add('info', 'app', log.verbose ? t('Verbose logging on') : t('Verbose logging off'));
+  return { verbose: log.verbose };
+}, { access: 'admin' });
+
+route('GET', /^\/api\/export$/, async ({ user }) => ({
+  exported_at: new Date().toISOString(),
+  user: user.name,
+  watched: db
+    .prepare(
+      `SELECT w.type, w.tmdb_id, t.title, t.year, w.season, w.episode,
+              strftime('%Y-%m-%dT%H:%M:%SZ', w.watched_at / 1000, 'unixepoch') AS watched_at, w.source
+       FROM watched w LEFT JOIN titles t ON t.type = w.type AND t.tmdb_id = w.tmdb_id
+       WHERE w.user_id = ? ORDER BY w.watched_at DESC`,
+    )
+    .all(user.id),
+  watchlist: db
+    .prepare(
+      `SELECT l.type, l.tmdb_id, t.title, t.year FROM watchlist l
+       LEFT JOIN titles t ON t.type = l.type AND t.tmdb_id = l.tmdb_id WHERE l.user_id = ? ORDER BY l.added_at DESC`,
+    )
+    .all(user.id),
+  lists: lists.exportAll(user.id),
+  progress: db
+    .prepare(
+      `SELECT p.type, p.tmdb_id, t.title, p.season, p.episode, p.position_ms, p.duration_ms
+       FROM progress p LEFT JOIN titles t ON t.type = p.type AND t.tmdb_id = p.tmdb_id
+       WHERE p.user_id = ? AND p.position_ms > 0 ORDER BY p.updated_at DESC`,
+    )
+    .all(user.id),
+}));
+
+/*
+ * ---------------------------------- logos ---------------------------------- Logos of services (IMDb, Rotten Tomatoes, Metacritic, Kodi)
+ * are not part of the app itself: you choose them under Settings, Logos. They are in the data folder (so also in your backup) and do not go
+ * into the repository. Without a file the site shows a neutral box with the name of the service.
+ */
+
+const LOGO_NAMES = ['imdb', 'rottentomatoes', 'metacritic', 'kodi'];
+const LOGO_TYPES = { svg: 'image/svg+xml', png: 'image/png', webp: 'image/webp' };
+const LOGO_MAX = 300 * 1024;
+const LOGO_DIR = path.join(path.resolve(cfg.dataDir), 'logos');
+
+function logoFile(name) {
+  for (const ext of Object.keys(LOGO_TYPES)) {
+    const file = path.join(LOGO_DIR, `${name}.${ext}`);
+    try {
+      const st = fs.statSync(file);
+      if (st.isFile()) return { ext, file, mtime: Math.floor(st.mtimeMs) };
+    } catch { /* no file with this extension */ }
+  }
+  return null;
+}
+
+const logoList = () => Object.fromEntries(LOGO_NAMES.map((n) => {
+  const f = logoFile(n);
+  return [n, f ? `/logos/${n}.${f.ext}?v=${f.mtime.toString(36)}` : null];
+}));
+
+// Checks that the content really matches the chosen type, so that no arbitrary file ends up in the folder.
+function logoLooksValid(ext, buf) {
+  if (ext === 'png') return buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  if (ext === 'webp') return buf.length > 12 && buf.subarray(0, 4).toString('latin1') === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WEBP';
+  if (ext === 'svg') return /<svg[\s>]/i.test(buf.subarray(0, 4096).toString('utf8'));
+  return false;
+}
+
+const logoName = (raw) => {
+  if (!LOGO_NAMES.includes(raw)) throw httpError(404, t('Unknown logo'));
+  return raw;
+};
+
+route('GET', /^\/api\/logos$/, async () => ({ names: LOGO_NAMES, logos: logoList() }));
+
+route('PUT', /^\/api\/logos\/(\w+)$/, async ({ params, body }) => {
+  const name = logoName(params[0]);
+  const ext = String(body.ext || '').toLowerCase();
+  if (!LOGO_TYPES[ext]) throw httpError(400, t('Choose an svg, png or webp file'));
+  if (typeof body.data !== 'string' || !/^[A-Za-z0-9+/=\s]+$/.test(body.data)) throw httpError(400, t('The file could not be read'));
+  const buf = Buffer.from(body.data, 'base64');
+  if (!buf.length) throw httpError(400, t('The file is empty'));
+  if (buf.length > LOGO_MAX) throw httpError(413, t('The logo is too large (at most {v1} kB)', { v1: LOGO_MAX / 1024 }));
+  if (!logoLooksValid(ext, buf)) throw httpError(400, t('This does not look like a valid {ext} file', { ext }));
+  fs.mkdirSync(LOGO_DIR, { recursive: true });
+  for (const other of Object.keys(LOGO_TYPES)) fs.rmSync(path.join(LOGO_DIR, `${name}.${other}`), { force: true });
+  fs.writeFileSync(path.join(LOGO_DIR, `${name}.${ext}`), buf);
+  return { ok: true, logos: logoList() };
+}, { access: 'admin' });
+
+route('DELETE', /^\/api\/logos\/(\w+)$/, async ({ params }) => {
+  const name = logoName(params[0]);
+  for (const ext of Object.keys(LOGO_TYPES)) fs.rmSync(path.join(LOGO_DIR, `${name}.${ext}`), { force: true });
+  return { ok: true, logos: logoList() };
+}, { access: 'admin' });
+
+function serveLogo(req, res, pathname) {
+  const m = /^\/logos\/(imdb|rottentomatoes|metacritic|kodi)\.(svg|png|webp)$/.exec(pathname);
+  const f = m && logoFile(m[1]);
+  if (!f || f.ext !== m[2]) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end(t('Not found'));
+    return;
+  }
+  const size = fs.statSync(f.file).size;
+  res.writeHead(200, {
+    'Content-Type': LOGO_TYPES[f.ext],
+    'Content-Length': size,
+    'Cache-Control': 'no-cache',
+    // An svg may only serve as an image: no scripts if someone opens the address themselves.
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  });
+  if (req.method === 'HEAD') res.end();
+  else fs.createReadStream(f.file).pipe(res);
+}
+
+/* ------------------------------ video from the IPTV provider ------------------------------ */
+
+// /iptv/<source>/<movie|series>/<number>.<type>?e=<expires>&t=<signature>: the video, fetched by the app from the provider. This way a
+// player (Kodi, VLC) never gets to see the provider's login. Only addresses the app issued itself (signature) work.
+function serveIptv(req, res, url) {
+  const m = /^\/iptv\/(\d{1,9})\/(movie|series)\/(\d{1,15})\.([a-z0-9]{2,5})$/.exec(url.pathname);
+  const src = m && iptv.verify(m[1], m[2], m[3], m[4], url.searchParams.get('e'), url.searchParams.get('t'));
+  if (!src) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end(t('Not found'));
+    return;
+  }
+  iptv.stream({ src, kind: m[2], id: m[3], ext: m[4], method: req.method, range: req.headers.range, res }).catch(() => {
+    if (!res.writableEnded) res.destroy();
+  });
+}
+
+/* ------------------------------ static files ------------------------------ */
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
+};
+
+// index.html and i18n.js are filled in once at startup with the name and language of this edition.
+const rendered = new Map();
+function renderedFile(file, rel) {
+  const hit = rendered.get(rel);
+  if (hit) return hit;
+  let body;
+  if (rel === '/index.html') body = renderPage(fs.readFileSync(file, 'utf8'));
+  else {
+    const boot = `window.__I18N=${JSON.stringify({ lang: language(), app: brand.name, slug: brand.slug, wordmark: brand.wordmark, dict: dictionary() }).replace(/</g, '\\u003c')};\n`;
+    body = boot + fs.readFileSync(file, 'utf8');
+  }
+  const buf = Buffer.from(body, 'utf8');
+  const out = { buf, etag: `"${buf.length.toString(16)}-${crypto.createHash('sha1').update(buf).digest('hex').slice(0, 12)}"` };
+  rendered.set(rel, out);
+  return out;
+}
+
+function serveStatic(req, res, pathname) {
+  let rel;
+  try {
+    rel = decodeURIComponent(pathname);
+  } catch {
+    res.writeHead(400).end();
+    return;
+  }
+  if (rel.includes('\0')) {
+    res.writeHead(400).end();
+    return;
+  }
+  if (rel === '/' || rel === '') rel = '/index.html';
+  const file = path.normalize(path.join(PUBLIC, rel));
+  if (file !== PUBLIC && !file.startsWith(PUBLIC + path.sep)) {
+    res.writeHead(404).end(t('Not found'));
+    return;
+  }
+  fs.stat(file, (err, st) => {
+    if (err || !st.isFile()) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end(t('Not found'));
+      return;
+    }
+    if (rel === '/index.html' || rel === '/i18n.js') {
+      const { buf, etag } = renderedFile(file, rel);
+      const headers = { 'Content-Type': MIME[path.extname(file)], 'Content-Length': buf.length, ETag: etag, 'Cache-Control': 'no-cache' };
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, headers).end();
+        return;
+      }
+      res.writeHead(200, headers);
+      if (req.method === 'HEAD') res.end();
+      else res.end(buf);
+      return;
+    }
+    const etag = `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+    const headers = {
+      'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
+      'Content-Length': st.size,
+      ETag: etag,
+      'Cache-Control': rel.startsWith('/fonts/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+    };
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, headers).end();
+      return;
+    }
+    res.writeHead(200, headers);
+    if (req.method === 'HEAD') res.end();
+    else fs.createReadStream(file).pipe(res);
+  });
+}
+
+/* ---------------------------------- server ---------------------------------- */
+
+async function readJson(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > 1e6) throw httpError(413, t('Request too large'));
+    chunks.push(c);
+  }
+  if (!size) return {};
+  if (!String(req.headers['content-type'] || '').includes('application/json')) {
+    throw httpError(415, t('Use Content-Type: application/json'));
+  }
+  try {
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return body && typeof body === 'object' ? body : {};
+  } catch {
+    throw httpError(400, t('Invalid JSON'));
+  }
+}
+
+function send(res, status, data, extra = {}) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    ...extra,
+  });
+  res.end(body);
+}
+
+// A request that changes something has to come from the site itself. Another site can have a form or request sent to the app, but the
+// browser then always adds the origin (Origin), and that has to match the address of the app.
+const first = (v) => String(v || '').split(',')[0].trim().toLowerCase();
+function sameOrigin(req) {
+  if (String(req.headers['sec-fetch-site'] || '') === 'cross-site') return false;
+  const origin = req.headers.origin;
+  if (!origin) return true; // no browser on another site: scripts and apps send no Origin
+  let host;
+  try {
+    host = new URL(origin).host.toLowerCase();
+  } catch {
+    return false; // also "null"
+  }
+  if ([first(req.headers.host), first(req.headers['x-forwarded-host'])].includes(host)) return true;
+  return cfg.allowedOrigins.includes(origin.toLowerCase()) || cfg.allowedOrigins.includes(host);
+}
+
+// What the browser may load. The website only uses its own scripts and fonts, and pictures from TMDB.
+const TMDB_IMG_ORIGIN = (() => {
+  try {
+    return new URL(cfg.tmdb.images).origin;
+  } catch {
+    return 'https://image.tmdb.org';
+  }
+})();
+const CSP = [
+  "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", `img-src 'self' data: ${TMDB_IMG_ORIGIN}`,
+  "font-src 'self'", "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
+].join('; ');
+
+// Administration from the command line: `node server.js --code [name]` creates a one-time code, for example when the administrator has lost
+// their password. After that you choose a new password on the login page under "I have a code".
+if (process.argv[2] === '--code') {
+  const want = String(process.argv[3] || '').trim().toLowerCase();
+  const target = want ? users.all().find((u) => u.name.toLowerCase() === want) : users.all().find((u) => u.role === 'admin');
+  if (!target) {
+    console.error(t('No user{v1}. Known names: {v2}', { v1: want ? t(' named "{v1}"', { v1: process.argv[3] }) : '', v2: users.all().map((u) => u.name).join(', ') }));
+    db.close();
+    process.exit(1);
+  }
+  const c = auth.issueCode(target.id, target.password_hash ? 'reset' : 'invite');
+  console.log(t('Code for {name}: {code}', { name: target.name, code: c.code }));
+  console.log(t('Valid until {v1}. Open {app}, choose "I have a code" and enter the name, this code and a new password.', { v1: new Date(c.expires_at).toLocaleString(locale()) }));
+  db.close();
+  process.exit(0);
+}
+
+const server = http.createServer(async (req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', CSP);
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  if (auth.isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=15552000'); // only if you already open the app over https
+  const url = new URL(req.url, 'http://localhost');
+  const isApi = url.pathname.startsWith('/api/') || url.pathname === '/health';
+
+  if (!isApi) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return void res.writeHead(405).end();
+    if (url.pathname.startsWith('/logos/')) return serveLogo(req, res, url.pathname);
+    if (url.pathname.startsWith('/iptv/')) return serveIptv(req, res, url);
+    return serveStatic(req, res, url.pathname);
+  }
+
+  const match = routes
+    .map((r) => ({ r, m: r.re.exec(url.pathname) }))
+    .find((x) => x.m && x.r.method === req.method);
+  if (!match) {
+    const pathKnown = routes.some((r) => r.re.test(url.pathname));
+    return send(res, pathKnown ? 405 : 404, { error: pathKnown ? t('Method not allowed') : t('Unknown address') });
+  }
+  const extra = {};
+  if (log.verbose && !/^\/api\/(?:log|sync|health)\b/.test(url.pathname) && url.pathname !== '/health') {
+    const t0 = Date.now(); // only in Verbose: without a search query and without a user
+    res.on('finish', () => log.add('debug', 'server', `${req.method} ${url.pathname.split('/').slice(0, 3).join('/')} → ${res.statusCode} in ${Date.now() - t0} ms`));
+  }
+  try {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !sameOrigin(req)) throw httpError(403, t('This request does not come from {app} itself and was refused.'));
+    const access = match.r.access;
+    const user = identify(req, access === 'public');
+    if (access === 'admin' && user.role !== 'admin') throw httpError(403, t('Only the admin may do this.'));
+    const body = req.method === 'POST' || req.method === 'PUT' ? await readJson(req) : {};
+    const out = await match.r.fn({
+      query: url.searchParams, params: match.m.slice(1), body, user, req, res,
+      setCookie: (c) => { extra['Set-Cookie'] = c; },
+    });
+    if (out === RAW) return;
+    send(res, 200, out, extra);
+  } catch (e) {
+    const status = e.status && e.status >= 400 && e.status < 600 ? e.status : 500;
+    if (status >= 500) log.add('error', 'server', `${req.method} ${url.pathname.split('/').slice(0, 3).join('/')}: ${e.message}`, e.stack ? String(e.stack).split('\n').slice(0, 6).join('\n') : undefined);
+    send(res, status, { error: e.message || t('Unknown error') }, e.retryAfter ? { 'Retry-After': String(e.retryAfter) } : {});
+  }
+});
+
+server.listen(cfg.port, () => {
+  const on = Object.entries(enabled).filter(([, v]) => v).map(([k]) => k);
+  console.log(t('{app} is running on port {port} (connected: {v2}, users: {length})', { port: cfg.port, v2: on.join(', ') || t('nothing'), length: users.all().length }));
+  log.add('info', 'app', t('{app} started{version}: port {port}, connected: {linked}, {users} users', { version: VERSION ? t(' (version {version})', { version: VERSION }) : '', port: cfg.port, linked: on.join(', ') || t('nothing'), users: users.all().length }));
+  if (!enabled.tmdb) console.warn(t('Note: TMDB_API_KEY is missing. Searching and syncing only work with a key.'));
+  if (cfg.trustedUserHeader) console.log(t('The user is determined by the header {trustedUserHeader}. Make sure {app} can only be reached through your reverse proxy.', { trustedUserHeader: cfg.trustedUserHeader }));
+  else if (auth.setupRequired()) announceSetup();
+  // Changes that did not reach Plex or Jellyfin last time, try again now.
+  writeback.flush().catch(() => {});
+  sync.start();
+});
+
+// An unexpected error: first into the log (which is synchronous), then stop as always; the service restarts itself.
+for (const ev of ['uncaughtException', 'unhandledRejection']) {
+  process.on(ev, (err) => {
+    log.add('error', 'app', t('Unexpected error ({event}): {message}', { event: ev, message: err?.message || err }), err?.stack ? String(err.stack).split('\n').slice(0, 8).join('\n') : undefined);
+    console.error(err);
+    process.exit(1);
+  });
+}
+
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => {
+    log.add('info', 'app', t('{app} is stopping ({signal})', { signal: sig }));
+    server.close(() => {
+      db.close();
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 3000).unref();
+  });
+}

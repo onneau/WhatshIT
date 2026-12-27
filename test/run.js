@@ -1,0 +1,4481 @@
+// End-to-end test: start fake servers, start the real app and use the API the way the interface does.
+import { spawn, spawnSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { startMocks, KEYS, day, IPTV_VIDEO } from './mock.js';
+import brand from '../src/brand.js';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// The test runs in English, with the name from brand.json; file names and cookies follow brand.json.
+const DB_FILE = `${brand.slug}.db`;
+const SESSION_COOKIE = `${brand.cookiePrefix}_session`;
+const TV_COOKIE = `${brand.cookiePrefix}_tv`;
+const BRAND_SLUG = brand.slug;
+const TV_STORE = `${brand.slug}.tv`; // key in localStorage for TV mode
+const TEST_BRAND = { LANGUAGE: 'en' };
+// A release in another language or under another name runs the same tests: the suite therefore starts itself again with the test language,
+// so that the modules the test loads itself also answer in English.
+if (process.env.LANGUAGE !== TEST_BRAND.LANGUAGE) {
+  const again = spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...process.argv.slice(2)], { stdio: 'inherit', env: { ...process.env, ...TEST_BRAND } });
+  process.exit(again.status ?? 1);
+}
+const mocks = await startMocks();
+const S = mocks.state;
+
+const freePort = () =>
+  new Promise((resolve) => {
+    const s = net.createServer().listen(0, '127.0.0.1', () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+
+const apps = [];
+async function startApp(env, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-test-'))) {
+  const port = await freePort();
+  const log = [];
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: root,
+    env: {
+      ...process.env, NODE_NO_WARNINGS: '1', PORT: String(port), DATA_DIR: dir, SYNC_INTERVAL_MINUTES: '0', ...TEST_BRAND,
+      REGIONS: 'NL,GB,US', TMDB_LANGUAGE: 'nl-NL', // the fake TMDB answers in two languages: titles in Dutch, English as the fallback
+      TMDB_BASE_URL: mocks.urls.tmdb, DEFAULT_USER: 'Onno', ...env,
+    },
+  });
+  child.stdout.on('data', (d) => log.push(String(d)));
+  child.stderr.on('data', (d) => log.push(String(d)));
+  const base = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 80; i++) {
+    try {
+      if ((await fetch(`${base}/health`)).ok) break;
+    } catch { /* not ready yet */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  // Logging in in the test: the session is put straight into the database (that way I test the same cookie as a real login, without a back
+  // door in the server). Without as() that is the first user, the administrator.
+  const cookies = new Map();
+  const cookieFor = (uid) => {
+    if (uid == null) {
+      const peek = new DatabaseSync(path.join(dir, DB_FILE));
+      uid = Number(peek.prepare('SELECT MIN(id) AS id FROM users').get().id);
+      peek.close();
+    }
+    if (!cookies.has(uid)) {
+      const token = crypto.randomBytes(32).toString('base64url');
+      const peek = new DatabaseSync(path.join(dir, DB_FILE));
+      const now = Date.now();
+      peek.prepare('INSERT INTO sessions(token_hash, user_id, created_at, last_seen, expires_at, agent) VALUES(?, ?, ?, ?, ?, ?)')
+        .run(crypto.createHash('sha256').update(token).digest('hex'), uid, now, now, now + 30 * 86400e3, 'test');
+      peek.close();
+      cookies.set(uid, `${SESSION_COOKIE}=${token}`);
+    }
+    return cookies.get(uid);
+  };
+  const call = async (method, p, body, headers = {}, uid = null) => {
+    const withCookie = headers.Cookie !== undefined || headers.cookie !== undefined || headers.__nocookie ? headers : { Cookie: cookieFor(uid), ...headers };
+    delete withCookie.__nocookie;
+    const res = await fetch(base + p, {
+      method,
+      headers: body !== undefined ? { 'Content-Type': 'application/json', ...withCookie } : withCookie,
+      body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined,
+    });
+    const text = await res.text();
+    let data = text;
+    try { data = JSON.parse(text); } catch { /* not JSON */ }
+    return { status: res.status, data, headers: res.headers };
+  };
+  const app = {
+    base, log, dir,
+    get: (p, h) => call('GET', p, undefined, h),
+    post: (p, b, h) => call('POST', p, b ?? {}, h),
+    put: (p, b, h) => call('PUT', p, b ?? {}, h),
+    del: (p, h) => call('DELETE', p, undefined, h),
+    as: (uid) => ({
+      get: (p, h) => call('GET', p, undefined, h, uid),
+      post: (p, b, h) => call('POST', p, b ?? {}, h, uid),
+      put: (p, b, h) => call('PUT', p, b ?? {}, h, uid),
+      del: (p, h) => call('DELETE', p, undefined, h, uid),
+    }),
+    // Without login (no cookie), like a visitor who has not logged in yet.
+    anon: {
+      get: (p, h) => call('GET', p, undefined, { __nocookie: 1, ...h }),
+      post: (p, b, h) => call('POST', p, b ?? {}, { __nocookie: 1, ...h }),
+      put: (p, b, h) => call('PUT', p, b ?? {}, { __nocookie: 1, ...h }),
+      del: (p, h) => call('DELETE', p, undefined, { __nocookie: 1, ...h }),
+    },
+    cookieFor,
+    stop: () => new Promise((resolve) => {
+      if (child.exitCode !== null) return resolve();
+      child.once('exit', resolve);
+      child.kill('SIGTERM');
+    }),
+  };
+  apps.push(app);
+  return app;
+}
+
+const fullEnv = {
+  OMDB_BASE_URL: mocks.urls.omdb, OMDB_API_KEY: KEYS.omdb, TVMAZE_BASE_URL: mocks.urls.tvmaze,
+  TMDB_API_KEY: KEYS.tmdb,
+  PLEX_URL: mocks.urls.plex, PLEX_TOKEN: KEYS.plex,
+  JELLYFIN_URL: mocks.urls.jellyfin, JELLYFIN_API_KEY: KEYS.jellyfin, JELLYFIN_USER: 'onno',
+  RADARR_URL: mocks.urls.radarr, RADARR_API_KEY: KEYS.radarr,
+  SONARR_URL: mocks.urls.sonarr, SONARR_API_KEY: KEYS.sonarr,
+};
+
+let passed = 0;
+const failed = [];
+async function step(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`  ok  ${name}`);
+  } catch (e) {
+    console.error(`FAILED  ${name}\n${e.stack || e}`);
+    // With KEEP_GOING=1 the suite carries on and lists all failed steps at the end (handy after a larger change).
+    if (!process.env.KEEP_GOING) throw e;
+    failed.push(name);
+  }
+}
+
+const app = await startApp(fullEnv);
+const ONNO = 1;
+let ANNA = null;
+const onno = app.as(ONNO);
+let anna = null;
+
+async function runSync(only) {
+  const r = await app.post('/api/sync', only ? { sources: only } : {});
+  assert.equal(r.status, 200);
+  for (let i = 0; i < 300; i++) {
+    const s = (await app.get('/api/sync')).data;
+    if (!s.running) return s;
+    await new Promise((res) => setTimeout(res, 100));
+  }
+  throw new Error('Sync did not finish');
+}
+const library = async (who, q = '') => (await who.get(`/api/library?limit=100${q}`)).data;
+const byTitle = (items, title) => items.find((i) => i.title === title);
+const stateOf = async (who, type, id) => (await who.get(`/api/title/${type}/${id}`)).data.state;
+const jfPlayed = (uid, id) => !!S.jf[uid][id]?.played;
+const plexWatched = (who, ref) => (S.plex[who][ref]?.count || 0) > 0;
+
+try {
+  /* ------------------------------ users ------------------------------ */
+
+  await step('config reports all connections and there is one first user', async () => {
+    const c = (await app.get('/api/config')).data;
+    for (const k of ['tmdb', 'plex', 'jellyfin', 'radarr', 'sonarr']) assert.equal(c[k], true, k);
+    assert.deepEqual(c.regions, ['NL', 'GB', 'US']);
+    assert.equal(c.trusted_header, false);
+    const u = (await app.get('/api/users')).data.users;
+    assert.equal(u.length, 1);
+    assert.equal(u[0].name, 'Onno');
+    assert.equal(u[0].has_plex, true);
+    assert.equal(u[0].jellyfin_name, 'onno');
+    assert.equal('plex_token' in u[0], false, 'the token must never go outside');
+  });
+
+  await step('creating, changing, checking and deleting users', async () => {
+    let r = await app.post('/api/users', { name: ' Anna ', plex_token: KEYS.plexAnna, jellyfin_user_id: 'u2', jellyfin_name: 'Anna' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    ANNA = r.data.id;
+    anna = app.as(ANNA);
+    assert.equal(r.data.name, 'Anna');
+    assert.equal(r.data.has_plex, true);
+    assert.equal((await app.post('/api/users', { name: 'ANNA' })).status, 409, 'names are not case sensitive');
+    assert.equal((await app.post('/api/users', { name: '  ' })).status, 400);
+    assert.equal((await app.post('/api/users', { name: 'x'.repeat(41) })).status, 400);
+    assert.equal((await app.put(`/api/users/${ANNA}`, { writeback: true })).status, 200);
+    assert.equal((await app.put('/api/users/999', { name: 'Nobody' })).status, 404);
+
+    r = await app.post(`/api/users/${ANNA}/test`);
+    assert.deepEqual(r.data.results.map((x) => [x.server, x.ok]), [['plex', true], ['jellyfin', true]], JSON.stringify(r.data));
+    assert.match(r.data.results[1].message, /Anna/);
+    r = await app.post(`/api/users/${ONNO}/test`);
+    assert.deepEqual(r.data.results.map((x) => x.ok), [true, true], 'Onno is linked to Jellyfin by name');
+
+    const tmp = (await app.post('/api/users', { name: 'Temporary', plex_token: 'fout', jellyfin_user_id: 'bestaatniet', jellyfin_name: 'Nobody' })).data;
+    r = await app.post(`/api/users/${tmp.id}/test`);
+    assert.equal(r.data.results[0].ok, false);
+    assert.match(r.data.results[0].message, /refused|401/);
+    assert.equal(r.data.results[1].ok, false);
+    assert.equal((await app.del(`/api/users/${tmp.id}`)).status, 200);
+    assert.equal((await app.get('/api/users')).data.users.length, 2);
+
+    assert.equal((await app.get('/api/jellyfin/users')).data.users.length, 2);
+    assert.equal((await app.as(ANNA).get('/api/me')).data.name, 'Anna');
+    assert.equal((await app.get('/api/me')).data.name, 'Onno', 'without as() it is the first user (the administrator)');
+    // The old way of watching as someone else (a header with a user) no longer exists: only a session counts.
+    assert.equal((await app.get('/api/me', { 'X-User-Id': String(ANNA) })).data.name, 'Onno');
+    assert.equal((await app.get('/api/me', { 'X-User': 'anna' })).data.name, 'Onno');
+  });
+
+  /* ------------------------------ synchronisation ------------------------------ */
+
+  await step('first sync: all sources succeed, also watch status and writing back', async () => {
+    const s = await runSync();
+    for (const k of ['plex', 'jellyfin', 'radarr', 'sonarr', 'watch', 'writeback']) assert.equal(s.sources[k]?.ok, true, `${k}: ${s.sources[k]?.message}`);
+    assert.deepEqual(s.configured, ['plex', 'jellyfin', 'radarr', 'sonarr', 'watch', 'writeback']);
+    assert.match(s.sources.plex.message, /3 of 4 titles linked, 1 without TMDB link skipped/);
+    assert.match(s.sources.watch.message, /Onno: .*Anna: /);
+    assert.equal(s.writeback.pending, 0);
+    console.log('       watch:', s.sources.watch.message);
+    console.log('       writeback:', s.sources.writeback.message);
+    const users = (await app.get('/api/users')).data.users;
+    assert.equal(users.find((u) => u.name === 'Onno').jellyfin_user_id, 'u1', 'name from .env was converted to the Jellyfin id');
+  });
+
+  await step('every user only sees their own watch status', async () => {
+    const lib = await library(onno);
+    assert.equal(lib.total, 3, lib.items.map((i) => i.title).join(', ')); // requested titles are in their own list
+    const matrix = byTitle(lib.items, 'The Matrix').state;
+    assert.equal(matrix.status, 'seen');
+    assert.ok(matrix.in_plex && matrix.in_jellyfin);
+    const inception = byTitle(lib.items, 'Inception').state;
+    assert.equal(inception.status, 'partial');
+    assert.equal(inception.resume.position_ms, 1800000, 'Jellyfin had the newest position (30 min against 20 min on Plex)');
+    const got = await stateOf(onno, 'tv', 1399);
+    assert.equal(got.status, 'partial');
+    assert.equal(got.watched_count, 3, 'S1E1 and S1E2 from Plex, S2E1 from Jellyfin, special not counted');
+    assert.equal(got.total_episodes, 4);
+    assert.deepEqual(got.resume, { season: 1, episode: 3, position_ms: 600000, duration_ms: 3300000 });
+    const wantedLib = (await onno.get('/api/library?list=wanted&limit=100')).data;
+    assert.ok(byTitle(wantedLib.items, 'The Dark Knight').state.wanted);
+    assert.ok(byTitle(wantedLib.items, 'Breaking Bad').state.wanted);
+
+    assert.equal((await library(onno, '&status=seen')).total, 1);
+    assert.equal((await library(onno, '&status=partial')).total, 2);
+    // Not watched: also the series you partly watched (Game of Thrones), but not the movie you started (Inception, which is under In
+    // progress).
+    const unseenTitles = (await library(onno, '&status=unseen')).items.map((i) => i.title).sort();
+    assert.deepEqual(unseenTitles, ['Game of Thrones'], 'requested titles are in their own list');
+    assert.deepEqual((await library(onno, '&status=partial')).items.map((i) => i.title).sort(), ['Game of Thrones', 'Inception'], 'In progress stays unchanged');
+    assert.equal((await library(onno, '&status=unseen&type=tv')).total, 1);
+    assert.equal((await library(onno, '&status=unseen&type=movie')).total, 0, 'a started movie is not unwatched');
+
+    const a = await library(anna);
+    assert.equal(a.total, 3, 'the library is the same for everyone');
+    assert.equal(byTitle(a.items, 'Inception').state.status, 'seen');
+    assert.equal(byTitle(a.items, 'Inception').state.resume, null);
+    assert.equal(byTitle(a.items, 'The Matrix').state.status, 'unseen');
+    assert.equal(byTitle(a.items, 'Game of Thrones').state.status, 'unseen');
+    assert.equal((await library(anna, '&status=seen')).total, 1);
+    assert.equal((await library(anna, '&status=unseen')).total, 2, 'Anna has only watched Inception (requested titles are in their own list)');
+    assert.equal((await anna.get('/api/history')).data.stats.movies, 1);
+    assert.equal((await onno.get('/api/history')).data.stats.episodes, 3);
+  });
+
+  await step('the sync has made Plex and Jellyfin equal to each other, each with its own token and its own user', async () => {
+    // Onno on Plex: S2E1 from Jellyfin, and the resume point of Inception from Jellyfin.
+    assert.ok(plexWatched('onno', '2021'), 'S2E1 is marked as watched on Plex');
+    assert.equal(S.plex.onno['11'].offset, 1800000);
+    assert.ok(plexWatched('onno', '10'));
+    // Onno on Jellyfin: Matrix (with the original date), S1E1 and S1E2, and the resume point of S1E3.
+    assert.ok(jfPlayed('u1', 'jm2'));
+    assert.equal(S.jfPlayedDates['u1:jm2'], '2023-11-14T22:13:20.000Z', 'Jellyfin gets the real watch date');
+    assert.ok(jfPlayed('u1', 'je11') && jfPlayed('u1', 'je12'));
+    assert.equal(S.jf.u1.je13.pos, 600000 * 10000, 'resume point in ticks');
+    assert.equal(S.jf.u1.jm1.pos, 18000000000, 'Inception on Jellyfin stayed as it was');
+    // Anna: her Plex watch history goes to her own Jellyfin user, not to Onno's.
+    assert.ok(jfPlayed('u2', 'jm1'));
+    assert.equal(jfPlayed('u1', 'jm1'), false);
+    assert.equal(S.plexCalls.filter((c) => c.who === 'anna' && c.path.startsWith('/:/')).length, 0, 'nothing was written on Plex for Anna');
+    assert.equal(Object.keys(S.plex.anna).join(), '11');
+    // Plex got targeted searches instead of the whole library.
+    assert.ok(S.plexCalls.some((c) => c.unwatched === '0') && S.plexCalls.some((c) => c.inProgress === '1'));
+  });
+
+  await step('a second sync writes nothing again (idempotent)', async () => {
+    const before = S.writes;
+    const s = await runSync();
+    assert.equal(S.writes, before);
+    assert.equal(s.sources.writeback.message, 'Nothing to update');
+    assert.equal((await stateOf(onno, 'tv', 1399)).watched_count, 3);
+    assert.equal((await stateOf(onno, 'movie', 27205)).resume.position_ms, 1800000);
+  });
+
+  await step('resume point: a change on Plex with an old timestamp still wins and goes to Jellyfin', async () => {
+    S.plex.onno['11'] = { offset: 2400000, at: 1700000500 }; // Plex does not always update lastViewedAt
+    await runSync();
+    assert.equal((await stateOf(onno, 'movie', 27205)).resume.position_ms, 2400000);
+    assert.equal(S.jf.u1.jm1.pos, 2400000 * 10000);
+  });
+
+  await step('resume point: a change on Jellyfin goes to Plex', async () => {
+    S.jf.u1.jm1 = { pos: 3000000 * 10000, last: new Date().toISOString() };
+    await runSync();
+    assert.equal((await stateOf(onno, 'movie', 27205)).resume.position_ms, 3000000);
+    assert.equal(S.plex.onno['11'].offset, 3000000);
+  });
+
+  /* ------------------------------ writing back after an action ------------------------------ */
+
+  await step('movie unwatched and watched again: both servers follow, with the chosen date', async () => {
+    let r = await onno.post('/api/watched', { type: 'movie', tmdb_id: 603, watched: false });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.state.status, 'unseen');
+    assert.equal(r.data.writeback.queued, 2);
+    assert.deepEqual(r.data.writeback.failed, []);
+    assert.equal(plexWatched('onno', '10'), false);
+    assert.equal(jfPlayed('u1', 'jm2'), false);
+    r = await onno.post('/api/watched', { type: 'movie', tmdb_id: 603, watched: true, watched_at: '2020-02-03T20:15:00Z' });
+    assert.equal(r.data.state.status, 'seen');
+    assert.ok(plexWatched('onno', '10') && jfPlayed('u1', 'jm2'));
+    assert.equal(S.jfPlayedDates['u1:jm2'], '2020-02-03T20:15:00.000Z');
+    const exp = (await onno.get('/api/export')).data;
+    assert.equal(exp.watched.find((w) => w.title === 'The Matrix').watched_at, '2020-02-03T20:15:00Z');
+  });
+
+  await step('season, episode and whole series: only the difference is written, specials are left alone', async () => {
+    let r = await onno.post('/api/watched', { type: 'tv', tmdb_id: 1399, season: 1, watched: true });
+    assert.equal(r.data.state.status, 'seen', '4 of 4 aired episodes');
+    assert.equal(r.data.state.resume, null, 'the half-watched S1E3 is now finished');
+    assert.ok(plexWatched('onno', '2013') && jfPlayed('u1', 'je13'));
+    assert.equal(S.plex.onno['2013'].offset, undefined);
+    assert.equal(S.jf.u1.je13.pos ?? 0, 0);
+
+    r = await onno.post('/api/watched', { type: 'tv', tmdb_id: 1399, season: 1, episode: 2, watched: false });
+    assert.equal(r.data.state.status, 'partial');
+    assert.equal(plexWatched('onno', '2012'), false);
+    assert.equal(jfPlayed('u1', 'je12'), false);
+    assert.ok(plexWatched('onno', '2011'), 'the other episodes stay as they were');
+
+    r = await onno.post('/api/watched', { type: 'tv', tmdb_id: 1399, watched: false });
+    assert.equal(r.data.state.watched_count, 0);
+    for (const ref of ['2011', '2013', '2021']) assert.equal(plexWatched('onno', ref), false, ref);
+    for (const id of ['je11', 'je13', 'je21']) assert.equal(jfPlayed('u1', id), false, id);
+    assert.ok(plexWatched('onno', '2001'), 'the special was not in the app and is left alone');
+
+    r = await onno.post('/api/watched', { type: 'tv', tmdb_id: 1399, watched: true });
+    assert.equal(r.data.state.watched_count, 4, 'only aired episodes');
+    assert.equal(r.data.state.status, 'seen');
+    for (const ref of ['2011', '2012', '2013', '2021']) assert.ok(plexWatched('onno', ref), ref);
+    for (const id of ['je11', 'je12', 'je13', 'je21']) assert.ok(jfPlayed('u1', id), id);
+  });
+
+  await step('setting and wiping a resume point through the API arrives at both servers', async () => {
+    let r = await onno.post('/api/progress', { type: 'movie', tmdb_id: 27205, position_seconds: 2700 });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.state.resume.position_ms, 2700000);
+    assert.equal(S.plex.onno['11'].offset, 2700000);
+    assert.equal(S.jf.u1.jm1.pos, 2700000 * 10000);
+
+    assert.equal((await onno.post('/api/progress', { type: 'movie', tmdb_id: 603, position_seconds: 60 })).status, 409, 'a movie that has already been watched cannot get a resume point');
+    assert.equal((await onno.post('/api/progress', { type: 'movie', tmdb_id: 27205, position_ms: -5 })).status, 400);
+    assert.equal((await onno.post('/api/progress', { type: 'tv', tmdb_id: 1399, position_seconds: 60 })).status, 400, 'a series needs a season and episode');
+
+    r = await onno.post('/api/progress', { type: 'movie', tmdb_id: 27205, position_ms: 0 });
+    assert.equal(r.data.state.resume, null);
+    assert.equal(S.plex.onno['11']?.offset, undefined);
+    assert.equal(S.jf.u1.jm1.pos ?? 0, 0);
+    assert.equal((await onno.get('/api/export')).data.progress.length, 0, 'the cleaned-up resume point is nowhere any more');
+    await runSync();
+    assert.equal((await stateOf(onno, 'movie', 27205)).resume, null, 'a next sync does not bring it back');
+  });
+
+  await step('if Plex briefly does not write: the change stays, is not rolled back and still arrives later', async () => {
+    S.plexWriteDown = true;
+    let r = await onno.post('/api/watched', { type: 'movie', tmdb_id: 603, watched: false });
+    assert.equal(r.data.state.status, 'unseen');
+    assert.equal(r.data.writeback.failed.length, 1);
+    assert.equal(r.data.writeback.failed[0].server, 'plex');
+    assert.match(r.data.writeback.failed[0].error, /^Plex:/);
+    assert.ok(r.data.writeback.pending >= 1);
+    assert.equal(jfPlayed('u1', 'jm2'), false, 'Jellyfin has been updated');
+    assert.ok(plexWatched('onno', '10'), 'Plex not yet');
+
+    let s = await runSync();
+    assert.equal(s.sources.writeback.ok, false);
+    assert.match(s.sources.writeback.message, /Plex/);
+    assert.ok(s.writeback.pending >= 1 && s.writeback.failing >= 1);
+    assert.equal((await stateOf(onno, 'movie', 603)).status, 'unseen', 'the sync does not bring "watched" back from Plex');
+
+    S.plexWriteDown = false;
+    s = await runSync();
+    assert.equal(s.sources.writeback.ok, true, s.sources.writeback.message);
+    assert.equal(s.writeback.pending, 0);
+    assert.equal(plexWatched('onno', '10'), false, 'now Plex has been updated too');
+    assert.equal((await stateOf(onno, 'movie', 603)).status, 'unseen');
+    await onno.post('/api/watched', { type: 'movie', tmdb_id: 603, watched: true });
+  });
+
+  await step('Jellyfin with old or new addresses: the app switches by itself', async () => {
+    S.jfLegacy = true; // like Jellyfin 10.8
+    S.jfCalls.length = 0;
+    let r = await onno.post('/api/watched', { type: 'movie', tmdb_id: 603, watched: false });
+    assert.deepEqual(r.data.writeback.failed, []);
+    assert.equal(jfPlayed('u1', 'jm2'), false);
+    assert.ok(S.jfCalls.some((c) => c === 'DELETE /Users/u1/PlayedItems/jm2'), S.jfCalls.join(' | '));
+    S.jfLegacy = false; // Jellyfin has been updated
+    r = await onno.post('/api/watched', { type: 'movie', tmdb_id: 603, watched: true });
+    assert.deepEqual(r.data.writeback.failed, [], JSON.stringify(r.data.writeback));
+    assert.ok(jfPlayed('u1', 'jm2'));
+  });
+
+  await step('if Jellyfin is off the sync says so, and the rest keeps working', async () => {
+    S.jellyfinDown = true;
+    const s = await runSync();
+    assert.equal(s.sources.jellyfin.ok, false);
+    assert.match(s.sources.jellyfin.message, /500/);
+    assert.equal(s.sources.watch.ok, false);
+    assert.match(s.sources.watch.message, /Jellyfin/);
+    assert.equal(s.sources.plex.ok, true);
+    assert.equal((await stateOf(onno, 'movie', 603)).in_jellyfin, true, 'the Jellyfin library is not wiped on an error');
+    S.jellyfinDown = false;
+    const ok = await runSync();
+    assert.equal(ok.sources.watch.ok, true, ok.sources.watch.message);
+  });
+
+  /* ------------------------------ other functions, now per user ------------------------------ */
+
+  await step('watchlist is per user', async () => {
+    let r = await anna.post('/api/watchlist', { type: 'movie', tmdb_id: 7777, on: true });
+    assert.equal(r.data.state.watchlist, true);
+    assert.equal((await anna.get('/api/library?list=watchlist')).data.total, 1);
+    assert.equal((await onno.get('/api/library?list=watchlist')).data.total, 0, "Onno does not see Anna's watchlist");
+    assert.equal((await stateOf(onno, 'movie', 7777)).watchlist, false);
+    r = await onno.post('/api/watchlist', { type: 'movie', tmdb_id: 603, on: true });
+    assert.equal(r.data.state.watchlist, true);
+    r = await onno.post('/api/watchlist', { type: 'movie', tmdb_id: 603, on: false });
+    assert.equal(r.data.state.watchlist, false);
+  });
+
+  await step('episodes, seasons and resume points in the season list', async () => {
+    const tv = (await onno.get('/api/title/tv/1399')).data;
+    assert.deepEqual(tv.seasons.map((s) => [s.number, s.watched, s.episode_count]), [[1, 3, 3], [2, 1, 2], [3, 0, 2]]);
+    const s2 = (await onno.get('/api/season/1399/2')).data.episodes;
+    assert.deepEqual(s2.map((e) => [e.watched, e.aired]), [[true, true], [false, false]]);
+    assert.deepEqual((await anna.get('/api/season/1399/1')).data.episodes.map((e) => e.watched), [false, false, false]);
+    await onno.post('/api/progress', { type: 'tv', tmdb_id: 1399, season: 2, episode: 2, position_seconds: 900 });
+    assert.equal((await onno.get('/api/season/1399/2')).data.episodes[1].resume.position_ms, 900000);
+    await onno.post('/api/progress', { type: 'tv', tmdb_id: 1399, season: 2, episode: 2, position_ms: 0 });
+    assert.equal((await onno.get('/api/season/1399/2')).data.episodes[1].resume, null);
+  });
+
+  await step('Discover: not interested is per user, can be undone, and does not close the watchlist and Discover at the same time', async () => {
+    // Inception is in the library (Jellyfin), Onno is in the middle of it and Anna watched all of it: processed for both, so not in
+    // Discover. Only "New Movie" is new for both.
+    const dismiss = (who, id, on, type = 'movie') => who.post('/api/dismiss', { type, tmdb_id: id, on });
+    let r = (await onno.get('/api/discover?kind=movies')).data;
+    assert.deepEqual(r.results.map((x) => x.tmdb_id), [4242], 'Inception is already processed');
+    assert.deepEqual((await anna.get('/api/discover?kind=movies')).data.results.map((x) => x.tmdb_id), [4242]);
+    assert.equal((await dismiss(onno, 4242, true)).data.state.dismissed, true);
+    r = (await onno.get('/api/discover?kind=movies')).data;
+    assert.equal(r.results.length, 0, 'hidden title no longer appears in Discover');
+    assert.equal(r.more, false, 'the server itself kept looking up to the limit and found nothing new');
+    assert.equal((await stateOf(anna, 'movie', 4242)).dismissed, false, 'another user keeps it');
+    assert.equal((await anna.get('/api/discover?kind=movies')).data.results.length, 1);
+    const list = (await onno.get('/api/discover?kind=dismissed')).data.results;
+    assert.deepEqual(list.map((x) => [x.tmdb_id, x.title, x.state.dismissed]), [[4242, 'New Movie', true]]);
+    assert.equal((await anna.get('/api/discover?kind=dismissed')).data.results.length, 0);
+    assert.equal((await onno.get('/api/search?q=matrix')).data.results.length, 2, 'searching keeps finding everything');
+    // Putting it on the watchlist takes it out of "not interested", and the other way round. A title on your watchlist is processed.
+    await onno.post('/api/watchlist', { type: 'movie', tmdb_id: 4242, on: true });
+    assert.equal((await stateOf(onno, 'movie', 4242)).dismissed, false);
+    assert.equal((await onno.get('/api/discover?kind=movies')).data.results.length, 0, 'on your watchlist: processed');
+    assert.equal((await dismiss(onno, 4242, true)).data.state.watchlist, false);
+    await dismiss(onno, 4242, false);
+    assert.equal((await onno.get('/api/discover?kind=movies')).data.results.length, 1, 'putting back works');
+    assert.equal((await dismiss(onno, 4242, false)).status, 200, 'putting back twice is not an error');
+    // A title in a list of your own is processed as well.
+    const lst = (await onno.post('/api/lists', { name: 'Discover test' })).data.list;
+    await onno.post(`/api/lists/${lst.id}/items`, { type: 'movie', tmdb_id: 4242, on: true });
+    assert.equal((await onno.get('/api/discover?kind=movies')).data.results.length, 0, 'in a list of your own: processed');
+    await onno.del(`/api/lists/${lst.id}`);
+    assert.equal((await onno.get('/api/discover?kind=movies')).data.results.length, 1, 'list gone: new again');
+    assert.equal((await onno.post('/api/dismiss', { type: 'film', tmdb_id: 1 })).status, 400);
+  });
+
+  await step('trailer: the best YouTube video, in the right language, without unsafe keys', async () => {
+    const m = (await onno.get('/api/title/movie/603')).data;
+    assert.equal(m.trailer.key, 'nlTrailer001', 'the trailer in the configured language beats the English one; clips, Vimeo and strange keys do not count');
+    assert.equal(m.trailer.url, 'https://www.youtube.com/watch?v=nlTrailer001');
+    assert.equal(S.videoLang, 'nl,en,null', 'TMDB gets the languages in which we want videos');
+    const tv = (await onno.get('/api/title/tv/1399')).data;
+    assert.equal(tv.trailer.type, 'Teaser', 'without a trailer it falls back on a teaser');
+    assert.equal((await onno.get('/api/title/movie/155')).data.trailer, null);
+  });
+
+  await step('description: English fallback with a label, and the episode gets its own description', async () => {
+    const nl = (await onno.get('/api/title/movie/603')).data;
+    assert.equal(nl.overview, 'Over The Matrix');
+    assert.equal(nl.overview_lang, null);
+    const en = (await onno.get('/api/title/movie/155')).data;
+    assert.equal(en.overview, 'About The Dark Knight');
+    assert.equal(en.overview_lang, 'en');
+    const eps = (await onno.get('/api/season/1399/1')).data.episodes;
+    assert.deepEqual(eps.map((e) => [e.overview, e.overview_lang]), [1, 2, 3].map((n) => [`Samenvatting van aflevering ${n}`, null]));
+    const bb = (await onno.get('/api/season/1396/1')).data.episodes;
+    assert.deepEqual(bb.map((e) => [e.overview, e.overview_lang]), [1, 2].map((n) => [`Summary of episode ${n}`, 'en']));
+    const src = (await onno.get('/api/sources/tv/1399?season=1&episode=2')).data;
+    assert.equal(src.target.overview, 'Samenvatting van aflevering 2', 'the Watch panel can describe the episode');
+    assert.equal(src.target.overview_lang, null);
+  });
+
+  await step('recap: only what you watched, the last episodes, and a search for a recap video', async () => {
+    const none = (await anna.get('/api/recap/1399')).data;
+    assert.equal(none.up_to, null);
+    assert.deepEqual(none.episodes, []);
+    assert.equal(none.video_url, null);
+    await anna.post('/api/watched', { type: 'tv', tmdb_id: 1396, season: 1, episode: 1, watched: true });
+    let r = (await anna.get('/api/recap/1396')).data;
+    assert.equal(r.up_to.code, 'S01E01');
+    assert.deepEqual(r.episodes.map((e) => e.code), ['S01E01']);
+    await anna.post('/api/watched', { type: 'tv', tmdb_id: 1396, season: 1, episode: 2, watched: true });
+    r = (await anna.get('/api/recap/1396')).data;
+    assert.deepEqual(r.episodes.map((e) => [e.code, e.overview, e.overview_lang]), [['S01E01', 'Summary of episode 1', 'en'], ['S01E02', 'Summary of episode 2', 'en']]);
+    const u = new URL(r.video_url);
+    assert.equal(u.hostname, 'www.youtube.com');
+    assert.equal(u.searchParams.get('search_query'), 'Breaking Bad season 1 recap');
+    // Only watched: a finished episode 2 without episode 1 does not count episode 1.
+    await anna.post('/api/watched', { type: 'tv', tmdb_id: 1396, season: 1, episode: 1, watched: false });
+    r = (await anna.get('/api/recap/1396')).data;
+    assert.deepEqual(r.episodes.map((e) => e.code), ['S01E02']);
+    await anna.post('/api/watched', { type: 'tv', tmdb_id: 1396, season: 1, episode: 2, watched: false });
+    assert.equal((await anna.get('/api/recap/1396')).data.up_to, null, 'everything unwatched again');
+    assert.equal((await anna.get('/api/recap/abc')).status, 404);
+  });
+
+  await step('adding to Radarr and Sonarr', async () => {
+    let r = await onno.post('/api/add', { type: 'movie', tmdb_id: 155 });
+    assert.equal(r.status, 409);
+    assert.match(r.data.error, /Already in Radarr/);
+    r = await onno.post('/api/add', { type: 'movie', tmdb_id: 27205 });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const post = S.radarrPosts.at(-1);
+    assert.equal(post.tmdbId, 27205);
+    assert.equal(post.qualityProfileId, 4);
+    assert.equal(post.rootFolderPath, '/movies');
+    assert.equal(post.addOptions.searchForMovie, true);
+    assert.equal('id' in post, false);
+    r = await onno.post('/api/add', { type: 'tv', tmdb_id: 1399 });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const sp = S.sonarrPosts.at(-1);
+    assert.equal(sp.tvdbId, 121361);
+    assert.equal(sp.addOptions.monitor, 'all');
+    assert.equal('languageProfileId' in sp, false);
+    assert.equal((await anna.post('/api/add', { type: 'tv', tmdb_id: 1399 })).status, 403, 'a new account may not request');
+    assert.equal((await app.put(`/api/users/${ANNA}`, { can_request: true })).status, 200);
+    assert.equal((await anna.post('/api/add', { type: 'tv', tmdb_id: 1399 })).status, 409, 'Sonarr applies to everyone');
+    assert.equal((await onno.post('/api/add', { type: 'tv', tmdb_id: 555 })).status, 422);
+    r = await onno.post('/api/add', { type: 'movie', tmdb_id: 9999 });
+    assert.equal(r.status, 400);
+    assert.match(r.data.error, /Root folder does not exist/);
+  });
+
+  /* ------------------------------ calendar and streaming services ------------------------------ */
+
+  await step('detail shows streaming services per country (only NL, UK, US) and the original channel', async () => {
+    const tv = (await onno.get('/api/title/tv/1399')).data;
+    assert.deepEqual(tv.networks, ['HBO']);
+    assert.deepEqual(Object.keys(tv.providers).sort(), ['GB', 'NL', 'US'], 'Germany falls outside the three countries');
+    assert.equal(tv.providers.NL.flatrate[0].name, 'Max');
+    assert.equal(tv.providers.GB.flatrate[0].name, 'NOW');
+    assert.equal(tv.next_episode.season, 2);
+    assert.equal(tv.next_episode.air_date, day(5));
+    const m = (await onno.get('/api/title/movie/603')).data;
+    assert.equal(m.providers.US.rent[0].name, 'Apple TV', 'renting and buying are also there');
+    assert.equal(m.providers.NL.flatrate[0].name, 'Netflix');
+    const inc = (await onno.get('/api/title/movie/27205')).data;
+    assert.deepEqual(inc.release_dates.map((r) => `${r.region}:${r.kind}`).sort(), ['GB:digital', 'NL:cinema', 'NL:digital', 'US:digital']);
+  });
+
+  await step('sources: Plex, Jellyfin and streaming services for a movie', async () => {
+    const r = await onno.get('/api/sources/movie/603');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const s = r.data;
+    assert.equal(s.title, 'The Matrix');
+    assert.equal(s.target, null);
+    assert.equal(s.plex.exact, true);
+    assert.equal(s.plex.app.package, 'com.plexapp.android');
+    assert.equal(s.plex.app.uri, 'plex://server://mach123/com.plexapp.plugins.library/library/metadata/10?autoPlay=1');
+    assert.equal(s.plex.app.extras['android.intent.extra.START_PLAYBACK'], true);
+    assert.equal(s.plex.web_url, `${mocks.urls.plex}/web/index.html#!/server/mach123/details?key=%2Flibrary%2Fmetadata%2F10`);
+    assert.equal(s.jellyfin.exact, true);
+    assert.equal(s.jellyfin.app.package, 'org.jellyfin.mobile');
+    assert.equal(s.jellyfin.app.uri, null);
+    assert.equal(s.jellyfin.web_url, `${mocks.urls.jellyfin}/web/index.html#/details?id=jm2&serverId=jfserver1`);
+    assert.deepEqual(s.streaming.map((x) => x.region), ['NL', 'GB', 'US'], 'volgorde NL, VK, VS; Duitsland valt weg');
+    const nl = s.streaming[0].items[0];
+    assert.equal(nl.name, 'Netflix');
+    assert.deepEqual(nl.packages, ['com.netflix.mediaclient']);
+    assert.equal(nl.search_url, 'https://www.netflix.com/search?q=The%20Matrix');
+    assert.equal(s.streaming[0].link, null, 'a link that does not start with https is not taken over');
+    const us = s.streaming[2].items;
+    assert.deepEqual(us.map((x) => [x.name, x.kinds.join('+')]), [['Apple TV', 'rent'], ['Max', 'flatrate']].sort((a, b) => us.findIndex((x) => x.name === a[0]) - us.findIndex((x) => x.name === b[0])));
+    assert.deepEqual(us.find((x) => x.name === 'Max').packages, ['com.wbd.stream', 'com.hbo.hbonow']);
+    assert.deepEqual(us.find((x) => x.name === 'Apple TV').packages, [], 'unknown app: the Android app looks it up by name itself');
+    const blob = JSON.stringify(r.data);
+    for (const secret of [KEYS.plex, KEYS.plexAnna, KEYS.jellyfin]) assert.equal(blob.includes(secret), false, 'no tokens in the answer');
+  });
+
+  await step('sources: a movie that is nowhere gives only streaming services', async () => {
+    const s = (await onno.get('/api/sources/movie/155')).data;
+    assert.equal(s.plex, null);
+    assert.equal(s.jellyfin, null);
+    assert.deepEqual(s.streaming, []);
+  });
+
+  await step('sources: a series picks the next episode and opens exactly that', async () => {
+    // Anna has watched nothing: episode 1, and her own Plex token is used.
+    S.plexCalls.length = 0;
+    let s = (await anna.get('/api/sources/tv/1399')).data;
+    assert.deepEqual([s.target.season, s.target.episode, s.target.reason, s.target.code], [1, 1, 'first', 'S01E01']);
+    assert.equal(s.label, 'Game of Thrones S01E01');
+    assert.equal(s.plex.app.uri, 'plex://server://mach123/com.plexapp.plugins.library/library/metadata/2011?autoPlay=1');
+    assert.match(s.jellyfin.web_url, /details\?id=je11&serverId=jfserver1$/);
+    assert.ok(S.plexCalls.some((c) => c.who === 'anna' && c.path === '/library/metadata/20/allLeaves'), 'Anna searches with her own token');
+
+    // After episode 1 it is episode 2's turn.
+    await anna.post('/api/watched', { type: 'tv', tmdb_id: 1399, season: 1, episode: 1, watched: true });
+    s = (await anna.get('/api/sources/tv/1399')).data;
+    assert.deepEqual([s.target.season, s.target.episode, s.target.reason], [1, 2, 'next']);
+    assert.match(s.plex.app.uri, /metadata\/2012\?autoPlay=1$/);
+
+    // A resume point wins, and the player gets the position along.
+    await anna.post('/api/progress', { type: 'tv', tmdb_id: 1399, season: 1, episode: 3, position_seconds: 600 });
+    s = (await anna.get('/api/sources/tv/1399')).data;
+    assert.deepEqual([s.target.season, s.target.episode, s.target.reason], [1, 3, 'resume']);
+    assert.match(s.plex.app.uri, /metadata\/2013\?autoPlay=1&viewOffset=600000$/);
+
+    // Choosing an episode yourself is also possible, with or without a resume point.
+    s = (await anna.get('/api/sources/tv/1399?season=1&episode=2')).data;
+    assert.deepEqual([s.target.season, s.target.episode, s.target.reason, s.target.name], [1, 2, 'chosen', 'Episode 2']);
+    assert.doesNotMatch(s.plex.app.uri, /viewOffset/);
+    await anna.post('/api/progress', { type: 'tv', tmdb_id: 1399, season: 1, episode: 3, position_ms: 0 });
+  });
+
+  await step('sources: an episode that is not on the server falls back on the series page', async () => {
+    // Onno has watched season 1 and episode 1 of season 2; S02E02 has not aired yet and is not in Plex or Jellyfin.
+    const s = (await onno.get('/api/sources/tv/1399')).data;
+    assert.deepEqual([s.target.season, s.target.episode], [2, 2]);
+    assert.equal(s.target.aired, false);
+    assert.match(s.note, /has not aired yet/);
+    assert.equal(s.plex.exact, false);
+    assert.equal(s.plex.app.uri, 'plex://server://mach123/com.plexapp.plugins.library/library/metadata/20');
+    assert.equal(s.plex.app.extras['android.intent.extra.START_PLAYBACK'], false);
+    assert.match(s.jellyfin.web_url, /details\?id=js1&/);
+    assert.equal(s.jellyfin.exact, false);
+  });
+
+  await step('sources: if Plex does not respond Jellyfin and the streaming services keep working, and it recovers by itself', async () => {
+    // A fresh installation, so that nothing from earlier requests is in memory.
+    const b = await startApp(fullEnv);
+    assert.equal((await b.post('/api/sync', {})).status, 200);
+    for (let i = 0; i < 300 && (await b.get('/api/sync')).data.running; i++) await new Promise((r) => setTimeout(r, 100));
+    S.plexIdentityDown = true;
+    let s = (await b.get('/api/sources/movie/603')).data;
+    assert.match(s.plex.error, /Plex unreachable/);
+    assert.equal(s.jellyfin.exact, true);
+    assert.ok(s.streaming.length);
+    S.plexIdentityDown = false;
+    s = (await b.get('/api/sources/movie/603')).data;
+    assert.equal(s.plex.exact, true, 'a failed attempt does not stay in memory');
+    await b.stop();
+  });
+
+  await step('sources: invalid input gives proper errors', async () => {
+    assert.equal((await onno.get('/api/sources/tv/1399?season=1')).status, 400);
+    assert.equal((await onno.get('/api/sources/tv/1399?episode=2')).status, 400);
+    assert.equal((await onno.get('/api/sources/book/1')).status, 400);
+    assert.equal((await onno.get('/api/sources/movie/abc')).status, 404);
+  });
+
+  await step('calendar for Onno: new season, next episode and movies, with services per country', async () => {
+    const cal = (await onno.get('/api/calendar')).data;
+    assert.equal(cal.scope, 'mine');
+    const entries = cal.items.map((e) => `${e.date}|${e.title}|${e.kind}|${e.season ?? ''}|${e.regions.join('+')}`);
+    assert.deepEqual(entries, [
+      `${day(5)}|Game of Thrones|episode|2|`,
+      `${day(9)}|Inception|digital||US`,
+      `${day(10)}|Inception|digital||NL+GB`,
+      `${day(40)}|Game of Thrones|season|3|`,
+    ], entries.join('\n'));
+    const got = cal.items.find((e) => e.kind === 'season');
+    assert.deepEqual(got.networks, ['HBO']);
+    assert.deepEqual(got.services.map((s) => [s.name, s.regions.join('+')]), [['Max', 'NL+US'], ['NOW', 'GB']], 'Max in two countries comes first');
+    assert.equal(got.episode, 1);
+    assert.equal(cal.items.some((e) => e.title === 'Toekomstfilm'), false, "Anna's watchlist does not count for Onno");
+    assert.equal(cal.items.some((e) => e.regions.includes('DE')), false);
+    assert.equal(cal.items.some((e) => e.kind === 'cinema'), false, 'the cinema release of 100 days ago is too old');
+    assert.equal((await onno.get('/api/calendar?type=movie')).data.items.every((e) => e.type === 'movie'), true);
+    assert.equal((await onno.get('/api/calendar?type=tv')).data.items.length, 2);
+    assert.equal((await onno.get(`/api/calendar?from=${day(6)}&to=${day(12)}`)).data.items.length, 2);
+    assert.equal((await onno.get('/api/calendar?from=tomorrow')).status, 400);
+  });
+
+  await step('calendar for Anna and the library view', async () => {
+    // Anna: her own watchlist, plus what Sonarr/Radarr follows for the whole household (that was added above).
+    const mine = (await anna.get('/api/calendar')).data.items.map((e) => `${e.title}|${e.kind}|${e.regions.join('+')}`);
+    assert.deepEqual(mine.sort(), [
+      'Game of Thrones|episode|', 'Game of Thrones|season|', 'Inception|digital|NL+GB', 'Inception|digital|US',
+      'Toekomstfilm|cinema|NL', 'Toekomstfilm|digital|GB', 'Toekomstfilm|digital|NL+US',
+    ]);
+    assert.equal((await anna.get('/api/calendar?type=tv')).data.items.length, 2, 'Sonarr applies to everyone');
+    const all = (await onno.get('/api/calendar?scope=all')).data.items;
+    assert.ok(all.some((e) => e.title === 'Toekomstfilm'), 'everything that is on a watchlist is in "all"');
+    assert.ok(all.some((e) => e.title === 'Game of Thrones'));
+    const movie = (await anna.get('/api/calendar')).data.items.find((e) => e.kind === 'digital' && e.regions.includes('NL'));
+    assert.deepEqual(movie.services, [], 'no service known yet');
+  });
+
+  await step('cinema only for the Netherlands, in the calendar and in the details', async () => {
+    const m = (await onno.get('/api/title/movie/7777')).data;
+    assert.deepEqual(m.release_dates.map((r) => `${r.region}:${r.kind}`).sort(), ['GB:digital', 'NL:cinema', 'NL:digital', 'US:digital'], 'GB and US cinema drop out, digital stays');
+    const rows = (await anna.get('/api/calendar')).data.items.filter((e) => e.title === 'Toekomstfilm' && e.kind === 'cinema');
+    assert.deepEqual(rows.map((e) => e.regions.join('+')), ['NL']);
+    // Rows that came into the database earlier (before this change) do not count either.
+    const db = new DatabaseSync(path.join(app.dir, DB_FILE));
+    try {
+      db.prepare("INSERT OR REPLACE INTO releases(type, tmdb_id, kind, region, season, episode, date) VALUES('movie', 7777, 'cinema', 'GB', 0, 0, ?)").run(day(7));
+    } finally {
+      db.close();
+    }
+    const after = (await anna.get('/api/calendar')).data.items.filter((e) => e.title === 'Toekomstfilm' && e.kind === 'cinema');
+    assert.deepEqual(after.map((e) => e.regions.join('+')), ['NL'], 'an old GB row in the database is ignored');
+  });
+
+  await step('actors: in credit order, at most 12, photo is optional', async () => {
+    for (const url of ['/api/title/movie/603', '/api/title/tv/1399']) {
+      const d = (await onno.get(url)).data;
+      assert.equal(d.cast.length, 12, url);
+      assert.equal(d.cast[0].name, 'Actor 14', 'order 0 comes first');
+      assert.equal(d.cast[0].photo, '/a14.jpg');
+      assert.equal(d.cast[0].character, 'Role 14');
+      assert.deepEqual(Object.keys(d.cast[0]).sort(), ['character', 'id', 'name', 'photo']);
+      const without = d.cast.find((c) => c.name === 'Actor 3');
+      assert.equal(without.photo, null, 'no photo at TMDB: null');
+    }
+  });
+
+  await step("logos: choosing, showing, replacing and removing, with a check on file type and size", async () => {
+    assert.deepEqual((await onno.get('/api/logos')).data.names, ['imdb', 'rottentomatoes', 'metacritic', 'kodi']);
+    assert.equal((await onno.get('/api/logos')).data.logos.kodi, null);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>';
+    let r = await onno.put('/api/logos/kodi', { ext: 'svg', data: Buffer.from(svg).toString('base64') });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.logos.kodi, /^\/logos\/kodi\.svg\?v=/);
+    const file = await fetch(app.base + r.data.logos.kodi.split('?')[0]);
+    assert.equal(file.status, 200);
+    assert.equal(file.headers.get('content-type'), 'image/svg+xml');
+    assert.match(file.headers.get('content-security-policy'), /sandbox/, 'an svg must not run scripts when someone opens the address');
+    assert.equal(await file.text(), svg);
+    assert.equal((await onno.put('/api/logos/kodi', { ext: 'png', data: Buffer.from(svg).toString('base64') })).status, 400, 'no png: rejected');
+    assert.equal((await onno.put('/api/logos/kodi', { ext: 'svg', data: Buffer.from('<html><script>alert(1)</script></html>').toString('base64') })).status, 400);
+    assert.equal((await onno.put('/api/logos/kodi', { ext: 'gif', data: 'R0lGODlh' })).status, 400);
+    assert.equal((await onno.put('/api/logos/kodi', { ext: 'svg', data: '' })).status, 400);
+    assert.equal((await onno.put('/api/logos/kodi', { ext: 'svg', data: Buffer.from(svg + ' '.repeat(310 * 1024)).toString('base64') })).status, 413);
+    assert.equal((await onno.put('/api/logos/pietje', { ext: 'svg', data: Buffer.from(svg).toString('base64') })).status, 404, 'only the four known names');
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
+    r = await onno.put('/api/logos/kodi', { ext: 'png', data: png.toString('base64') });
+    assert.equal(r.status, 200);
+    assert.match(r.data.logos.kodi, /kodi\.png/, 'replaced: one logo per service');
+    assert.equal((await fetch(`${app.base}/logos/kodi.svg`)).status, 404, 'the old file is gone');
+    assert.equal((await fetch(`${app.base}/logos/../${DB_FILE}`)).status, 404);
+    assert.equal((await fetch(`${app.base}/logos/kodi.png`)).headers.get('content-type'), 'image/png');
+    assert.deepEqual(fs.readdirSync(path.join(app.dir, 'logos')), ['kodi.png']);
+    r = await onno.del('/api/logos/kodi');
+    assert.equal(r.status, 200);
+    assert.equal(r.data.logos.kodi, null);
+    assert.equal((await fetch(`${app.base}/logos/kodi.png`)).status, 404);
+  });
+
+  await step('sync: a failed TMDB request shows the reason; an unknown number (404) is a message, not a fault', async () => {
+    const dbFile = path.join(app.dir, DB_FILE);
+    const put = (sql) => {
+      const d = new DatabaseSync(dbFile);
+      try { d.exec(sql); } finally { d.close(); }
+    };
+    // 66666: TMDB gives a server error (500). 55555: TMDB does not know the number (404).
+    put("INSERT OR REPLACE INTO library(type, tmdb_id, source, ext_id, added_at, seen_at) VALUES('movie', 66666, 'plex', 'x', 1, 1), ('movie', 55555, 'plex', 'y', 1, 1)");
+    try {
+      let s = await runSync(['writeback']);
+      assert.equal(s.sources.tmdb.ok, false);
+      assert.match(s.sources.tmdb.message, /^1 of 2 titles not fetched: 1× HTTP 500 .*\(for example movie 66666\)/, s.sources.tmdb.message);
+      assert.match(s.sources.tmdb.message, /1 title no longer exists at TMDB \(404\).*movie 55555/, 'the unknown number is there too');
+      put("DELETE FROM library WHERE tmdb_id = 66666");
+      s = await runSync(['writeback']);
+      assert.equal(s.sources.tmdb.ok, true, 'only a 404: no fault');
+      assert.match(s.sources.tmdb.message, /0 titles updated\. 1 title no longer exists at TMDB \(404\)/, s.sources.tmdb.message);
+    } finally {
+      put("DELETE FROM library WHERE tmdb_id IN (66666, 55555)");
+    }
+  });
+
+  /* ------------------------------ deleting users ------------------------------ */
+
+  await step('deleting a user takes their data along and the queue stays clean', async () => {
+    const oudeAnna = app.as(ANNA);
+    assert.equal((await oudeAnna.get('/api/library')).status, 200, 'Anna can still log in');
+    assert.equal((await oudeAnna.del(`/api/users/${ANNA}`)).status, 403, 'an ordinary user may not delete users');
+    assert.equal((await app.del(`/api/users/${ANNA}`)).status, 200);
+    assert.equal((await oudeAnna.get('/api/library')).status, 401, 'Anna no longer exists: her session is gone');
+    const again = (await app.post('/api/users', { name: 'Anna', plex_token: KEYS.plexAnna, jellyfin_user_id: 'u2' })).data;
+    const a2 = app.as(again.id);
+    assert.equal((await library(a2, '&status=seen')).total, 0, 'the old watch history is gone');
+    assert.equal((await a2.get('/api/library?list=watchlist')).data.total, 0);
+    assert.equal((await app.get('/api/sync')).data.writeback.pending, 0);
+    await app.del(`/api/users/${again.id}`);
+  });
+
+  /* ------------------------------ searching, validation, files ------------------------------ */
+
+  await step('searching and discovering show the status of the chosen user', async () => {
+    const s = (await onno.get('/api/search?q=matrix')).data;
+    assert.equal(s.results.length, 2, 'people are skipped');
+    assert.equal(s.results[0].state.status, 'seen');
+    assert.equal((await onno.get('/api/search?q=')).data.results.length, 0);
+    assert.equal((await onno.get('/api/search?q=bestaatniet')).data.results.length, 0);
+    // Discover leaves out what you already watched: Onno watched the Matrix and Game of Thrones completely.
+    assert.equal((await stateOf(onno, 'tv', 1399)).status, 'seen');
+    assert.deepEqual((await onno.get('/api/discover?kind=trending')).data.results, []);
+  });
+
+  await step('Discover leaves out watched, requested and not interested; Requested has a list of its own', async () => {
+    // Conditions: the Matrix is watched, The Dark Knight is requested at Radarr and not in yet, Inception is in progress.
+    assert.equal((await stateOf(onno, 'movie', 603)).status, 'seen');
+    assert.equal((await stateOf(onno, 'movie', 155)).wanted, true);
+    // TMDB answers are remembered; remove the old list of popular movies so that the faked pages apply.
+    const clearPopular = () => {
+      const c = new DatabaseSync(path.join(app.dir, DB_FILE));
+      c.exec("DELETE FROM cache WHERE key LIKE '/movie/popular%'");
+      c.close();
+    };
+    clearPopular();
+    S.popularPaged = true;
+    try {
+      // Page 1 consists only of hidden titles: the server looks at page 2 itself and says where it continues.
+      let r = (await onno.get('/api/discover?kind=movies&page=1')).data;
+      assert.deepEqual(r.results.map((x) => x.tmdb_id), [4242], 'Inception is in progress and is in Jellyfin: processed');
+      assert.equal(r.next, 4, 'page 3 was empty, so the server stopped there');
+      assert.equal(r.more, false);
+      // A new user watched nothing, but what is in the library or requested is processed for everyone.
+      const piet = await app.post('/api/users', { name: 'Piet' });
+      assert.equal(piet.status, 200, JSON.stringify(piet.data));
+      const fresh = (await app.as(piet.data.id).get('/api/discover?kind=movies&page=1')).data;
+      assert.deepEqual(fresh.results.map((x) => x.tmdb_id), [4242], 'Matrix and Inception are in the library, The Dark Knight is requested');
+      await app.del(`/api/users/${piet.data.id}`);
+      // Not interested counts too, and searching keeps showing everything.
+      await onno.post('/api/dismiss', { type: 'movie', tmdb_id: 4242, on: true });
+      r = (await onno.get('/api/discover?kind=movies&page=1')).data;
+      assert.equal(r.results.length, 0);
+      await onno.post('/api/dismiss', { type: 'movie', tmdb_id: 4242, on: false });
+      assert.equal((await onno.get('/api/search?q=matrix')).data.results.length, 2);
+    } finally {
+      S.popularPaged = false;
+      clearPopular();
+    }
+
+    // Requested: a list of its own, and no longer in the library (only if there is another reason).
+    const wanted = (await onno.get('/api/library?list=wanted')).data;
+    assert.deepEqual(wanted.items.map((i) => i.title).sort(), ['Breaking Bad', 'The Dark Knight']);
+    assert.ok(wanted.items.every((i) => i.state.wanted));
+    const inLib = (await library(onno)).items.map((i) => i.title);
+    assert.ok(!inLib.includes('The Dark Knight') && !inLib.includes('Breaking Bad'), 'requested is not in the library');
+    assert.ok(inLib.includes('The Matrix'));
+    assert.equal((await library(onno, '&status=wanted')).total, 2, 'the old filter still works for the API');
+    assert.equal((await onno.get('/api/library?list=wanted&type=movie')).data.total, 1);
+    // Whoever puts a requested title on their own watchlist sees it there, and still not in the library (which is only what you have at
+    // home).
+    await onno.post('/api/watchlist', { type: 'movie', tmdb_id: 155, on: true });
+    assert.ok((await onno.get('/api/library?list=watchlist')).data.items.some((i) => i.title === 'The Dark Knight'));
+    assert.ok(!(await library(onno)).items.some((i) => i.title === 'The Dark Knight'));
+    await onno.post('/api/watchlist', { type: 'movie', tmdb_id: 155, on: false });
+  });
+
+  await step('default lists: each list answers one question (watchlist, in progress, library, requested, watched)', async () => {
+    const b = await startApp(fullEnv);
+    try {
+      const sync = await b.post('/api/sync', {});
+      assert.equal(sync.status, 200);
+      for (let i = 0; i < 300; i++) {
+        if (!(await b.get('/api/sync')).data.running) break;
+        await new Promise((res) => setTimeout(res, 100));
+      }
+      const q = async (query) => (await b.get(`/api/library?limit=100&${query}`)).data;
+      const names = async (query) => (await q(query)).items.map((i) => i.title).sort();
+      const counts = async () => (await b.get('/api/library/counts')).data;
+
+      // What there is: the library is only what is at home; watched and in progress are in their own list.
+      assert.deepEqual(await names('list=library'), ['Game of Thrones', 'Inception', 'The Matrix']);
+      assert.deepEqual(await names(''), await names('list=library'), 'without list it is the library');
+      assert.deepEqual(await names('list=seen'), ['Game of Thrones', 'The Matrix']);
+      assert.deepEqual(await names('list=busy'), []);
+      assert.deepEqual(await names('list=watchlist'), []);
+      assert.deepEqual(await names('list=wanted'), ['Breaking Bad', 'The Dark Knight']);
+      const plexOnly = await q('source=plex');
+      assert.ok(plexOnly.total > 0 && plexOnly.items.every((i) => i.state.in_plex), 'filter by source');
+      assert.equal((await q('source=jellyfin')).items.every((i) => i.state.in_jellyfin), true);
+      assert.equal((await q('source=onzin')).total, (await q('')).total, 'an unknown source does not filter');
+
+      // In progress: a movie with a resume point.
+      await b.post('/api/progress', { type: 'movie', tmdb_id: 27205, position_ms: 600000, duration_ms: 8880000 });
+      assert.deepEqual(await names('list=busy'), ['Inception']);
+
+      // Watchlist: what you put on it yourself, also what you do not have at home yet. The library stays what it was.
+      await b.post('/api/watchlist', { type: 'movie', tmdb_id: 27205, on: true });
+      await b.post('/api/watchlist', { type: 'movie', tmdb_id: 155, on: true });
+      assert.deepEqual(await names('list=watchlist'), ['Inception', 'The Dark Knight']);
+      assert.deepEqual(await names('list=library'), ['Game of Thrones', 'Inception', 'The Matrix']);
+
+      // Watched after you put it on the list: it drops off. Marking it unwatched brings it back.
+      let r = await b.post('/api/watched', { type: 'movie', tmdb_id: 27205, watched: true });
+      assert.equal(r.data.state.status, 'seen');
+      assert.equal(r.data.state.watchlist, false, 'watched = no longer on your watchlist');
+      assert.deepEqual(await names('list=watchlist'), ['The Dark Knight']);
+      assert.deepEqual(await names('list=seen'), ['Game of Thrones', 'Inception', 'The Matrix']);
+      assert.deepEqual(await names('list=busy'), [], 'a finished movie is no longer in progress');
+      assert.equal((await b.get('/api/title/movie/27205')).data.state.watchlist, false);
+      r = await b.post('/api/watched', { type: 'movie', tmdb_id: 27205, watched: false });
+      assert.equal(r.data.state.watchlist, true, 'unwatched again: on your watchlist again');
+      assert.deepEqual(await names('list=watchlist'), ['Inception', 'The Dark Knight']);
+
+      // If you put a title you already watched on it afterwards, it is on there again (until you watch it again).
+      r = await b.post('/api/watchlist', { type: 'movie', tmdb_id: 603, on: true });
+      assert.equal(r.data.state.watchlist, true, 'watching again: it is on there again');
+      assert.ok((await names('list=watchlist')).includes('The Matrix'));
+      await b.post('/api/watched', { type: 'movie', tmdb_id: 603, watched: false });
+      await b.post('/api/watched', { type: 'movie', tmdb_id: 603, watched: true });
+      assert.ok(!(await names('list=watchlist')).includes('The Matrix'), 'and after watching again not any more');
+
+      // Requesting at Radarr or Sonarr also puts the title on your own watchlist; Requested stays for everyone.
+      r = await b.post('/api/add', { type: 'movie', tmdb_id: 4242 });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.match(r.data.message, /watchlist/);
+      assert.equal(r.data.state.watchlist, true);
+      assert.ok((await names('list=watchlist')).includes('New Movie'));
+      assert.ok((await names('list=wanted')).includes('New Movie'));
+      assert.ok(!(await names('list=library')).includes('New Movie'), 'requested is not at home yet');
+
+      // The counts agree with the lists themselves; another user has their own watchlist.
+      let c = await counts();
+      for (const [key, list] of [['watchlist', 'watchlist'], ['busy', 'busy'], ['library', 'library'], ['wanted', 'wanted'], ['seen', 'seen']]) {
+        assert.equal(c[key], (await q(`list=${list}`)).total, `count ${key}`);
+      }
+      assert.equal(c.dismissed, 0);
+      await b.post('/api/dismiss', { type: 'movie', tmdb_id: 4242, on: true });
+      assert.equal((await counts()).dismissed, 1);
+      assert.equal((await counts()).watchlist, c.watchlist - 1, 'not interested takes it off your watchlist');
+      const piet = await b.post('/api/users', { name: 'Piet' });
+      c = (await b.as(piet.data.id).get('/api/library/counts')).data;
+      assert.deepEqual([c.watchlist, c.busy, c.seen, c.dismissed], [0, 0, 0, 0], 'watchlist, watched and in progress are per user');
+      assert.equal(c.library, 3, 'what is at home is the same for everyone');
+      assert.equal(c.wanted, 3, 'and what is requested too');
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('own lists: creating, filling, filtering, renaming and deleting, separated per user', async () => {
+    // Name and description are free text: spaces are tidied, new lines and emoji stay.
+    let r = await onno.post('/api/lists', { name: '  Film   avondje ', description: 'Friday with the neighbours\nwith popcorn 🍿' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const avond = r.data.list;
+    assert.deepEqual([avond.name, avond.description, avond.count], ['Film avondje', 'Friday with the neighbours\nwith popcorn 🍿', 0]);
+    r = await onno.post('/api/lists', { name: '🍿 Watching with Anna' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    const metAnna = r.data.list;
+    // Duplicate names (also with other capitals), empty names and texts that are too long are refused neatly.
+    assert.equal((await onno.post('/api/lists', { name: 'FILM AVONDJE' })).status, 409);
+    assert.equal((await onno.post('/api/lists', { name: '   ' })).status, 400);
+    assert.equal((await onno.post('/api/lists', {})).status, 400);
+    assert.equal((await onno.post('/api/lists', { name: 'x'.repeat(61) })).status, 400);
+    assert.equal((await onno.post('/api/lists', { name: 'x'.repeat(60) })).status, 200, '60 characters are still allowed');
+    assert.equal((await onno.post('/api/lists', { name: 'Lang', description: 'y'.repeat(501) })).status, 400);
+    assert.equal((await onno.post('/api/lists', { name: 'Raar\u0000\u202e naam' })).data.list.name, 'Raar naam', 'invisible characters are dropped');
+
+    // Titles in it: adding twice does not count twice, an unknown or invalid number gives a proper error.
+    r = await onno.post(`/api/lists/${avond.id}/items`, { type: 'movie', tmdb_id: 603 });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.list.count, 1);
+    assert.equal(r.data.state.lists, 1);
+    assert.equal((await onno.post(`/api/lists/${avond.id}/items`, { type: 'movie', tmdb_id: 603 })).data.list.count, 1);
+    await new Promise((res) => setTimeout(res, 5)); // another timestamp, so that the order is fixed
+    assert.equal((await onno.post(`/api/lists/${avond.id}/items`, { type: 'tv', tmdb_id: 1399 })).data.list.count, 2);
+    await onno.post(`/api/lists/${metAnna.id}/items`, { type: 'movie', tmdb_id: 603 });
+    assert.equal((await onno.post(`/api/lists/${avond.id}/items`, { type: 'film', tmdb_id: 1 })).status, 400);
+    assert.ok((await onno.post(`/api/lists/${avond.id}/items`, { type: 'movie', tmdb_id: 99999999 })).status >= 400);
+    assert.equal((await onno.get(`/api/lists/${avond.id}`)).data.total, 2, 'a failed addition leaves nothing behind');
+    assert.equal((await stateOf(onno, 'movie', 603)).lists, 2, 'the Matrix is in two lists');
+
+    // Overview, and per title which lists it is in.
+    const ov = (await onno.get('/api/lists')).data.lists;
+    assert.deepEqual(ov.map((l) => l.name), ['Film avondje', 'Raar naam', 'x'.repeat(60), '🍿 Watching with Anna'], 'alfabetisch');
+    assert.deepEqual(ov.find((l) => l.id === avond.id).count, 2);
+    const has = (await onno.get('/api/lists?type=movie&tmdb_id=603')).data.lists;
+    assert.deepEqual(has.filter((l) => l.has).map((l) => l.name).sort(), ['Film avondje', '🍿 Watching with Anna']);
+    assert.equal((await onno.get('/api/lists?type=tv&tmdb_id=1399')).data.lists.filter((l) => l.has).length, 1);
+    assert.equal((await onno.get('/api/lists?type=movie&tmdb_id=abc')).status, 400);
+
+    // The list itself: most recently added first, with the usual filters.
+    let l = (await onno.get(`/api/lists/${avond.id}`)).data;
+    assert.deepEqual(l.items.map((i) => i.title), ['Game of Thrones', 'The Matrix']);
+    assert.equal(l.list.name, 'Film avondje');
+    assert.deepEqual((await onno.get(`/api/lists/${avond.id}?type=movie`)).data.items.map((i) => i.title), ['The Matrix']);
+    assert.deepEqual((await onno.get(`/api/lists/${avond.id}?q=thrones`)).data.items.map((i) => i.title), ['Game of Thrones']);
+    assert.deepEqual((await onno.get(`/api/lists/${avond.id}?sort=title`)).data.items.map((i) => i.title), ['Game of Thrones', 'The Matrix']);
+    assert.equal((await onno.get(`/api/lists/${avond.id}?status=seen`)).data.total, 2, 'both are watched');
+    assert.equal((await onno.get(`/api/lists/${avond.id}?status=unseen`)).data.total, 0);
+    assert.equal((await onno.get(`/api/lists/${metAnna.id}`)).data.total, 1, 'another list contains other titles');
+
+    // Renaming and changing the description.
+    r = await onno.put(`/api/lists/${avond.id}`, { name: 'Filmavond', description: '' });
+    assert.deepEqual([r.status, r.data.list.name, r.data.list.description], [200, 'Filmavond', '']);
+    assert.equal((await onno.put(`/api/lists/${avond.id}`, { name: '🍿 watching WITH anna' })).status, 409);
+    assert.equal((await onno.put(`/api/lists/${avond.id}`, { name: 'FILMAVOND' })).status, 200, 'the same name with other capitals is allowed for yourself');
+    assert.equal((await onno.put(`/api/lists/${avond.id}`, { name: '' })).status, 400);
+    assert.equal((await onno.put(`/api/lists/${avond.id}`, { description: 'Only the description' })).data.list.name, 'FILMAVOND');
+
+    // Another user does not see your lists and cannot change them, but may use the same name.
+    const piet = await app.post('/api/users', { name: 'Piet' });
+    const pietApp = app.as(piet.data.id);
+    assert.deepEqual((await pietApp.get('/api/lists')).data.lists, []);
+    assert.equal((await pietApp.get(`/api/lists/${avond.id}`)).status, 404);
+    assert.equal((await pietApp.put(`/api/lists/${avond.id}`, { name: 'Gejat' })).status, 404);
+    assert.equal((await pietApp.post(`/api/lists/${avond.id}/items`, { type: 'movie', tmdb_id: 603 })).status, 404);
+    assert.equal((await pietApp.del(`/api/lists/${avond.id}`)).status, 404);
+    assert.equal((await pietApp.post('/api/lists', { name: 'Filmavond' })).status, 200, 'names are per user');
+    assert.equal((await stateOf(pietApp, 'movie', 603)).lists, 0);
+    assert.equal((await onno.get('/api/lists/9999')).status, 404);
+    assert.equal((await onno.get('/api/lists/0')).status, 404);
+
+    // Taking titles out, and the export.
+    r = await onno.post(`/api/lists/${avond.id}/items`, { type: 'tv', tmdb_id: 1399, on: false });
+    assert.equal(r.data.list.count, 1);
+    assert.equal((await onno.post(`/api/lists/${avond.id}/items`, { type: 'tv', tmdb_id: 1399, on: false })).status, 200, 'removing twice is not an error');
+    const ex = (await onno.get('/api/export')).data.lists;
+    assert.deepEqual(ex.map((x) => x.name).includes('FILMAVOND'), true);
+    assert.deepEqual(ex.find((x) => x.name === 'FILMAVOND').items.map((i) => [i.type, i.tmdb_id, i.title]), [['movie', 603, 'The Matrix']]);
+
+    // Deleting a list leaves the titles themselves alone; deleting a user takes their lists along.
+    assert.equal((await onno.del(`/api/lists/${metAnna.id}`)).status, 200);
+    assert.equal((await onno.get(`/api/lists/${metAnna.id}`)).status, 404);
+    assert.equal((await stateOf(onno, 'movie', 603)).lists, 1);
+    assert.ok((await library(onno)).items.some((i) => i.title === 'The Matrix'));
+    assert.equal((await app.del(`/api/users/${piet.data.id}`)).status, 200);
+    const chk = new DatabaseSync(path.join(app.dir, DB_FILE));
+    assert.equal(chk.prepare('SELECT COUNT(*) AS n FROM lists WHERE user_id = ?').get(piet.data.id).n, 0);
+    assert.equal(chk.prepare('SELECT COUNT(*) AS n FROM list_items WHERE list_id NOT IN (SELECT id FROM lists)').get().n, 0, 'no loose titles without a list');
+    chk.close();
+  });
+
+  await step('own lists: a user can make at most 100', async () => {
+    const u = await app.post('/api/users', { name: 'Lijstenfan' });
+    const me = app.as(u.data.id);
+    for (let i = 1; i <= 100; i++) assert.equal((await me.post('/api/lists', { name: `List ${i}` })).status, 200, `list ${i}`);
+    const r = await me.post('/api/lists', { name: 'List 101' });
+    assert.equal(r.status, 409);
+    assert.match(r.data.error, /at most 100/);
+    assert.equal((await app.del(`/api/users/${u.data.id}`)).status, 200);
+  });
+
+  await step('invalid input gives proper errors', async () => {
+    assert.equal((await onno.post('/api/watched', { type: 'boek', tmdb_id: 1 })).status, 400);
+    assert.equal((await onno.post('/api/watched', { type: 'movie', tmdb_id: -4 })).status, 400);
+    assert.equal((await onno.post('/api/watched', '{kapot', )).status, 400);
+    const res = await fetch(`${app.base}/api/watched`, { method: 'POST', headers: { 'Content-Type': 'text/plain', Cookie: app.cookieFor() }, body: '{}' });
+    assert.equal(res.status, 415);
+    assert.equal((await app.get('/api/bestaatniet')).status, 404);
+    assert.equal((await app.get('/api/watched')).status, 405);
+    assert.equal((await app.get('/api/users/1')).status, 405);
+    assert.equal((await onno.get('/api/title/movie/abc')).status, 404);
+    assert.equal((await onno.get('/api/title/movie/424242')).status >= 400, true);
+    assert.equal((await onno.post('/api/watched', { type: 'movie', tmdb_id: 603, watched_at: 'no date' })).status, 400);
+  });
+
+  await step('static files and path protection', async () => {
+    const html = await fetch(`${app.base}/`);
+    assert.equal(html.status, 200);
+    assert.ok((await html.text()).includes(`<title>${brand.name}</title>`));
+    const js = await fetch(`${app.base}/app.js`);
+    assert.match(js.headers.get('content-type'), /javascript/);
+    assert.equal((await fetch(`${app.base}/app.js`, { headers: { 'If-None-Match': js.headers.get('etag') } })).status, 304);
+    for (const bad of ['/..%2f..%2fetc%2fpasswd', '/%2e%2e/server.js', '/..%2fserver.js', '/%00']) {
+      const r = await fetch(`${app.base}${bad}`);
+      assert.ok(r.status === 404 || r.status === 400, `${bad} gaf ${r.status}`);
+    }
+    assert.equal((await fetch(`${app.base}/server.js`)).status, 404);
+    assert.equal((await fetch(`${app.base}/src/db.js`)).status, 404);
+  });
+
+  await step('language and name: the same code for every release, and the translation files are right', async () => {
+    // The tests run in English with the name from brand.json; another language or name comes from LANGUAGE and APP_NAME.
+    const page = await (await fetch(`${app.base}/`)).text();
+    assert.match(page, /<html lang="en">/);
+    // The wordmark comes from brand.json, but only if together it forms the name; otherwise the whole name is the wordmark.
+    const word = brand.wordmark.join('').toLowerCase() === brand.name.toLowerCase() ? brand.wordmark : [brand.name, ''];
+    assert.ok(page.includes(`<span class="word">${word[1] ? `${word[0]}<b>${word[1]}</b>` : word[0]}</span>`), 'wordmark in the page');
+    assert.doesNotMatch(page, /\{\{/, 'all template places are filled in');
+    assert.ok(page.includes(`aria-label="${brand.name}, to Discover"`), 'the page is in English');
+    assert.ok(page.includes(`title="Quit ${brand.name}"`));
+    assert.ok(page.indexOf('src="i18n.js"') > 0 && page.indexOf('src="i18n.js"') < page.indexOf('src="app.js"'), 'the translator loads before the app');
+    // The browser gets the same translator as the server: the dictionary comes before the script.
+    const enWin = {};
+    vm.runInNewContext(await (await fetch(`${app.base}/i18n.js`)).text(), { window: enWin });
+    assert.equal(enWin.t('to Discover'), 'to Discover');
+    assert.equal(enWin.t('Quit {app}'), `Quit ${brand.name}`);
+    assert.equal(enWin.tn(1, '{n} thing', '{n} things'), '1 thing');
+    assert.equal(enWin.tn(2, '{n} thing', '{n} things'), '2 things');
+    assert.equal(enWin.i18n.lang, 'en');
+    // Dutch comes from public/locales/nl.json: the English text is the key.
+    const nlApp = await startApp({ LANGUAGE: 'nl', APP_NAME: 'Kijklijst' });
+    try {
+      const html = await (await fetch(`${nlApp.base}/`)).text();
+      assert.match(html, /<html lang="nl">/);
+      assert.match(html, /aria-label="Kijklijst, naar Ontdek"/, 'the page is translated');
+      assert.doesNotMatch(html, /\{\{/);
+      const nlWin = {};
+      vm.runInNewContext(await (await fetch(`${nlApp.base}/i18n.js`)).text(), { window: nlWin });
+      assert.equal(nlWin.t('to Discover'), 'naar Ontdek');
+      assert.equal(nlWin.t('Quit {app}'), 'Kijklijst afsluiten');
+      assert.equal(nlWin.t('Not translated {n}', { n: 3 }), 'Not translated 3', 'without a translation the English text stays');
+      assert.equal(nlWin.tn(1, '{n} thing', '{n} things'), '1 thing');
+      assert.equal(nlWin.i18n.lang, 'nl');
+    } finally {
+      await nlApp.stop();
+    }
+    // Another name: the whole name is the wordmark.
+    const other = await startApp({ LANGUAGE: 'en', APP_NAME: 'Flixbox' });
+    try {
+      const html = await (await fetch(`${other.base}/`)).text();
+      assert.match(html, /<title>Flixbox<\/title>/);
+      assert.match(html, /aria-label="Flixbox, to Discover"/);
+      assert.match(html, /title="Quit Flixbox"/);
+      assert.match(html, /<span class="word">Flixbox<\/span>/);
+      assert.doesNotMatch(html, /\{\{/);
+      const win = {};
+      vm.runInNewContext(await (await fetch(`${other.base}/i18n.js`)).text(), { window: win });
+      assert.equal(win.t('Quit {app}'), 'Quit Flixbox');
+    } finally {
+      await other.stop();
+    }
+    // A language that does not exist falls back to English.
+    const xx = await startApp({ LANGUAGE: 'xx' });
+    try {
+      assert.match(await (await fetch(`${xx.base}/`)).text(), /<html lang="en">/);
+    } finally {
+      await xx.stop();
+    }
+    // Countries and TMDB language follow the language of the release; REGIONS and CINEMA_REGION adjust them. A LANGUAGE from the shell
+    // (gettext, such as "en_US:en") is not a language setting of the app.
+    const conf = (env) => {
+      const r = spawnSync(process.execPath, ['--input-type=module', '-e',
+        "const c = await import('./src/config.js'); const b = (await import('./src/brand.js')).default; console.log(JSON.stringify({ lang: b.language, regions: c.REGIONS, cinema: c.CINEMA_REGION, tmdb: c.cfg.tmdb.language }));"],
+      { cwd: root, encoding: 'utf8', env: { ...process.env, LANGUAGE: '', APP_NAME: '', REGIONS: '', CINEMA_REGION: '', TMDB_LANGUAGE: '', ...env } });
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(r.stdout.trim().split('\n').pop());
+    };
+    assert.deepEqual(conf({ LANGUAGE: 'nl' }), { lang: 'nl', regions: ['NL', 'GB', 'US'], cinema: 'NL', tmdb: 'nl-NL' });
+    assert.deepEqual(conf({ LANGUAGE: 'en' }), { lang: 'en', regions: ['US', 'GB', 'NL'], cinema: 'US', tmdb: 'en-US' });
+    const fileLang = JSON.parse(fs.readFileSync(path.join(root, 'brand.json'), 'utf8')).language; // the language of this release
+    assert.equal(conf({ LANGUAGE: 'en_US:en' }).lang, fileLang, 'a LANGUAGE of the shell does not count');
+    assert.deepEqual(conf({ LANGUAGE: 'en', REGIONS: 'de, fr,xx1,GB,de', CINEMA_REGION: 'fr' }), { lang: 'en', regions: ['DE', 'FR', 'GB'], cinema: 'FR', tmdb: 'en-US' });
+    assert.equal(conf({ REGIONS: 'nl,gb', CINEMA_REGION: 'us' }).cinema, 'NL', 'a cinema country outside REGIONS falls back on the first country');
+    assert.equal(conf({ LANGUAGE: 'en', TMDB_LANGUAGE: 'de-DE' }).tmdb, 'de-DE');
+    // The translation file is complete and consistent (same {placeholders}, nothing unused or empty).
+    const scan = spawnSync(process.execPath, ['tools/i18n-scan.mjs', '--strict'], { cwd: root, encoding: 'utf8' });
+    assert.equal(scan.status, 0, scan.stdout + scan.stderr);
+  });
+
+  await step('TMDB cache: the second time no new requests', async () => {
+    await onno.get('/api/title/movie/603');
+    const before = S.tmdbHits;
+    await onno.get('/api/title/movie/603');
+    await onno.get('/api/search?q=matrix');
+    assert.equal(S.tmdbHits, before);
+  });
+
+  await app.stop();
+
+  /* ------------------------------ restarting, update from v1, proxy user ------------------------------ */
+
+  await step('after a restart everything is still there and the queue is empty', async () => {
+    const b = await startApp(fullEnv, app.dir);
+    assert.equal((await b.get('/api/users')).data.users.length, 1);
+    assert.equal((await stateOf(b.as(ONNO), 'tv', 1399)).watched_count, 4);
+    assert.equal((await b.get('/api/sync')).data.writeback.pending, 0);
+    await b.stop();
+  });
+
+  await step('update from version 1: existing watch history and watchlist go to the first user', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-v1-'));
+    const v1 = new DatabaseSync(path.join(dir, DB_FILE));
+    v1.exec(`
+      CREATE TABLE titles (type TEXT NOT NULL, tmdb_id INTEGER NOT NULL, title TEXT NOT NULL, original_title TEXT, year INTEGER,
+        overview TEXT, poster TEXT, backdrop TEXT, rating REAL, status TEXT, total_episodes INTEGER, total_seasons INTEGER,
+        tvdb_id INTEGER, imdb_id TEXT, runtime INTEGER, genres TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (type, tmdb_id));
+      CREATE TABLE watched (type TEXT NOT NULL, tmdb_id INTEGER NOT NULL, season INTEGER NOT NULL DEFAULT 0,
+        episode INTEGER NOT NULL DEFAULT 0, watched_at INTEGER NOT NULL, source TEXT NOT NULL, PRIMARY KEY (type, tmdb_id, season, episode));
+      CREATE INDEX idx_watched_at ON watched (watched_at DESC);
+      CREATE TABLE library (type TEXT NOT NULL, tmdb_id INTEGER NOT NULL, source TEXT NOT NULL, ext_id TEXT, added_at INTEGER,
+        seen_at INTEGER NOT NULL, PRIMARY KEY (type, tmdb_id, source));
+      CREATE TABLE arr (type TEXT NOT NULL, tmdb_id INTEGER NOT NULL, arr_id INTEGER, monitored INTEGER NOT NULL DEFAULT 0,
+        has_file INTEGER NOT NULL DEFAULT 0, file_count INTEGER NOT NULL DEFAULT 0, episode_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (type, tmdb_id));
+      CREATE TABLE watchlist (type TEXT NOT NULL, tmdb_id INTEGER NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (type, tmdb_id));
+      CREATE TABLE cache (key TEXT PRIMARY KEY, value TEXT NOT NULL, expires INTEGER NOT NULL);
+      CREATE TABLE sync_log (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, started_at INTEGER NOT NULL,
+        finished_at INTEGER NOT NULL, ok INTEGER NOT NULL, message TEXT);
+    `);
+    const now = Date.now();
+    const t = v1.prepare('INSERT INTO titles(type, tmdb_id, title, year, poster, total_episodes, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)');
+    t.run('movie', 603, 'The Matrix', 1999, '/p603.jpg', null, now);
+    t.run('tv', 1399, 'Game of Thrones', 2011, '/p1399.jpg', 4, now);
+    t.run('movie', 27205, 'Inception', 2010, '/p27205.jpg', null, now);
+    const w = v1.prepare('INSERT INTO watched VALUES(?, ?, ?, ?, ?, ?)');
+    w.run('movie', 603, 0, 0, 1700000000000, 'plex');
+    w.run('tv', 1399, 1, 1, 1700000100000, 'manual');
+    w.run('tv', 1399, 1, 2, 1700000200000, 'plex');
+    v1.prepare('INSERT INTO watchlist VALUES(?, ?, ?)').run('movie', 27205, now);
+    v1.close();
+
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb }, dir);
+    const users = (await b.get('/api/users')).data.users;
+    assert.deepEqual(users.map((u) => u.name), ['Onno']);
+    const me = b.as(users[0].id);
+    // None of this is in a media server, so the library is empty; what you watched is under Watched and In progress.
+    assert.equal((await library(me)).total, 0, 'the library is only what is at home');
+    const lib = (await me.get('/api/library?list=seen')).data;
+    assert.deepEqual(lib.items.map((i) => i.title), ['The Matrix']);
+    assert.equal(lib.items[0].state.status, 'seen');
+    const busy = (await me.get('/api/library?list=busy')).data.items;
+    assert.deepEqual(busy.map((i) => i.title), ['Game of Thrones']);
+    const got = busy[0].state;
+    assert.equal(got.status, 'partial');
+    assert.equal(got.watched_count, 2);
+    assert.equal((await me.get('/api/library?list=watchlist')).data.items[0].title, 'Inception');
+    assert.equal((await me.get('/api/history')).data.stats.episodes, 2);
+    assert.equal((await me.get('/api/title/tv/1399')).status, 200, 'the existing titles work with the new columns');
+    assert.equal((await b.del(`/api/users/${users[0].id}`)).status, 409, 'the last user stays');
+    await b.stop();
+
+    const check = new DatabaseSync(path.join(dir, DB_FILE));
+    assert.equal(check.prepare('PRAGMA user_version').get().user_version, 2);
+    const tables = check.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
+    assert.equal(tables.some((n) => n.endsWith('_v1')), false, 'the old tables have been cleaned up');
+    check.close();
+
+    const again = await startApp({ TMDB_API_KEY: KEYS.tmdb }, dir);
+    assert.equal((await again.get('/api/users')).data.users.length, 1, 'a second start does not migrate again');
+    const counts = (await again.as(users[0].id).get('/api/library/counts')).data;
+    assert.deepEqual([counts.seen, counts.busy, counts.watchlist, counts.library], [1, 1, 1, 0], 'all three titles are still there, each in its own list');
+    await again.stop();
+  });
+
+  await step('user through the header of your reverse proxy (Authelia)', async () => {
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb, TRUSTED_USER_HEADER: 'Remote-User' });
+    assert.equal((await b.get('/api/config', { 'Remote-User': 'onno' })).data.trusted_header, true);
+    assert.equal((await b.get('/api/config')).status, 401, 'the settings of the site are also only for whoever the proxy knows');
+    assert.equal((await b.get('/api/library')).status, 401, 'without header no access');
+    assert.equal((await b.get('/api/me', { 'Remote-User': 'ONNO' })).data.name, 'Onno');
+    const r = await b.get('/api/me', { 'Remote-User': 'nobody' });
+    assert.equal(r.status, 403);
+    assert.match(r.data.error, /nobody/);
+    assert.equal((await b.get('/api/me', { 'Remote-User': 'onno', 'X-User-Id': '99' })).status, 200, 'X-User-Id does not count when the proxy header is on');
+    assert.equal((await b.get('/api/users', { 'Remote-User': 'onno' })).status, 200, 'onno is the administrator');
+    assert.equal((await b.get('/api/users')).status, 401);
+    await b.stop();
+  });
+
+  await step('long TMDB key is sent as a Bearer token', async () => {
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdbBearer });
+    const r = await b.get('/api/search?q=matrix');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(S.lastAuth, `Bearer ${KEYS.tmdbBearer}`);
+    assert.equal((await b.get('/api/config')).data.plex, false);
+    await b.stop();
+  });
+
+  await step('without or with a wrong TMDB key you get a clear message', async () => {
+    let b = await startApp({});
+    let r = await b.get('/api/search?q=matrix');
+    assert.equal(r.status, 503);
+    assert.match(r.data.error, /TMDB_API_KEY/);
+    await b.stop();
+    b = await startApp({ TMDB_API_KEY: 'fout' });
+    r = await b.get('/api/search?q=matrix');
+    assert.equal(r.status, 503);
+    assert.match(r.data.error, /401/);
+    await b.stop();
+  });
+
+  /* ------------------------ filling in connections in the app ------------------------ */
+
+  const field = (view, name) => view.fields.find((f) => f.name === name);
+  const put = (a, values, clear) => a.put('/api/server-settings', { values, clear });
+  const bare = (u) => u.replace(/^http:\/\//, '');
+
+  await step('settings never show a key or token, only whether it is set', async () => {
+    const a = await startApp(fullEnv);
+    const r = await a.get('/api/server-settings');
+    await a.stop();
+    assert.equal(r.status, 200);
+    const text = JSON.stringify(r.data);
+    for (const k of [KEYS.tmdb, KEYS.plex, KEYS.jellyfin, KEYS.radarr, KEYS.sonarr]) assert.equal(text.includes(k), false, 'a key leaks to the interface');
+    const tmdbKey = field(r.data, 'TMDB_API_KEY');
+    assert.equal(tmdbKey.secret, true);
+    assert.equal(tmdbKey.set, true);
+    assert.equal(tmdbKey.source, 'env');
+    assert.equal('value' in tmdbKey, false);
+    const url = field(r.data, 'PLEX_URL');
+    assert.equal(url.value, mocks.urls.plex);
+    assert.equal(url.source, 'env');
+    assert.equal(field(r.data, 'RADARR_QUALITY_PROFILE_ID').set, false);
+  });
+
+  await step('filling in Radarr and Sonarr in the app: immediately usable, tested, without a restart', async () => {
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+    let c = (await b.get('/api/config')).data;
+    assert.equal(c.radarr, false);
+    assert.equal(c.sonarr, false);
+    const before = (await b.post('/api/server-settings/test', { group: 'radarr' })).data;
+    assert.equal(before.ok, false);
+    assert.match(before.message, /Enter the address and key/);
+
+    // an address without http:// and with a slash at the end is tidied up
+    let r = await put(b, { RADARR_URL: `${bare(mocks.urls.radarr)}/`, RADARR_API_KEY: 'fout', SONARR_URL: mocks.urls.sonarr, SONARR_API_KEY: KEYS.sonarr });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(field(r.data, 'RADARR_URL').value, mocks.urls.radarr);
+    assert.equal(field(r.data, 'RADARR_URL').source, 'app');
+    assert.equal(field(r.data, 'RADARR_API_KEY').source, 'app');
+    c = (await b.get('/api/config')).data;
+    assert.equal(c.radarr, true);
+    assert.equal(c.sonarr, true);
+    assert.deepEqual((await b.get('/api/sync')).data.configured.filter((n) => n === 'radarr' || n === 'sonarr'), ['radarr', 'sonarr']);
+
+    let t = (await b.post('/api/server-settings/test', { group: 'radarr' })).data;
+    assert.equal(t.ok, false);
+    assert.match(t.message, /401/, 'a wrong key is recognised');
+
+    // an empty key leaves the existing one; only with the right key does it work
+    r = await put(b, { RADARR_API_KEY: KEYS.radarr });
+    assert.equal(r.status, 200);
+    r = await put(b, { RADARR_API_KEY: '', RADARR_ROOT_FOLDER: '/movies', RADARR_QUALITY_PROFILE_ID: '5' });
+    assert.equal(field(r.data, 'RADARR_API_KEY').set, true, 'an empty key wipes nothing');
+    t = (await b.post('/api/server-settings/test', { group: 'radarr' })).data;
+    assert.equal(t.ok, true, t.message);
+    assert.match(t.message, /5\.2\.0/);
+    assert.match(t.message, /4 = HD-1080p/, 'the quality profiles are shown so that you can choose one');
+    assert.match(t.message, /\/movies/);
+    t = (await b.post('/api/server-settings/test', { group: 'sonarr' })).data;
+    assert.equal(t.ok, true, t.message);
+    assert.match(t.message, /4\.0\.9/);
+
+    // the address from the app is really used: adding a movie arrives at Radarr
+    const add = await b.post('/api/add', { type: 'movie', tmdb_id: 603 });
+    assert.equal(add.status, 200, JSON.stringify(add.data));
+    assert.equal(S.radarrPosts.at(-1).qualityProfileId, 5, 'the chosen quality profile from the app is used');
+    assert.equal(S.radarrPosts.at(-1).rootFolderPath, '/movies');
+
+    // wiping is possible, and then the connection is off again
+    r = await put(b, {}, ['RADARR_API_KEY']);
+    assert.equal(field(r.data, 'RADARR_API_KEY').set, false);
+    assert.equal((await b.get('/api/config')).data.radarr, false);
+    await b.stop();
+  });
+
+  await step('invalid input is refused and changes nothing', async () => {
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+    const bad = async (values, re) => {
+      const r = await put(b, values);
+      assert.equal(r.status, 400, JSON.stringify(values));
+      assert.match(r.data.error, re);
+    };
+    await bad({ PLEX_URL: 'this is not an address' }, /Plex address/);
+    await bad({ PLEX_URL: 'ftp://192.168.2.10' }, /http/);
+    await bad({ PLEX_URL: 'http://user:password@192.168.2.10:32400' }, /username/);
+    await bad({ RADARR_QUALITY_PROFILE_ID: 'abc' }, /a number/);
+    await bad({ TMDB_LANGUAGE: 'dutch' }, /nl-NL/);
+    await bad({ PLEX_TOKEN: 'two words' }, /spaces/);
+    await bad({ DOES_NOT_EXIST: 'x' }, /Unknown/);
+    // one wrong value among good ones: nothing is saved
+    await bad({ SONARR_URL: mocks.urls.sonarr, SONARR_API_KEY: KEYS.sonarr, RADARR_URL: 'broken address' }, /Radarr/);
+    assert.equal((await b.get('/api/config')).data.sonarr, false);
+    assert.equal((await b.put('/api/server-settings', { values: 'x' })).status, 400);
+    assert.equal((await b.get('/api/server-settings')).status, 200);
+    await b.stop();
+  });
+
+  await step('an address without a port gives a tip with the usual port in the test', async () => {
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb, RADARR_URL: 'http://127.0.0.1', RADARR_API_KEY: 'x', SONARR_URL: 'http://127.0.0.1:9', SONARR_API_KEY: 'x' });
+    const r = (await b.post('/api/server-settings/test', { group: 'radarr' })).data;
+    assert.equal(r.ok, false);
+    assert.match(r.message, /no port.*7878/);
+    const s = (await b.post('/api/server-settings/test', { group: 'sonarr' })).data;
+    assert.equal(s.ok, false);
+    assert.doesNotMatch(s.message, /no port/, 'with a port no tip');
+    await b.stop();
+  });
+
+  await step('streaming links: a streaming app opens on the title or episode, with a safe fallback', async () => {
+    const SLK = { STREAMLINKS_BASE_URL: mocks.urls.streamlinks };
+    const row = (s, region, name) => s.streaming.find((r) => r.region === region)?.items.find((i) => i.name === name);
+
+    // Without a key nothing changes: no open_url, and the request costs nothing.
+    let b = await startApp({ TMDB_API_KEY: KEYS.tmdb, ...SLK });
+    mocks.state.slCalls.length = 0;
+    let s = (await b.get('/api/sources/movie/603')).data;
+    assert.equal(s.links.enabled, false);
+    assert.equal(row(s, 'NL', 'Netflix').open_url, undefined);
+    assert.equal(mocks.state.slCalls.length, 0);
+    await b.stop();
+
+    b = await startApp({ TMDB_API_KEY: KEYS.tmdb, ...SLK, STREAMLINKS_API_KEY: KEYS.streamlinks });
+    // Movie: subscription comes before renting, per country its own address, unknown services get nothing, and only https.
+    mocks.state.slCalls.length = 0;
+    s = (await b.get('/api/sources/movie/603')).data;
+    assert.equal(s.links.enabled, true);
+    assert.equal(s.links.note, null);
+    assert.equal(row(s, 'NL', 'Netflix').open_url, 'https://www.netflix.com/title/20557937');
+    assert.equal(row(s, 'NL', 'Netflix').open_level, 'show');
+    assert.equal(row(s, 'GB', 'Netflix').open_url, 'https://www.netflix.com/title/20557937');
+    assert.equal(row(s, 'US', 'Max').open_url, 'https://play.max.com/movie/matrix');
+    assert.equal(row(s, 'US', 'Apple TV').open_url, 'https://tv.apple.com/movie/matrix');
+    assert.deepEqual(mocks.state.slCalls.map((c) => c.country).sort(), ['gb', 'nl', 'us'], 'one request per country');
+    assert.ok(mocks.state.slCalls.every((c) => c.host === new URL(mocks.urls.streamlinks).host), 'the host goes along for RapidAPI');
+    assert.ok(mocks.state.slCalls.every((c) => c.granularity === null), 'for a movie no parameters that are not needed');
+    // Once more: from memory, no new requests.
+    mocks.state.slCalls.length = 0;
+    await b.get('/api/sources/movie/603');
+    assert.equal(mocks.state.slCalls.length, 0);
+
+    // Series: the chosen episode, otherwise the season, otherwise the series.
+    s = (await b.get('/api/sources/tv/1399?season=1&episode=2')).data;
+    assert.equal(row(s, 'NL', 'Max').open_url, 'https://play.max.com/s1/e2');
+    assert.equal(row(s, 'NL', 'Max').open_level, 'episode');
+    s = (await b.get('/api/sources/tv/1399?season=2&episode=1')).data;
+    assert.equal(row(s, 'NL', 'Max').open_url, 'https://play.max.com/s2/e1');
+    assert.equal(row(s, 'GB', 'NOW').open_url, 'https://www.nowtv.com/show/got');
+    assert.equal(row(s, 'GB', 'NOW').open_level, 'show', 'without a season or episode link: the series');
+    assert.equal(mocks.state.slCalls.find((c) => c.path.includes('/tv/1399')).granularity, 'episode', 'for a series also the episodes');
+    // The service is called "HBO Max" there and "Max" at TMDB: the same service.
+    assert.equal(row(s, 'NL', 'Max').name, 'Max');
+    // A next episode of the same series costs no new request.
+    const calls = mocks.state.slCalls.length;
+    await b.get('/api/sources/tv/1399?season=1&episode=3');
+    assert.equal(mocks.state.slCalls.length, calls);
+    // The number of seasons does not agree with TMDB: do not guess, open the series.
+    s = (await b.get('/api/sources/tv/1396?season=1&episode=2')).data;
+    assert.equal(row(s, 'NL', 'Netflix').open_url, 'https://www.netflix.com/title/70143836');
+    assert.equal(row(s, 'NL', 'Netflix').open_level, 'show');
+    await b.stop();
+
+    // If the service refuses the parameter for episodes, open the series anyway.
+    mocks.state.slStrict = true;
+    mocks.state.slCalls.length = 0;
+    b = await startApp({ TMDB_API_KEY: KEYS.tmdb, ...SLK, STREAMLINKS_API_KEY: KEYS.streamlinks });
+    s = (await b.get('/api/sources/tv/1396?season=1&episode=1')).data;
+    assert.equal(row(s, 'NL', 'Netflix').open_url, 'https://www.netflix.com/title/70143836');
+    assert.ok(mocks.state.slCalls.some((c) => c.path.includes('/tv/1396') && c.granularity === null), 'second attempt without parameter');
+    mocks.state.slStrict = false;
+    await b.stop();
+
+    // The service fails or the key is wrong: the sources keep working, with an explanation.
+    mocks.state.slDown = true;
+    b = await startApp({ TMDB_API_KEY: KEYS.tmdb, ...SLK, STREAMLINKS_API_KEY: KEYS.streamlinks });
+    s = (await b.get('/api/sources/movie/603')).data;
+    assert.equal(s.streaming.length, 3, 'the streaming services stay visible');
+    assert.equal(row(s, 'NL', 'Netflix').open_url, undefined);
+    assert.match(s.links.note, /number of requests is used up/);
+    mocks.state.slDown = false;
+    await b.stop();
+    b = await startApp({ TMDB_API_KEY: KEYS.tmdb, ...SLK, STREAMLINKS_API_KEY: 'mistaken' });
+    s = (await b.get('/api/sources/movie/603')).data;
+    assert.match(s.links.note, /access refused \(HTTP 403, RapidAPI says: "You are not subscribed to this API\."\)/);
+    assert.match(s.links.note, /not subscribed/, 'explanation of what to do');
+    assert.match(s.links.note, /has 8 characters/, 'a key of the wrong length is mentioned');
+    assert.match(s.links.note, /msh.*p1.*jsn/, 'the shape of a RapidAPI key is explained');
+    assert.equal((await b.post('/api/server-settings/test', { group: 'streamlinks' })).data.ok, false);
+    await b.stop();
+  });
+
+  await step('extra sources: ratings (OMDb) and broadcast time (TVmaze), remembered and never an error', async () => {
+    const onno = await startApp({ TMDB_API_KEY: KEYS.tmdb, OMDB_BASE_URL: mocks.urls.omdb, OMDB_API_KEY: KEYS.omdb, TVMAZE_BASE_URL: mocks.urls.tvmaze });
+    const m = (await onno.get('/api/extras/movie/603')).data;
+    assert.deepEqual(m.ratings, { imdb: { score: 8.7, votes: 2046917 }, rotten_tomatoes: 83, metacritic: 73 });
+    assert.equal(m.airtime, null, 'a movie has no broadcast time');
+    const calls = S.omdbCalls;
+    await onno.get('/api/extras/movie/603');
+    assert.equal(S.omdbCalls, calls, 'the second time comes from the cache');
+    const tv = (await onno.get('/api/extras/tv/1399')).data;
+    assert.equal(tv.airtime.network, 'HBO');
+    assert.deepEqual([tv.airtime.next.season, tv.airtime.next.episode, tv.airtime.next.has_time], [2, 2, true]);
+    assert.equal(tv.airtime.next.at, `${day(5)}T02:00:00.000Z`);
+    assert.deepEqual(tv.ratings, { imdb: { score: 9.2, votes: null }, rotten_tomatoes: null, metacritic: null });
+    assert.ok(S.tvmazeCalls.some((c) => c.startsWith('/lookup/shows?imdb=')), 'searched on IMDb first');
+    assert.ok(S.tvmazeCalls.some((c) => c.startsWith('/lookup/shows?thetvdb=121361')), 'then on TVDB, and the redirect was followed');
+    assert.equal((await onno.get('/api/extras/tv/1396')).data.airtime, null, 'unknown at TVmaze: no error');
+    // A title that OMDb does not know simply gives no ratings.
+    const unknown = (await onno.get('/api/extras/movie/27205')).data;
+    assert.deepEqual([unknown.ratings, unknown.notes], [null, []]);
+    // Daily limit of OMDb: the page keeps working, with an explanation.
+    S.omdbLimit = true;
+    const limited = await onno.get('/api/extras/movie/155');
+    assert.equal(limited.status, 200);
+    assert.equal(limited.data.ratings, null);
+    assert.match(limited.data.notes[0], /OMDb: today's free number of requests/);
+    S.omdbLimit = false;
+    // TVmaze fails: no broadcast time, but the rest.
+    S.tvmazeDown = true;
+    const down = await onno.get('/api/extras/tv/555');
+    assert.equal(down.status, 200);
+    assert.equal(down.data.airtime, null);
+    S.tvmazeDown = false;
+    assert.equal((await onno.get('/api/extras/film/603')).status, 400);
+    await onno.stop();
+  });
+
+  await step('filling in OMDb in the app: test key, never shown again, without a key no ratings', async () => {
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb, OMDB_BASE_URL: mocks.urls.omdb, TVMAZE_BASE_URL: mocks.urls.tvmaze });
+    let t = (await b.post('/api/server-settings/test', { group: 'omdb' })).data;
+    assert.equal(t.ok, false);
+    assert.match(t.message, /No key entered yet/);
+    assert.equal((await b.get('/api/extras/movie/603')).data.ratings, null, 'without a key no ratings');
+    await put(b, { OMDB_API_KEY: 'wrong' });
+    t = (await b.post('/api/server-settings/test', { group: 'omdb' })).data;
+    assert.equal(t.ok, false);
+    assert.match(t.message, /refuses the key/);
+    assert.match((await b.get('/api/extras/movie/603')).data.notes[0], /refuses the key/);
+    await put(b, { OMDB_API_KEY: KEYS.omdb });
+    t = (await b.post('/api/server-settings/test', { group: 'omdb' })).data;
+    assert.equal(t.ok, true, t.message);
+    assert.match(t.message, /IMDb 8\.7/);
+    assert.equal((await b.get('/api/extras/movie/603')).data.ratings.rotten_tomatoes, 83, 'after a new key usable again right away');
+    assert.equal(JSON.stringify((await b.get('/api/server-settings')).data).includes(KEYS.omdb), false);
+    await b.stop();
+  });
+
+  await step('filling in streaming links in the app: testing, using right away, key never shown again', async () => {
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb, STREAMLINKS_BASE_URL: mocks.urls.streamlinks });
+    let t = (await b.post('/api/server-settings/test', { group: 'streamlinks' })).data;
+    assert.equal(t.ok, false);
+    assert.match(t.message, /No key entered yet/);
+    const saved = await put(b, { STREAMLINKS_API_KEY: KEYS.streamlinks });
+    assert.equal(saved.status, 200, JSON.stringify(saved.data));
+    t = (await b.post('/api/server-settings/test', { group: 'streamlinks' })).data;
+    assert.equal(t.ok, true, t.message);
+    assert.match(t.message, /6 links/);
+    const s = (await b.get('/api/sources/movie/603')).data;
+    assert.equal(s.streaming.find((r) => r.region === 'NL').items.find((i) => i.name === 'Netflix').open_url, 'https://www.netflix.com/title/20557937');
+    assert.equal(JSON.stringify((await b.get('/api/server-settings')).data).includes(KEYS.streamlinks), false, 'the key is not in the answer');
+    await b.stop();
+  });
+
+  await step('what is in the app takes precedence over .env, stays after a restart, and wiping falls back on .env', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-settings-'));
+    const envBase = { TMDB_API_KEY: KEYS.tmdb, SONARR_URL: 'http://127.0.0.1:9', SONARR_API_KEY: 'from-env' };
+    let b = await startApp(envBase, dir);
+    assert.equal(field((await b.get('/api/server-settings')).data, 'SONARR_URL').source, 'env');
+    assert.equal((await b.post('/api/server-settings/test', { group: 'sonarr' })).data.ok, false, 'the address from .env is unreachable');
+    await put(b, { SONARR_URL: mocks.urls.sonarr, SONARR_API_KEY: KEYS.sonarr });
+    assert.equal((await b.post('/api/server-settings/test', { group: 'sonarr' })).data.ok, true);
+    await b.stop();
+
+    b = await startApp(envBase, dir);
+    let v = (await b.get('/api/server-settings')).data;
+    assert.equal(field(v, 'SONARR_URL').value, mocks.urls.sonarr, 'the value from the app stays after a restart');
+    assert.equal(field(v, 'SONARR_URL').source, 'app');
+    assert.equal((await b.post('/api/server-settings/test', { group: 'sonarr' })).data.ok, true);
+
+    v = (await put(b, { SONARR_URL: '' })).data;
+    assert.equal(field(v, 'SONARR_URL').value, 'http://127.0.0.1:9', 'wiping gives the value from .env back');
+    assert.equal(field(v, 'SONARR_URL').source, 'env');
+    await b.stop();
+
+    const check = new DatabaseSync(path.join(dir, DB_FILE));
+    const keys = check.prepare('SELECT key FROM settings ORDER BY key').all().map((r) => r.key);
+    assert.deepEqual(keys, ['SONARR_API_KEY'], 'only what is really filled in is in the database');
+    check.close();
+  });
+
+  await step('filling in Plex and Jellyfin: the first user gets the Plex token, connection is tested', async () => {
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+    assert.equal((await b.get('/api/users')).data.users[0].has_plex, false);
+    assert.equal((await b.get('/api/jellyfin/users')).status, 400);
+    const r = await put(b, { PLEX_URL: mocks.urls.plex, PLEX_TOKEN: KEYS.plex, JELLYFIN_URL: mocks.urls.jellyfin, JELLYFIN_API_KEY: KEYS.jellyfin });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal((await b.get('/api/users')).data.users[0].has_plex, true, 'the server token is also the token of the first user');
+    let t = (await b.post('/api/server-settings/test', { group: 'plex' })).data;
+    assert.equal(t.ok, true, t.message);
+    assert.match(t.message, /libraries/);
+    t = (await b.post('/api/server-settings/test', { group: 'jellyfin' })).data;
+    assert.equal(t.ok, true, t.message);
+    assert.equal((await b.get('/api/jellyfin/users')).data.users.length > 0, true, 'Jellyfin works right away, without a restart');
+    // a wrong token
+    await put(b, { PLEX_TOKEN: 'wrong' });
+    t = (await b.post('/api/server-settings/test', { group: 'plex' })).data;
+    assert.equal(t.ok, false);
+    assert.match(t.message, /401/);
+    // and an address where nothing is running
+    await put(b, { JELLYFIN_URL: 'http://127.0.0.1:9' });
+    t = (await b.post('/api/server-settings/test', { group: 'jellyfin' })).data;
+    assert.equal(t.ok, false);
+    assert.match(t.message, /unreachable/);
+    assert.equal((await b.post('/api/server-settings/test', { group: 'bestaatniet' })).status, 400);
+    await b.stop();
+  });
+
+  await step('changing the TMDB key works right away, also if the kind of key (short or long) changes', async () => {
+    const b = await startApp({ TMDB_API_KEY: 'fout' });
+    assert.equal((await b.get('/api/search?q=matrix')).status, 503);
+    assert.equal((await b.post('/api/server-settings/test', { group: 'tmdb' })).data.ok, false);
+    await put(b, { TMDB_API_KEY: KEYS.tmdb });
+    assert.equal((await b.post('/api/server-settings/test', { group: 'tmdb' })).data.ok, true);
+    assert.equal((await b.get('/api/search?q=matrix')).status, 200);
+    await put(b, { TMDB_API_KEY: KEYS.tmdbBearer });
+    assert.equal((await b.get('/api/search?q=thrones')).status, 200);
+    assert.equal(S.lastAuth, `Bearer ${KEYS.tmdbBearer}`, 'a long key goes as a Bearer token');
+    await b.stop();
+  });
+
+  await step('the interval for automatic synchronising applies right away', async () => {
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb, PLEX_URL: mocks.urls.plex, PLEX_TOKEN: KEYS.plex });
+    await new Promise((r) => setTimeout(r, 4500));
+    assert.equal(Object.keys((await b.get('/api/sync')).data.sources).length, 0, 'automatic synchronising is off (0 minutes)');
+    await put(b, { SYNC_INTERVAL_MINUTES: '5' });
+    let at = null;
+    for (let i = 0; i < 60 && !at; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      at = (await b.get('/api/sync')).data.sources.plex?.at;
+    }
+    assert.ok(at, 'after setting an interval the first sync starts by itself');
+    await b.stop();
+  });
+
+  /* ------------------------------ Kodi ------------------------------ */
+
+  const KODI_ENV = { TMDB_API_KEY: KEYS.tmdb, KODI_URL: mocks.urls.kodi, KODI_USER: KEYS.kodiUser, KODI_PASSWORD: KEYS.kodiPassword };
+  const K = S.kodi;
+  const kodiCalls = (m) => K.calls.filter((c) => c.method === m);
+
+  await step('Kodi: library, watch status and resume point come in for the linked user', async () => {
+    const b = await startApp(KODI_ENV);
+    const c = (await b.get('/api/config')).data;
+    assert.equal(c.kodi, true);
+    const us = (await b.get('/api/users')).data.users;
+    assert.equal(us[0].kodi, true, 'the first user gets the watch status of Kodi');
+    const st = JSON.stringify((await b.get('/api/server-settings')).data);
+    assert.ok(!st.includes(KEYS.kodiPassword), 'the password of Kodi must never go outside');
+
+    const t = (await b.post('/api/server-settings/test', { group: 'kodi' })).data;
+    assert.equal(t.ok, true, t.message);
+    assert.match(t.message, /Kodi 21\.1/);
+    assert.match(t.message, /3 movies and 1 series/);
+
+    const r = await b.post('/api/sync', {});
+    assert.equal(r.status, 200);
+    let s;
+    for (let i = 0; i < 300; i++) {
+      s = (await b.get('/api/sync')).data;
+      if (!s.running) break;
+      await new Promise((res) => setTimeout(res, 100));
+    }
+    assert.equal(s.sources.kodi.ok, true, JSON.stringify(s.sources.kodi));
+    assert.match(s.sources.kodi.message, /3 of 4 titles linked/, 'the unknown thing is skipped');
+    assert.match(s.sources.kodi.message, /1 without TMDB link skipped \("Unknown"\)/, 'the skipped title is named');
+    assert.equal(s.sources.watch.ok, true, JSON.stringify(s.sources.watch));
+    assert.ok(kodiCalls('VideoLibrary.GetMovies').length >= 4, 'the library is read in pieces of several pages');
+
+    const lib = (await b.get('/api/library?limit=100')).data;
+    const items = lib.items || lib;
+    for (const t2 of ['The Matrix', 'Inception', 'Game of Thrones']) assert.equal(items.find((i) => i.title === t2)?.state.in_kodi, true, t2);
+
+    const me = b.as(us[0].id);
+    assert.equal((await me.get('/api/title/movie/603')).data.state.status, 'seen');
+    assert.equal((await me.get('/api/title/movie/27205')).data.state.resume.position_ms, 1200000);
+    const s1 = (await me.get('/api/season/1399/1')).data.episodes;
+    assert.deepEqual(s1.map((e) => e.watched), [true, false, false]);
+    assert.equal(s1[1].resume.position_ms, 600000);
+    assert.equal((await me.get('/api/title/tv/1399')).data.state.watched_count, 1, 'specials do not count');
+    await b.stop();
+  });
+
+  await step('Kodi: changes go back to Kodi, and playing resumes at the watch position of the app', async () => {
+    const b = await startApp(KODI_ENV);
+    const syncNow = async () => {
+      await b.post('/api/sync', {});
+      for (let i = 0; i < 300; i++) {
+        const s = (await b.get('/api/sync')).data;
+        if (!s.running) return s;
+        await new Promise((res) => setTimeout(res, 100));
+      }
+      throw new Error('Sync did not finish');
+    };
+    await syncNow();
+    const me = b.as(1);
+
+    // Unwatched and watched again, with a chosen date.
+    let r = await me.post('/api/watched', { type: 'movie', tmdb_id: 603, watched: false });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.writeback.queued, 1);
+    assert.deepEqual(r.data.writeback.failed, []);
+    assert.equal(K.movies[1].playcount, 0);
+    r = await me.post('/api/watched', { type: 'movie', tmdb_id: 603, watched: true, watched_at: '2020-02-03T20:15:00Z' });
+    assert.equal(K.movies[1].playcount, 1);
+    assert.match(K.movies[1].lastplayed, /^2020-02-0[34] \d\d:\d\d:\d\d$/);
+
+    // Setting and wiping a resume point; the total duration stays.
+    await me.post('/api/progress', { type: 'movie', tmdb_id: 27205, position_seconds: 900 });
+    assert.deepEqual(K.movies[2].resume, { position: 900, total: 8880 });
+    await me.post('/api/progress', { type: 'movie', tmdb_id: 27205, position_ms: 0 });
+    assert.equal(K.movies[2].resume.position, 0);
+
+    // Mark an episode as watched.
+    await me.post('/api/watched', { type: 'tv', tmdb_id: 1399, season: 1, episode: 3, watched: true });
+    assert.equal(K.episodes[103].playcount, 1);
+    await me.post('/api/watched', { type: 'tv', tmdb_id: 1399, season: 1, episode: 3, watched: false });
+    assert.equal(K.episodes[103].playcount, 0);
+
+    // A second sync changes nothing (the status from Kodi is the same as in the app).
+    await syncNow();
+    assert.equal((await me.get('/api/title/movie/603')).data.state.status, 'seen');
+    assert.equal((await me.get('/api/title/movie/27205')).data.state.resume, null);
+
+    // Sources: Kodi is there, with the watch position.
+    await me.post('/api/progress', { type: 'movie', tmdb_id: 27205, position_seconds: 600 });
+    let src = (await me.get('/api/sources/movie/27205')).data;
+    assert.deepEqual([src.kodi.exact, src.kodi.resumes, src.kodi.position_ms, src.kodi.owner], [true, true, 600000, null]);
+
+    // Playing: first the position goes to Kodi, then the movie starts and Kodi resumes.
+    K.calls.length = 0;
+    K.opens.length = 0;
+    r = await me.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205 });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual([r.data.ok, r.data.resumed, r.data.position_ms], [true, true, 600000]);
+    assert.deepEqual(K.opens, [{ item: { movieid: 2 }, options: { resume: true } }]);
+    assert.deepEqual(K.movies[2].resume, { position: 600, total: 8880 });
+    const order = K.calls.map((x) => x.method);
+    assert.ok(order.indexOf('VideoLibrary.SetMovieDetails') < order.indexOf('Player.Open'), 'first the position, then playing');
+
+    // Series without an episode: the next one, here where you left off (S01E02 at 10 minutes).
+    K.opens.length = 0;
+    r = await me.post('/api/kodi/play', { type: 'tv', tmdb_id: 1399 });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.match(r.data.label, /S01E02/);
+    assert.deepEqual(K.opens, [{ item: { episodeid: 102 }, options: { resume: true } }]);
+    // A chosen episode without a resume point starts at 0.
+    K.opens.length = 0;
+    r = await me.post('/api/kodi/play', { type: 'tv', tmdb_id: 1399, season: 1, episode: 3 });
+    assert.deepEqual(K.opens, [{ item: { episodeid: 103 }, options: { resume: true } }]);
+    assert.equal(r.data.position_ms, 0);
+    src = (await me.get('/api/sources/tv/1399?season=1&episode=3')).data;
+    assert.equal(src.kodi.exact, true);
+    src = (await me.get('/api/sources/tv/1399?season=2&episode=1')).data;
+    assert.equal(src.kodi.exact, false, 'this episode is not in Kodi');
+
+    // Errors you can understand.
+    r = await me.post('/api/kodi/play', { type: 'tv', tmdb_id: 1399, season: 3, episode: 1 });
+    assert.equal(r.status, 404);
+    assert.match(r.data.error, /is not in Kodi/);
+    r = await me.post('/api/kodi/play', { type: 'movie', tmdb_id: 155 });
+    assert.equal(r.status, 404);
+    assert.match(r.data.error, /not in your Kodi library/);
+    r = await me.post('/api/kodi/play', { type: 'tv', tmdb_id: 1399, season: 1 });
+    assert.equal(r.status, 400);
+    assert.equal((await me.post('/api/kodi/play', { type: 'boek', tmdb_id: 1 })).status, 400);
+
+    // A second user watches along without changing the watch position of Kodi.
+    r = await b.post('/api/users', { name: 'Anna' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.kodi, false);
+    const anna2 = b.as(r.data.id);
+    src = (await anna2.get('/api/sources/movie/27205')).data;
+    assert.deepEqual([src.kodi.resumes, src.kodi.owner, src.kodi.position_ms], [false, 'Onno', 0]);
+    K.opens.length = 0;
+    K.movies[2].resume = { position: 123, total: 8880 };
+    r = await anna2.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205 });
+    assert.deepEqual(K.opens, [{ item: { movieid: 2 }, options: { resume: false } }]);
+    assert.equal(r.data.resumed, false);
+    assert.equal(K.movies[2].resume.position, 123, "Anna's watch position does not overwrite Onno's");
+
+    // Kodi has one watch status: whoever takes it over takes it away from the other.
+    r = await b.put(`/api/users/${anna2 && r.status ? (await b.get('/api/users')).data.users.find((u) => u.name === 'Anna').id : 0}`, { kodi: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    let list = (await b.get('/api/users')).data.users;
+    assert.deepEqual(list.map((u) => [u.name, u.kodi]), [['Onno', false], ['Anna', true]]);
+    await b.put(`/api/users/${list[0].id}`, { kodi: true });
+    list = (await b.get('/api/users')).data.users;
+    assert.deepEqual(list.map((u) => [u.name, u.kodi]), [['Onno', true], ['Anna', false]]);
+    await b.stop();
+  });
+
+  await step('Kodi: a wrong number from Kodi is recognised and repaired, and what came from it is cleaned up', async () => {
+    // Really happened: Kodi gave a number for Tour of Duty that is a different series at TMDB (Hot Girls Wanted: Turned On).
+    const before = { shows: { ...K.shows }, episodes: { ...K.episodes }, movies: { ...K.movies } };
+    K.shows[8] = { title: 'Tour of Duty', year: 1987, uniqueid: { tmdb: '71373', tvdb: '71373' } };
+    K.shows[9] = { title: 'Breaking Bad', year: 2008, uniqueid: { tmdb: '71373' } }; // no other number: search by title
+    K.shows[10] = { title: 'A Series Nobody Knows', year: 2001, uniqueid: { tmdb: '71373' } }; // nothing to be found
+    K.movies[11] = { title: 'Completely Different Name', uniqueid: { tmdb: '4242', imdb: 'tt0004242' }, playcount: 0, lastplayed: '', resume: { position: 0, total: 0 }, runtime: 100 }; // two numbers point to the same title
+    K.movies[10] = { title: 'Fault at TMDB', uniqueid: { tmdb: '66666' }, playcount: 0, lastplayed: '', resume: { position: 0, total: 0 }, runtime: 100 };
+    K.episodes[105] = { tvshowid: 8, season: 1, episode: 1, playcount: 1, lastplayed: '2023-06-10 20:00:00', resume: { position: 0, total: 0 }, runtime: 2700 };
+    const b = await startApp(KODI_ENV);
+    try {
+      // Imitate the situation of the past: the wrong link and what was taken over because of it.
+      const seed = new DatabaseSync(path.join(b.dir, DB_FILE));
+      const uid = seed.prepare('SELECT id FROM users ORDER BY id LIMIT 1').get().id;
+      seed.prepare("INSERT INTO library(type, tmdb_id, source, ext_id, added_at, seen_at) VALUES('tv', 71373, 'kodi', '8', 1, 1)").run();
+      const w = seed.prepare('INSERT INTO watched(user_id, type, tmdb_id, season, episode, watched_at, source) VALUES(?, ?, ?, ?, ?, ?, ?)');
+      w.run(uid, 'tv', 71373, 1, 1, 1700000000000, 'kodi'); // came from Kodi: does not belong to this series
+      w.run(uid, 'tv', 71373, 1, 2, 1700000000000, 'web'); // marked by yourself: stays
+      seed.prepare('INSERT INTO progress(user_id, type, tmdb_id, season, episode, position_ms, duration_ms, updated_at, plex_ms, jellyfin_ms, kodi_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)')
+        .run(uid, 'tv', 71373, 1, 3, 5000, 10000, Date.now(), 5000);
+      seed.close();
+
+      assert.equal((await b.post('/api/sync', {})).status, 200);
+      let s;
+      for (let i = 0; i < 300; i++) {
+        s = (await b.get('/api/sync')).data;
+        if (!s.running) break;
+        await new Promise((res) => setTimeout(res, 100));
+      }
+      const msg = s.sources.kodi.message;
+      assert.equal(s.sources.kodi.ok, true, JSON.stringify(s.sources.kodi));
+      assert.match(msg, /2 wrong numbers fixed from Kodi/, msg);
+      assert.match(msg, /"Tour of Duty" \(Kodi gave TMDB number 71373, at TMDB that is "Hot Girls Wanted: Turned On"\)/, msg);
+      assert.match(msg, /Skipped because the number from Kodi belongs to another title: "A Series Nobody Knows"/, msg);
+
+      const chk = new DatabaseSync(path.join(b.dir, DB_FILE));
+      const lib = chk.prepare("SELECT type, tmdb_id, ext_id FROM library WHERE source = 'kodi' ORDER BY type, tmdb_id").all().map((r) => `${r.type}:${r.tmdb_id}:${r.ext_id}`);
+      assert.ok(lib.includes('tv:11095:8'), `Tour of Duty belongs to the right number: ${lib}`);
+      assert.ok(lib.includes('tv:1396:9'), `searching by title finds Breaking Bad: ${lib}`);
+      assert.ok(lib.includes('tv:1399:7') && lib.includes('movie:603:1'), 'the rest stays as it was');
+      assert.ok(lib.includes('movie:4242:11'), `two numbers that point to the same title go above another name in Kodi: ${lib}`);
+      assert.ok(lib.includes('movie:66666:10'), 'with a fault at TMDB the number from Kodi stays, unchecked');
+      assert.ok(!lib.some((x) => x.startsWith('tv:71373')), `nothing linked to Turned On any more: ${lib}`);
+      assert.equal(chk.prepare("SELECT COUNT(*) n FROM library WHERE tmdb_id = 71373 AND source = 'kodi'").get().n, 0);
+      assert.equal(chk.prepare("SELECT COUNT(*) n FROM watched WHERE tmdb_id = 71373 AND source = 'kodi'").get().n, 0, 'what came from Kodi is gone from the wrong series');
+      assert.equal(chk.prepare("SELECT COUNT(*) n FROM watched WHERE tmdb_id = 71373 AND source = 'web'").get().n, 1, 'what you marked yourself stays');
+      assert.equal(chk.prepare('SELECT COUNT(*) n FROM progress WHERE tmdb_id = 71373').get().n, 0, 'the resume point from Kodi is gone from the wrong series');
+      chk.close();
+
+      const me = b.as(uid);
+      const items = (await b.get('/api/library?limit=100')).data.items;
+      assert.equal(items.find((i) => i.title === 'Tour of Duty')?.state.in_kodi, true);
+      assert.notEqual(items.find((i) => i.title === 'Hot Girls Wanted: Turned On')?.state.in_kodi, true, 'Turned On is no longer in Kodi');
+      assert.equal((await me.get('/api/title/tv/11095')).data.state.watched_count, 1, 'the watched episode is now at Tour of Duty');
+      assert.equal((await me.get('/api/title/tv/71373')).data.state.watched_count, 1, 'only the episode marked by yourself stays at Turned On');
+
+      // A second sync changes nothing and reports the same.
+      await b.post('/api/sync', {});
+      for (let i = 0; i < 300; i++) {
+        s = (await b.get('/api/sync')).data;
+        if (!s.running) break;
+        await new Promise((res) => setTimeout(res, 100));
+      }
+      assert.match(s.sources.kodi.message, /2 wrong numbers fixed from Kodi/);
+    } finally {
+      await b.stop();
+      K.shows = before.shows; K.episodes = before.episodes; K.movies = before.movies;
+    }
+  });
+
+  await step('Kodi: a wrong password or Kodi off gives a clear message, and wiping works', async () => {
+    const b = await startApp(KODI_ENV);
+    await put(b, { KODI_PASSWORD: 'fout' });
+    let t = (await b.post('/api/server-settings/test', { group: 'kodi' })).data;
+    assert.equal(t.ok, false);
+    assert.match(t.message, /401|refused/);
+    let r = await b.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205 });
+    assert.ok(r.status >= 400, 'without a library (no sync yet) nothing can be played');
+    await put(b, { KODI_PASSWORD: KEYS.kodiPassword });
+    t = (await b.post('/api/server-settings/test', { group: 'kodi' })).data;
+    assert.equal(t.ok, true, t.message);
+
+    K.down = true;
+    t = (await b.post('/api/server-settings/test', { group: 'kodi' })).data;
+    assert.equal(t.ok, false);
+    K.down = false;
+
+    // Address without port: a tip with the usual port of Kodi.
+    await put(b, { KODI_URL: 'http://127.0.0.1' });
+    t = (await b.post('/api/server-settings/test', { group: 'kodi' })).data;
+    assert.equal(t.ok, false);
+    assert.match(t.message, /8080/);
+    // Wiping falls back on .env.
+    await b.put('/api/server-settings', { values: {}, clear: ['KODI_URL'] });
+    assert.equal((await b.get('/api/config')).data.kodi, true);
+    await b.stop();
+
+    // Without Kodi in the settings: no connection, and playing explains why not.
+    const c = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+    assert.equal((await c.get('/api/config')).data.kodi, false);
+    assert.equal((await c.get('/api/users')).data.users[0].kodi, false);
+    r = await c.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205 });
+    assert.equal(r.status, 400);
+    assert.match(r.data.error, /has not been set up/);
+    // Fill in under Settings: the first user is linked, without a restart.
+    await put(c, { KODI_URL: mocks.urls.kodi, KODI_USER: KEYS.kodiUser, KODI_PASSWORD: KEYS.kodiPassword });
+    assert.equal((await c.get('/api/users')).data.users[0].kodi, true);
+    const t2 = (await c.post('/api/server-settings/test', { group: 'kodi' })).data;
+    assert.equal(t2.ok, true, t2.message);
+    await c.stop();
+  });
+
+  await step('Android TV: launcher icon, banner, TV recognition in the app and TV mode on the website', async () => {
+    const manifest = fs.readFileSync(path.join(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
+    assert.match(manifest, /android\.intent\.category\.LEANBACK_LAUNCHER/, 'home screen of Android TV');
+    assert.match(manifest, /android\.intent\.category\.LAUNCHER/, 'the phone keeps working');
+    assert.match(manifest, /android:name="android\.software\.leanback"\s+android:required="false"/);
+    assert.match(manifest, /android:name="android\.hardware\.touchscreen"\s+android:required="false"/);
+    assert.match(manifest, /android:banner="@drawable\/banner"/);
+    // The banner has to exist, as PNG, and exactly 320x180 px (xhdpi) with bigger variants.
+    for (const [dir, w, h] of [['drawable-xhdpi', 320, 180], ['drawable-xxhdpi', 480, 270], ['drawable-xxxhdpi', 640, 360]]) {
+      const png = fs.readFileSync(path.join(root, 'android/app/src/main/res', dir, 'banner.png'));
+      assert.equal(png.subarray(1, 4).toString(), 'PNG');
+      assert.equal(png.readUInt32BE(16), w, `${dir} breedte`);
+      assert.equal(png.readUInt32BE(20), h, `${dir} hoogte`);
+    }
+    const javaDir = path.join(root, 'android/app/src/main/java/app');
+    const java = fs.readFileSync(path.join(javaDir, fs.readdirSync(javaDir)[0], 'MainActivity.java'), 'utf8');
+    assert.match(java, /public boolean isTv\(\)/, 'the website can ask whether this is a TV');
+    assert.match(java, /UI_MODE_TYPE_TELEVISION/);
+    assert.match(java, /getLeanbackLaunchIntentForPackage/, 'apps that are only for the TV we can start');
+    assert.match(java, /CATEGORY_LEANBACK_LAUNCHER/, 'and find');
+    assert.match(java, /window\.whatshitBack/, 'Back first closes an open panel');
+    assert.match(java, /org\.jellyfin\.androidtv/);
+
+    // The server serves tv.js and the page loads it.
+    const a = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+    const page = await fetch(`${a.base}/`).then((r) => r.text());
+    assert.match(page, /<script src="tv\.js" defer><\/script>/);
+    const js = await fetch(`${a.base}/tv.js`);
+    assert.equal(js.status, 200);
+    assert.match(js.headers.get('content-type'), /javascript/);
+    await a.stop();
+
+    // tv.js in a faked page: off on a phone, on with the Android bridge or ?tv=1, and off with ?tv=0.
+    const code = fs.readFileSync(path.join(root, 'public/tv.js'), 'utf8');
+    const run = (search, bridge, stored = {}) => {
+      const added = [];
+      const listeners = [];
+      const store = { ...stored };
+      const win = { WhatshITApp: bridge, addEventListener: () => {}, i18n: { slug: BRAND_SLUG } };
+      const sandbox = {
+        window: win,
+        requestAnimationFrame: (f) => f(),
+        MutationObserver: class { observe() {} },
+        document: {
+          querySelector: () => null,
+          documentElement: { classList: { add: (c) => added.push(c) }, style: { setProperty: () => {} } },
+          addEventListener: (t) => listeners.push(t),
+        },
+        location: { search },
+        localStorage: { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } },
+        URLSearchParams,
+        KeyboardEvent: class {},
+        getComputedStyle: () => ({}),
+      };
+      vm.runInNewContext(code, sandbox);
+      return { added, listeners, store, win };
+    };
+    let r = run('', undefined);
+    assert.deepEqual(r.added, [], 'phone: no TV mode');
+    assert.deepEqual(r.listeners, [], 'phone: no keyboard behaviour');
+    assert.equal(typeof r.win.whatshitBack, 'function');
+    assert.equal(r.win.whatshitBack(), false, 'nothing open: Back is for the app');
+    r = run('', { isTv: () => true });
+    assert.deepEqual(r.added, ['tv'], 'the app says it is a TV');
+    assert.ok(r.listeners.includes('keydown'));
+    r = run('', { isTv: () => false });
+    assert.deepEqual(r.added, [], 'the app says it is not a TV');
+    r = run('?tv=1', undefined);
+    assert.deepEqual(r.added, ['tv']);
+    assert.equal(r.store[TV_STORE], '1', '?tv=1 is remembered');
+    r = run('', undefined, { [TV_STORE]: '1' });
+    assert.deepEqual(r.added, ['tv'], 'and also applies without ?tv=1');
+    r = run('?tv=0', undefined, { [TV_STORE]: '1' });
+    assert.deepEqual(r.added, [], '?tv=0 switches it off again');
+    assert.equal(r.store[TV_STORE], undefined);
+  });
+
+  await step('Android TV: the tab bar fits on the screen and the arrows first stay in their own part of the page', async () => {
+    const code = fs.readFileSync(path.join(root, 'public/tv.js'), 'utf8');
+    // A small faked page: elements with a place on the screen and a zone (header, tabs or content).
+    function page({ tabWidth }) {
+      const vars = {};
+      const keys = [];
+      let active = null;
+      let current = null;
+      const items = [];
+      const mk = (name, zone, [left, top, width, height]) => {
+        const el = {
+          name, zone, tagName: 'BUTTON', tabIndex: 0, disabled: false, dataset: {}, type: 'button',
+          getBoundingClientRect: () => ({ left, top, right: left + width, bottom: top + height, width, height }),
+          getClientRects: () => [1],
+          closest: (sel) => (sel === '.tabs' && zone === 'tabs' ? el : sel === '.top' && zone === 'head' ? el : sel === '#subtabs' && zone === 'sub' ? el : null),
+          matches: () => true,
+          focus: () => { active = el; },
+          scrollIntoView: () => { el.scrolled = (el.scrolled || 0) + 1; },
+          classList: { contains: () => false },
+        };
+        items.push(el);
+        return el;
+      };
+      const bar = { clientWidth: 768, scrollLeft: 5, get scrollWidth() { return tabWidth(Number.parseFloat(vars['--tabfs']), Number.parseFloat(vars['--tabpad'])); } };
+      const body = { contains: () => true, querySelectorAll: () => items };
+      const doc = {
+        body,
+        get activeElement() { return active || body; },
+        querySelector: (sel) => (sel === '.tabs' ? bar : sel.startsWith('.tabs a') ? current : sel === '#subtabs a[aria-current="page"]' ? items.find((x) => x.zone === 'sub' && x.chosen) || null : sel === '#subtabs a' ? items.find((x) => x.zone === 'sub') || null : null),
+        documentElement: { classList: { add: () => {} }, style: { setProperty: (k, v) => { vars[k] = v; } } },
+        addEventListener: (t, f) => { if (t === 'keydown') keys.push(f); },
+        fonts: undefined,
+      };
+      const win = { addEventListener: () => {}, i18n: { slug: BRAND_SLUG } };
+      vm.runInNewContext(code, {
+        window: win, document: doc, location: { search: '' }, requestAnimationFrame: (f) => f(), MutationObserver: class { observe() {} },
+        localStorage: { getItem: (k) => (k === TV_STORE ? '1' : null), setItem: () => {}, removeItem: () => {} }, URLSearchParams, KeyboardEvent: class {},
+        getComputedStyle: () => ({ visibility: 'visible' }),
+      });
+      return {
+        vars, bar, mk, items, setCurrent: (el) => { current = el; }, focus: (el) => { active = el; },
+        press: (key) => { const e = { key, preventDefault() { this.prevented = true; } }; keys.forEach((f) => f(e)); return e; },
+        get on() { return active?.name; },
+      };
+    }
+
+    // 1. The tab bar: the first size that fits is used; if nothing fits, it keeps sliding, with the current tab in view.
+    let pg = page({ tabWidth: () => 700 });
+    assert.equal(pg.vars['--tabfs'], '15px', 'on a wide screen the big size stays');
+    pg = page({ tabWidth: (size, pad) => 100 + 8 * (2 * pad + size * 4.5) }); // 864 at 15px, 796 at 14px, 764 at 14px with less space
+    assert.deepEqual([pg.vars['--tabfs'], pg.vars['--tabpad']], ['14px', '10px'], 'on a narrow screen the tabs become smaller, just enough');
+    assert.ok(pg.bar.scrollWidth <= pg.bar.clientWidth, 'and then they fit');
+    assert.equal(pg.bar.scrollLeft, 0, 'and the bar is not slid sideways');
+    pg = page({ tabWidth: () => 2000 });
+    assert.equal(pg.vars['--tabfs'], '11.5px', 'the smallest size is the lower limit');
+
+    // 2. Arrows. The tab bar stays at the top while the page scrolls, so it is always close by; the previous part can
+    //    be a whole screen higher up. Up must still be the previous part.
+    pg = page({ tabWidth: () => 700 });
+    const brand = pg.mk('zoekveld', 'head', [200, -520, 400, 46]);
+    const sync = pg.mk('sync', 'head', [790, -520, 120, 46]);
+    const tabA = pg.mk('tab-discover', 'tabs', [30, 10, 80, 40]);
+    const tabB = pg.mk('tab-settings', 'tabs', [700, 10, 100, 40]);
+    pg.setCurrent(tabB);
+    const above = pg.mk('previous', 'body', [50, -300, 200, 36]);
+    const here = pg.mk('current', 'body', [50, 400, 300, 36]);
+    const next = pg.mk('next', 'body', [50, 600, 300, 36]);
+    pg.focus(here);
+    // A row of submenus (Settings, Personal) hangs above the content: up from the first content lands on the chosen section, not on the
+    // nearest one. (On a real page there is then nothing above that first content; the rest is taken away here.)
+    const rest = [above, here, next];
+    for (const x of rest) pg.items.splice(pg.items.indexOf(x), 1);
+    const subA = pg.mk('sub-display', 'sub', [50, 100, 90, 38]);
+    const subB = pg.mk('sub-connections', 'sub', [560, 100, 110, 38]);
+    subB.chosen = true;
+    const first = pg.mk('first', 'body', [60, 180, 200, 36]);
+    pg.focus(first);
+    pg.press('ArrowUp');
+    assert.equal(pg.on, 'sub-connections', 'up from the content: the chosen submenu, even if another is closer');
+    pg.press('ArrowLeft');
+    assert.equal(pg.on, 'sub-display', 'within the row of submenus it simply goes to the next');
+    pg.press('ArrowDown');
+    assert.equal(pg.on, 'first');
+    // The row of submenus hangs directly under the main tabs: down from a tab lands on the chosen submenu, up goes back.
+    pg.press('ArrowUp');
+    pg.press('ArrowUp');
+    assert.equal(pg.on, 'tab-settings', 'up from the submenu: the current main tab');
+    pg.press('ArrowDown');
+    assert.equal(pg.on, 'sub-connections', 'down from the main tabs: the chosen submenu, not the content right away');
+    pg.press('ArrowDown');
+    assert.equal(pg.on, 'first', 'down from the submenu: the content');
+    for (const x of [first, subA, subB]) pg.items.splice(pg.items.indexOf(x), 1);
+    pg.items.push(...rest);
+    pg.focus(here);
+    let e = pg.press('ArrowUp');
+    assert.equal(pg.on, 'previous', 'up: the previous part, even though the tab bar is closer');
+    assert.ok(e.prevented);
+    pg.press('ArrowUp');
+    assert.equal(pg.on, 'tab-settings', 'there is nothing above the content any more: the current tab');
+    pg.press('ArrowLeft');
+    assert.equal(pg.on, 'tab-discover', 'left and right stay in the tab bar');
+    pg.press('ArrowUp');
+    assert.equal(pg.on, 'zoekveld', 'up from the tab bar: the header (closest)');
+    pg.press('ArrowDown');
+    assert.equal(pg.on, 'tab-settings', 'down from the header: the current tab');
+    pg.press('ArrowDown');
+    assert.equal(pg.on, 'current', 'down from the tab bar: the first content that is in view under the bar (not what has been scrolled away above it)');
+    pg.focus(here);
+    pg.press('ArrowDown');
+    assert.equal(pg.on, 'next');
+    pg.press('ArrowDown');
+    assert.equal(pg.on, 'next', 'at the bottom the focus stays');
+    pg.press('ArrowRight');
+    assert.equal(pg.on, 'next', 'right stays in the content and does not jump to another part');
+  });
+
+  await step('Android TV: a short OK opens a card, holding OK down or the menu key opens the menu for quick processing', async () => {
+    const code = fs.readFileSync(path.join(root, 'public/tv.js'), 'utf8');
+    const handlers = { keydown: [], keyup: [] };
+    const timers = [];
+    const log = [];
+    const mkEl = (isCard) => ({
+      tagName: 'BUTTON', tabIndex: 0, dataset: {}, type: 'button', disabled: false, isConnected: true,
+      matches: (sel) => isCard && sel === 'button.card',
+      click: () => log.push('klik'),
+      dispatchEvent: (ev) => { log.push(ev.type); return true; },
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 }),
+      getClientRects: () => [1], closest: () => null, focus: () => {}, scrollIntoView: () => {}, classList: { contains: () => false },
+    });
+    const card = mkEl(true);
+    const plain = mkEl(false);
+    let active = card;
+    const body = { contains: () => true, querySelectorAll: () => [card] };
+    vm.runInNewContext(code, {
+      window: { addEventListener: () => {}, i18n: { slug: BRAND_SLUG } },
+      document: {
+        body, get activeElement() { return active; }, querySelector: () => null, fonts: undefined,
+        documentElement: { classList: { add: () => {} }, style: { setProperty: () => {} } },
+        addEventListener: (t, f) => { (handlers[t] ||= []).push(f); },
+      },
+      location: { search: '' }, requestAnimationFrame: (f) => f(), MutationObserver: class { observe() {} },
+      localStorage: { getItem: (k) => (k === TV_STORE ? '1' : null), setItem: () => {}, removeItem: () => {} },
+      URLSearchParams, KeyboardEvent: class {}, MouseEvent: class { constructor(type) { this.type = type; } },
+      getComputedStyle: () => ({ visibility: 'visible' }),
+      setTimeout: (f, ms) => { const t = { f, ms, live: true }; timers.push(t); return t; },
+      clearTimeout: (t) => { if (t) t.live = false; },
+    });
+    const press = (type, key, extra = {}) => {
+      const e = { key, repeat: false, preventDefault() { this.prevented = true; }, ...extra };
+      for (const f of handlers[type]) f(e);
+      return e;
+    };
+    const fire = () => timers.filter((t) => t.live).forEach((t) => { t.live = false; t.f(); });
+
+    // Short OK: nothing happens until release, and then the card simply opens.
+    let e = press('keydown', 'Enter');
+    assert.ok(e.prevented, 'the card no longer clicks by itself when pressed');
+    assert.deepEqual(log, []);
+    press('keyup', 'Enter');
+    assert.deepEqual(log, ['klik'], 'short OK = open');
+
+    // OK held down: the menu opens (app.js listens for "contextmenu"), releasing afterwards opens nothing extra.
+    log.length = 0;
+    press('keydown', 'Enter');
+    const before = timers.length;
+    press('keydown', 'Enter', { repeat: true });
+    press('keydown', 'Enter', { repeat: true });
+    assert.equal(timers.length, before, 'key repeat does not start a second timer');
+    assert.ok(timers.some((t) => t.live && t.ms >= 400 && t.ms <= 800), 'long is about half a second');
+    fire();
+    assert.deepEqual(log, ['contextmenu'], 'holding down opens the menu');
+    press('keyup', 'Enter');
+    assert.deepEqual(log, ['contextmenu'], 'releasing after the menu opens nothing');
+
+    // An arrow while holding breaks it off: nothing opens.
+    log.length = 0;
+    press('keydown', 'Enter');
+    press('keydown', 'ArrowRight');
+    fire();
+    press('keyup', 'Enter');
+    assert.deepEqual(log, [], 'arrow while holding: nothing opens');
+
+    // The menu key of the remote control.
+    e = press('keydown', 'ContextMenu');
+    assert.deepEqual(log, ['contextmenu']);
+    assert.ok(e.prevented);
+    log.length = 0;
+    press('keydown', 'Unidentified', { keyCode: 82 });
+    assert.deepEqual(log, ['contextmenu'], 'also the Android menu key (keyCode 82)');
+
+    // Everything that is not a card stays as it was: OK is not intercepted.
+    log.length = 0;
+    active = plain;
+    e = press('keydown', 'Enter');
+    press('keyup', 'Enter');
+    assert.ok(!e.prevented, 'an ordinary button does its own thing');
+    assert.deepEqual(log, [], 'and tv.js does not click for it');
+    press('keydown', 'ContextMenu');
+    assert.deepEqual(log, [], 'the menu key does nothing outside a card');
+  });
+
+  /* ------------------------------ IPTV (Xtream) ------------------------------ */
+
+  const X = S.iptv;
+  const IPTV_ENV = { TMDB_API_KEY: KEYS.tmdb, IPTV_URL: mocks.urls.iptv, IPTV_USER: KEYS.iptvUser, IPTV_PASSWORD: KEYS.iptvPassword };
+  const waitSync = async (a) => {
+    let s;
+    for (let i = 0; i < 300; i++) {
+      s = (await a.get('/api/sync')).data;
+      if (!s.running) break;
+      await new Promise((res) => setTimeout(res, 100));
+    }
+    return s;
+  };
+
+  // A provider is read at most once a day, and whoever asks for it on purpose not within half an hour of the previous attempt. The test
+  // lets time pass by ageing the last attempt in the database.
+  const ageIptv = (b, ms) => {
+    const d = new DatabaseSync(path.join(b.dir, DB_FILE));
+    try {
+      d.prepare('UPDATE iptv_attempts SET attempted_at = attempted_at - ? WHERE attempted_at > 0').run(ms);
+      d.prepare('UPDATE iptv_sources SET refreshed_at = refreshed_at - ? WHERE refreshed_at IS NOT NULL').run(ms);
+    } finally {
+      d.close();
+    }
+  };
+  // Ask on purpose for a fresh IPTV list, even if one was just read.
+  const rereadIptv = async (b) => {
+    ageIptv(b, 2 * 3600e3);
+    await b.post('/api/sync', { sources: ['iptv'] });
+    return waitSync(b);
+  };
+
+  await step('IPTV: filling in in the app, testing, reading the list and finding a title at the provider', async () => {
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb, KODI_URL: mocks.urls.kodi, KODI_USER: KEYS.kodiUser, KODI_PASSWORD: KEYS.kodiPassword });
+    try {
+      assert.equal((await b.get('/api/config')).data.iptv, false);
+      let t = (await b.post('/api/server-settings/test', { group: 'iptv' })).data;
+      assert.equal(t.ok, false);
+      assert.match(t.message, /address, username and password/);
+
+      // An m3u link contains the login in the address: we refuse that, so that the password is not stored visibly anywhere.
+      let r = await put(b, { IPTV_URL: `${mocks.urls.iptv}/get.php?username=${KEYS.iptvUser}&password=${KEYS.iptvPassword}&type=m3u` });
+      assert.equal(r.status, 400, JSON.stringify(r.data));
+      assert.match(r.data.error, /without a \?/);
+      assert.ok(!JSON.stringify(r.data).includes(KEYS.iptvPassword), 'the message does not repeat the password');
+
+      // The address may end with a bare path: the app only takes the address up to and including the port.
+      r = await put(b, { IPTV_URL: `${mocks.urls.iptv}/player_api.php`, IPTV_USER: KEYS.iptvUser, IPTV_PASSWORD: KEYS.iptvPassword });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal((await b.get('/api/config')).data.iptv, true);
+      const view = (await b.get('/api/server-settings')).data;
+      assert.ok(!JSON.stringify(view).includes(KEYS.iptvPassword), 'the password is never in the settings');
+      assert.equal(field(view, 'IPTV_PASSWORD').secret, true);
+      assert.equal(field(view, 'IPTV_PASSWORD').set, true);
+      assert.equal(field(view, 'IPTV_USER').value, KEYS.iptvUser);
+
+      t = (await b.post('/api/server-settings/test', { group: 'iptv' })).data;
+      assert.equal(t.ok, true, t.message);
+      assert.match(t.message, /Connected \(account active, until .*, 2 connections at a time\)/);
+      assert.match(t.message, /3 movie categories and 1 series categories/);
+      assert.ok(!t.message.includes(KEYS.iptvPassword));
+
+      // After saving, the app reads the list in by itself right away.
+      let s = await waitSync(b);
+      assert.equal(s.sources.iptv.ok, true, JSON.stringify(s.sources.iptv));
+      assert.match(s.sources.iptv.message, /7 movies and 2 series in the catalogue/);
+      assert.match(s.sources.iptv.message, /1 adult categories skipped/);
+      assert.ok(!X.calls.some((c) => c.includes('&c=3')), 'the category for adults is not even requested');
+      const peek = new DatabaseSync(path.join(b.dir, DB_FILE));
+      assert.equal(peek.prepare('SELECT COUNT(*) AS n FROM iptv_items WHERE ext_id = 599').get().n, 0);
+      assert.equal(peek.prepare('SELECT COUNT(*) AS n FROM iptv_items').get().n, 9);
+      peek.close();
+
+      // Finding titles: by TMDB number of the provider, otherwise by equal title with the same year.
+      const me = b.as((await b.get('/api/users')).data.users[0].id);
+      for (const [type, id, want] of [['movie', 603, true], ['movie', 27205, true], ['tv', 1399, true], ['movie', 155, false], ['movie', 4242, false]]) {
+        assert.equal((await me.get(`/api/title/${type}/${id}`)).data.in_iptv, want, `${type} ${id}`);
+      }
+      let src = (await me.get('/api/sources/movie/603')).data;
+      assert.deepEqual(src.iptv.items.map((i) => [i.ext_id, i.name, i.exact]), [[504, 'The Matrix 4K [NL]', true], [501, 'NL - The Matrix (1999)', true]],
+        'the Matrix from 2021 is another movie; the provider number 504 comes first');
+      assert.match(src.iptv.items[0].stream, /^\/iptv\/0\/movie\/504\.mkv\?e=\d{10}&t=[0-9a-f]{32}$/);
+      assert.equal(src.iptv.kodi, true);
+      const shown = JSON.stringify(src);
+      for (const hidden of [KEYS.iptvPassword, KEYS.iptvUser, '127.0.0.1']) assert.ok(!shown.includes(hidden), `the answer contains nothing of the login or the server (${hidden})`);
+      assert.equal((await me.get('/api/sources/movie/155')).data.iptv, null, 'another number at the provider: not the same movie');
+      src = (await me.get('/api/sources/movie/27205')).data;
+      assert.deepEqual(src.iptv.items.map((i) => i.ext_id), [502]);
+
+      // Series: the episode is looked up in the provider's list.
+      src = (await me.get('/api/sources/tv/1399')).data;
+      assert.deepEqual(src.iptv.items.map((i) => [i.ext_id, i.exact, i.stream.replace(/\?e=.*/, '')]), [[701, true, '/iptv/0/series/9001.mkv']]);
+      src = (await me.get('/api/sources/tv/1399?season=1&episode=3')).data;
+      assert.match(src.iptv.items[0].stream, /^\/iptv\/0\/series\/9003\.mp4\?e=\d+&t=/);
+      src = (await me.get('/api/sources/tv/1399?season=2&episode=1')).data;
+      assert.match(src.iptv.items[0].stream, /^\/iptv\/0\/series\/9011\.mkv\?e=\d+&t=/);
+      src = (await me.get('/api/sources/tv/1399?season=3&episode=1')).data;
+      assert.deepEqual([src.iptv.items[0].exact, src.iptv.items[0].stream], [false, null], 'the provider does not have that episode');
+
+      // Syncing again within six hours does not read anything again. Pressing Sync yourself does, but only if the list was not just fetched
+      // (otherwise you wait a few minutes for nothing every time).
+      const hits = () => X.calls.filter((c) => c.startsWith('/player_api.php?get_vod_streams')).length;
+      let n = hits();
+      await b.post('/api/sync', { sources: ['watch'] });
+      await waitSync(b);
+      assert.equal(hits(), n, 'synchronising another source does not touch the IPTV list');
+      await b.post('/api/sync', {});
+      s = await waitSync(b);
+      assert.equal(hits(), n, 'a manual sync leaves a list that is a few minutes old');
+      assert.match(s.sources.iptv.message, /checked at most once a day/);
+      assert.equal(s.sources.iptv.ok, true);
+      // A list that is a few hours old also stays: every provider is read at most once a day, by a scheduled sync and by Sync now alike.
+      ageIptv(b, 20 * 3600e3);
+      await b.post('/api/sync', {});
+      s = await waitSync(b);
+      assert.equal(hits(), n, 'twenty hours after the previous attempt an ordinary sync does not look again yet');
+      ageIptv(b, 5 * 3600e3);
+      await b.post('/api/sync', {});
+      s = await waitSync(b);
+      assert.ok(hits() > n, 'after a day a sync reads the list again');
+      assert.equal(s.sources.iptv.ok, true);
+      n = hits();
+      // Whoever asks only for IPTV on purpose (the button in Settings) reads sooner, but not within half an hour of the previous attempt.
+      await b.post('/api/sync', { sources: ['iptv'] });
+      s = await waitSync(b);
+      assert.equal(hits(), n, 'just read: asking on purpose does not read again either');
+      assert.match(s.sources.iptv.message, /Just read: wait until/);
+      await rereadIptv(b);
+      assert.ok(hits() > n, 'two hours later it does: whoever asks only for IPTV on purpose gets a fresh list');
+      assert.ok(!b.log.join('').includes(KEYS.iptvPassword), 'the password is nowhere in the log');
+
+      // Wiping switches the connection off (there is nothing in .env), and the provider's list disappears.
+      r = await put(b, {}, ['IPTV_URL', 'IPTV_USER', 'IPTV_PASSWORD']);
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal((await b.get('/api/config')).data.iptv, false);
+      assert.equal((await me.get('/api/title/movie/603')).data.in_iptv, false);
+      assert.equal((await me.get('/api/sources/movie/603')).data.iptv, null);
+      assert.equal((await b.post('/api/server-settings/test', { group: 'iptv' })).data.ok, false);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('Kodi: after Stop the app closes the IPTV stream and quits Kodi, but only if the TV app asked for it', async () => {
+    const b = await startApp({ ...IPTV_ENV, ...KODI_ENV, KODI_WATCH_POLL_MS: '60' });
+    try {
+      await b.post('/api/sync', { sources: ['iptv'] });
+      await waitSync(b);
+      const me = b.as((await b.get('/api/users')).data.users[0].id);
+      const stream = b.base + (await me.get('/api/sources/movie/603')).data.iptv.items.find((i) => i.ext_id === 501).stream;
+      const until = async (fn, what) => {
+        for (let i = 0; i < 80; i++) {
+          if (await fn()) return;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        assert.fail(`took too long: ${what}`);
+      };
+      const open = async (ua) => {
+        const ctrl = new AbortController();
+        const res = await fetch(stream, { headers: { 'User-Agent': ua }, signal: ctrl.signal });
+        const reader = res.body.getReader();
+        await reader.read();
+        return { reader, ctrl };
+      };
+      assert.equal((await b.anon.post('/api/kodi/watch', {})).status, 401, 'only after logging in');
+
+      // Without "back" (for example from a phone) Kodi simply stays on.
+      K.opens.length = 0;
+      K.quits = 0;
+      let r = await me.post('/api/iptv/play', { type: 'movie', tmdb_id: 603, ext_id: 501 });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      K.players = [];
+      await new Promise((rr) => setTimeout(rr, 500));
+      assert.equal(K.quits, 0, 'no request from the TV app: Kodi stays on');
+
+      // With "back": Kodi plays, then Stop.
+      X.endless = true;
+      X.endlessOpen = 0;
+      X.endlessClosed = 0;
+      r = await me.post('/api/iptv/play', { type: 'movie', tmdb_id: 603, ext_id: 501, back: true, wait: true });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal(K.players.length, 1);
+      const kodiStream = await open('Kodi/21.1 (Linux; Android 11) Android/11');
+      const vlcStream = await open('VLC/3.0.20 LibVLC/3.0.20');
+      await until(() => X.endlessOpen === 2, 'twee streams open');
+      await new Promise((rr) => setTimeout(rr, 300));
+      assert.equal(K.quits, 0, 'Kodi is still playing: do nothing');
+      assert.equal(X.endlessOpen, 2);
+
+      K.players = []; // Stop in Kodi
+      await until(() => K.quits === 1, 'Kodi is quit');
+      await until(() => X.endlessOpen === 1, 'the stream of Kodi is closed');
+      const gone = await kodiStream.reader.read().then((x) => x.done, () => true);
+      assert.ok(gone, 'Kodi gets no more data');
+      const other = await Promise.race([vlcStream.reader.read().then((x) => x.done), new Promise((rr) => setTimeout(() => rr('running'), 200))]);
+      assert.equal(other, false, 'the stream of another player keeps running');
+      vlcStream.ctrl.abort();
+      await new Promise((rr) => setTimeout(rr, 400));
+      assert.equal(K.quits, 1, 'the quitting happens once');
+
+      // Open in player: the TV app itself reports that something is playing (Kodi chosen from the list).
+      X.endless = false;
+      K.players = [{ playerid: 1, type: 'video' }];
+      assert.equal((await me.post('/api/kodi/watch', {})).status, 200);
+      await new Promise((rr) => setTimeout(rr, 300));
+      assert.equal(K.quits, 1);
+      K.players = [];
+      await until(() => K.quits === 2, 'here too Kodi quits after Stop');
+
+    } finally {
+      X.endless = false;
+      K.players = [];
+      await b.stop();
+    }
+  });
+
+  await step('Kodi: KODI_QUIT_ON_STOP=0 does close the stream but does not quit Kodi', async () => {
+    const b = await startApp({ ...IPTV_ENV, ...KODI_ENV, KODI_WATCH_POLL_MS: '60', KODI_QUIT_ON_STOP: '0' });
+    try {
+      await b.post('/api/sync', { sources: ['iptv'] });
+      await waitSync(b);
+      const me = b.as((await b.get('/api/users')).data.users[0].id);
+      const stream = b.base + (await me.get('/api/sources/movie/603')).data.iptv.items.find((i) => i.ext_id === 501).stream;
+      X.endless = true;
+      X.endlessOpen = 0;
+      K.quits = 0;
+      assert.equal((await me.post('/api/iptv/play', { type: 'movie', tmdb_id: 603, ext_id: 501, back: true })).status, 200);
+      const res = await fetch(stream, { headers: { 'User-Agent': 'Kodi/21.1' } });
+      const reader = res.body.getReader();
+      await reader.read();
+      await new Promise((rr) => setTimeout(rr, 300)); // first the watcher must see Kodi playing
+      K.players = [];
+      for (let i = 0; i < 80 && X.endlessOpen > 0; i++) await new Promise((rr) => setTimeout(rr, 50));
+      assert.equal(X.endlessOpen, 0, 'the stream has been closed');
+      await new Promise((rr) => setTimeout(rr, 300));
+      assert.equal(K.quits, 0, 'Kodi stays on');
+    } finally {
+      X.endless = false;
+      K.players = [];
+      await b.stop();
+    }
+  });
+
+  await step('Kodi: the watcher looks often enough, gives up if nothing starts, and one at a time', async () => {
+    const { createKodiWatch } = await import(`${root}/src/kodiwatch.js`);
+    const mk = (players, extra = {}) => {
+      const calls = { stopped: 0, quit: 0, polls: 0, quitAllowed: true };
+      const kodi = {
+        activePlayers: async () => {
+          calls.polls++;
+          const p = players(calls.polls);
+          if (p instanceof Error) throw p;
+          return p;
+        },
+        quit: async () => { calls.quit++; },
+      };
+      const w = createKodiWatch({ kodi, onStopped: () => { calls.stopped++; }, quit: () => calls.quitAllowed, pollMs: 5, startWaitMs: 80, emptyPolls: 2, ...extra });
+      return { w, calls };
+    };
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    // Normal course, with a disruption in between (Kodi briefly unreachable does not count as Stop).
+    let a = mk((n) => (n < 3 ? [] : n < 6 ? [{ playerid: 1 }] : n === 6 ? new Error('weg') : n < 9 ? [{ playerid: 1 }] : []));
+    a.w.start();
+    await wait(150);
+    assert.deepEqual([a.calls.stopped, a.calls.quit], [1, 1]);
+    assert.equal(a.w.active, false);
+    // A short empty interval (once) is not Stop.
+    a = mk((n) => (n === 4 ? [] : [{ playerid: 1 }]));
+    a.w.start();
+    await wait(120);
+    assert.deepEqual([a.calls.stopped, a.calls.quit], [0, 0]);
+    a.w.stop();
+    // Nothing starts: give up without doing anything.
+    a = mk(() => []);
+    a.w.start();
+    await wait(200);
+    assert.deepEqual([a.calls.stopped, a.calls.quit], [0, 0]);
+    assert.equal(a.w.active, false);
+    // Quit off: do close the streams, do not quit.
+    a = mk((n) => (n < 3 ? [{ playerid: 1 }] : []));
+    a.calls.quitAllowed = false;
+    a.w.start();
+    await wait(120);
+    assert.deepEqual([a.calls.stopped, a.calls.quit], [1, 0]);
+    // Starting again replaces the previous one: together at most one quit.
+    a = mk((n) => (n < 6 ? [{ playerid: 1 }] : []));
+    a.w.start();
+    a.w.start();
+    a.w.start();
+    await wait(150);
+    assert.deepEqual([a.calls.stopped, a.calls.quit], [1, 1]);
+  });
+
+  await step('IPTV: the video goes through the app, with seeking, and only with an address that the app itself has issued', async () => {
+    const b = await startApp(IPTV_ENV);
+    try {
+      await b.post('/api/sync', { sources: ['iptv'] });
+      await waitSync(b);
+      const me = b.as((await b.get('/api/users')).data.users[0].id);
+      const src = (await me.get('/api/sources/movie/603')).data;
+      const path501 = src.iptv.items.find((i) => i.ext_id === 501).stream;
+      const url = b.base + path501;
+      X.streams.length = 0;
+
+      let res = await fetch(url);
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get('content-type'), /video/);
+      assert.equal(res.headers.get('accept-ranges'), 'bytes');
+      assert.deepEqual(Buffer.from(await res.arrayBuffer()), IPTV_VIDEO);
+      assert.deepEqual([X.streams[0].kind, X.streams[0].id, X.streams[0].ext, X.streams[0].user], ['movie', 501, 'mkv', KEYS.iptvUser]);
+      assert.equal(X.streams[0].ua, brand.name);
+      for (const h of [...res.headers.values()]) assert.ok(!h.includes(KEYS.iptvPassword), 'no header with the login');
+
+      res = await fetch(url, { headers: { Range: 'bytes=100-199' } });
+      assert.equal(res.status, 206);
+      assert.equal(res.headers.get('content-range'), 'bytes 100-199/1000');
+      assert.deepEqual(Buffer.from(await res.arrayBuffer()), IPTV_VIDEO.subarray(100, 200));
+      assert.equal(X.streams.at(-1).range, 'bytes=100-199', 'the seek request goes on to the provider');
+
+      res = await fetch(url, { headers: { Range: 'bytes=5000-' } });
+      assert.equal(res.status, 416);
+      await res.arrayBuffer();
+
+      res = await fetch(url, { method: 'HEAD' });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('content-length'), '1000');
+      assert.equal((await res.arrayBuffer()).byteLength, 0);
+
+      // An address that the app did not issue itself does nothing, and does not even reach the provider.
+      const seen = X.streams.length;
+      const [, goodE, good] = path501.match(/\/iptv\/0\/movie\/501\.mkv\?e=(\d+)&t=(\w+)/);
+      const q = `e=${goodE}&t=${good}`;
+      const past = Math.floor(Date.now() / 1000) - 10;
+      for (const bad of [
+        '/iptv/0/movie/501.mkv', '/iptv/0/movie/501.mkv?t=', `/iptv/0/movie/501.mkv?e=${goodE}&t=${'0'.repeat(32)}`, `/iptv/0/movie/501.mkv?e=${goodE}&t=${good.slice(0, 31)}`,
+        `/iptv/0/movie/502.mkv?${q}`, `/iptv/0/movie/501.mp4?${q}`, `/iptv/0/series/501.mkv?${q}`, `/iptv/0/movie/../api/users?${q}`,
+        `/iptv/0/movie/501.mkv/extra?${q}`, `/iptv/0/movie/501.verylongext?${q}`,
+        `/iptv/movie/501.mkv?${q}`, // the old address without source
+        `/iptv/5/movie/501.mkv?${q}`, // a source that does not exist
+        `/iptv/0/movie/501.mkv?t=${good}`, // without expiry time
+        `/iptv/0/movie/501.mkv?e=${Number(goodE) + 1}&t=${good}`, // verlooptijd aangepast
+        `/iptv/0/movie/501.mkv?e=${past}&t=${good}`, // expired
+        `/iptv/0/movie/501.mkv?e=${Number(goodE) + 10 * 86400}&t=${good}`, // too far ahead
+        `/iptv/0/movie/501.mkv?e=abc&t=${good}`,
+      ]) {
+        res = await fetch(b.base + bad);
+        assert.equal(res.status, 404, bad);
+        await res.arrayBuffer();
+      }
+      assert.equal(X.streams.length, seen, 'an invalid address does not reach the provider');
+
+      // If the provider refuses or lacks something: a clear message, without login.
+      X.streamStatus = 403;
+      res = await fetch(url);
+      assert.equal(res.status, 502);
+      let text = await res.text();
+      assert.match(text, /refuses this \(HTTP 403\)/);
+      assert.ok(!text.includes(KEYS.iptvPassword));
+      X.streamStatus = 200;
+      X.down = true;
+      res = await fetch(url);
+      assert.equal(res.status, 502);
+      text = await res.text();
+      assert.ok(!text.includes(KEYS.iptvPassword) && !text.includes(mocks.urls.iptv));
+      X.down = false;
+      assert.equal((await fetch(url)).status, 200, 'after that it works again');
+
+      // Without an IPTV connection the address does not exist.
+      const none = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+      try {
+        assert.equal((await fetch(none.base + path501)).status, 404);
+      } finally {
+        await none.stop();
+      }
+      assert.ok(!b.log.join('').includes(KEYS.iptvPassword), 'the password is nowhere in the log');
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('IPTV: playing on Kodi gives Kodi an address of the app, never of the provider', async () => {
+    const b = await startApp({ ...IPTV_ENV, ...KODI_ENV });
+    try {
+      await b.post('/api/sync', { sources: ['iptv'] });
+      await waitSync(b);
+      const me = b.as((await b.get('/api/users')).data.users[0].id);
+      K.opens.length = 0;
+
+      let r = await me.post('/api/iptv/play', { type: 'movie', tmdb_id: 603, ext_id: 501 });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal(r.data.label, 'The Matrix');
+      assert.equal(K.opens.length, 1);
+      const file = K.opens[0].item.file;
+      assert.match(file, new RegExp(`^${b.base.replace(/[.]/g, '\\.')}/iptv/0/movie/501\\.mkv\\?e=\\d{10}&t=[0-9a-f]{32}$`));
+      assert.ok(!file.includes(KEYS.iptvPassword) && !file.includes(KEYS.iptvUser) && !file.includes(mocks.urls.iptv), "Kodi does not get to see the provider's login");
+      assert.deepEqual(Object.keys(K.opens[0]), ['item'], 'a stream does not need a resume point from Kodi');
+      const got = await fetch(file); // this is what Kodi does now
+      assert.equal(got.status, 200);
+      assert.equal((await got.arrayBuffer()).byteLength, 1000);
+
+      r = await me.post('/api/iptv/play', { type: 'tv', tmdb_id: 1399, ext_id: 701, season: 1, episode: 2 });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal(r.data.label, 'Game of Thrones S01E02');
+      assert.match(K.opens.at(-1).item.file, /\/iptv\/0\/series\/9002\.mkv\?e=\d+&t=/);
+      r = await me.post('/api/iptv/play', { type: 'tv', tmdb_id: 1399, ext_id: 701 });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal(r.data.label, 'Game of Thrones S01E01', 'without episode: the next one');
+      assert.match(K.opens.at(-1).item.file, /\/iptv\/0\/series\/9001\.mkv\?e=\d+&t=/);
+
+      // Only a number that the app found for this title may be played: never an address of your own or an arbitrary number.
+      const opened = K.opens.length;
+      assert.equal((await me.post('/api/iptv/play', { type: 'movie', tmdb_id: 603, ext_id: 506 })).status, 404, 'the Matrix from 2021 does not belong to this movie');
+      assert.equal((await me.post('/api/iptv/play', { type: 'movie', tmdb_id: 603, ext_id: 599 })).status, 404, 'not even from a category that we skip');
+      assert.equal((await me.post('/api/iptv/play', { type: 'movie', tmdb_id: 155, ext_id: 501 })).status, 404);
+      assert.equal((await me.post('/api/iptv/play', { type: 'tv', tmdb_id: 1399, ext_id: 701, season: 3, episode: 1 })).status, 404);
+      assert.equal((await me.post('/api/iptv/play', { type: 'tv', tmdb_id: 1399, ext_id: 701, season: 1 })).status, 400);
+      assert.equal((await me.post('/api/iptv/play', { type: 'movie', tmdb_id: 603 })).status, 400);
+      assert.equal((await me.post('/api/iptv/play', { type: 'movie', tmdb_id: 603, ext_id: 'x' })).status, 400);
+      assert.equal((await me.post('/api/iptv/play', { type: 'movie', tmdb_id: 603, ext_id: 501, url: 'http://evil.example/x.mkv' })).status, 200, 'an address that is sent along is ignored');
+      assert.ok(!K.opens.at(-1).item.file.includes('evil'));
+      assert.equal((await me.post('/api/iptv/play', { type: 'boek', tmdb_id: 1, ext_id: 1 })).status, 400);
+      assert.equal(K.opens.length, opened + 1);
+
+      // A Host header with a strange value is not put into an address for Kodi.
+      const odd = await fetch(`${b.base}/api/iptv/play`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: b.cookieFor(), 'X-Forwarded-Host': 'x y' }, body: JSON.stringify({ type: 'movie', tmdb_id: 603, ext_id: 501 }) });
+      assert.equal(odd.status, 400);
+      await odd.text();
+      // Behind a proxy with https, Kodi gets the address from outside.
+      const fwd = await fetch(`${b.base}/api/iptv/play`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: b.cookieFor(), 'X-Forwarded-Host': 'app.home', 'X-Forwarded-Proto': 'https' }, body: JSON.stringify({ type: 'movie', tmdb_id: 603, ext_id: 501 }) });
+      assert.equal(fwd.status, 200);
+      await fwd.text();
+      assert.match(K.opens.at(-1).item.file, /^https:\/\/app\.home\/iptv\/0\/movie\/501\.mkv\?e=\d+&t=/);
+
+      // Kodi off or wrong password: a clear message.
+      K.down = true;
+      r = await me.post('/api/iptv/play', { type: 'movie', tmdb_id: 603, ext_id: 501 });
+      K.down = false;
+      assert.equal(r.status, 502, JSON.stringify(r.data));
+      assert.ok(!JSON.stringify(r.data).includes(KEYS.iptvPassword));
+      assert.ok(!b.log.join('').includes(KEYS.iptvPassword), 'the password is nowhere in the log');
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('IPTV: without Kodi no Kodi button, a wrong password, expired subscription and a broken category each get a clear message', async () => {
+    const b = await startApp(IPTV_ENV);
+    try {
+      await b.post('/api/sync', { sources: ['iptv'] });
+      let s = await waitSync(b);
+      assert.equal(s.sources.iptv.ok, true, JSON.stringify(s.sources.iptv));
+      const me = b.as((await b.get('/api/users')).data.users[0].id);
+      assert.equal((await me.get('/api/sources/movie/603')).data.iptv.kodi, false, 'no Kodi set up: then no button for it');
+      let r = await me.post('/api/iptv/play', { type: 'movie', tmdb_id: 603, ext_id: 501 });
+      assert.equal(r.status, 400);
+      assert.match(r.data.error, /Kodi has not been set up/);
+
+      // One category that cannot be read: the rest stays, the message names what failed, and nothing from the list is thrown away.
+      X.brokenCategory = '2';
+      X.whole = 'broken'; // the whole list fails, so per category
+      s = await rereadIptv(b);
+      assert.equal(s.sources.iptv.ok, false);
+      assert.match(s.sources.iptv.message, /Not everything was read: .*movies \(4K Movies\).*HTTP 500/);
+      assert.match(s.sources.iptv.message, /1 of 2 movies categories not read/);
+      assert.equal((await me.get('/api/title/movie/603')).data.in_iptv, true, 'what was already there stays');
+      X.brokenCategory = null;
+      X.whole = 'ok';
+
+      // A title that disappears from the provider's list also disappears here, but only after a successful round.
+      const peek = new DatabaseSync(path.join(b.dir, DB_FILE));
+      peek.prepare("INSERT INTO iptv_items(source_id, kind, ext_id, name, norm, year, tmdb_id, ext, category, seen_at) VALUES(0, 'movie', 8888, 'Gone From List', 'gone from list', NULL, NULL, 'mp4', 'x', 1)").run();
+      await rereadIptv(b);
+      assert.equal(peek.prepare('SELECT COUNT(*) AS n FROM iptv_items WHERE ext_id = 8888').get().n, 0);
+      peek.close();
+
+      // No categories: the whole list in one go.
+      X.noCategories = true;
+      s = await rereadIptv(b);
+      assert.equal(s.sources.iptv.ok, true, JSON.stringify(s.sources.iptv));
+      assert.match(s.sources.iptv.message, /8 movies and 2 series/, 'without categories the category for adults comes in too: the list cannot be separated then');
+      X.noCategories = false;
+      await rereadIptv(b);
+
+      // Expired subscription.
+      X.expired = true;
+      let t = (await b.post('/api/server-settings/test', { group: 'iptv' })).data;
+      X.expired = false;
+      assert.equal(t.ok, false);
+      assert.match(t.message, /expired on/);
+
+      // Wrong password: changed in the app. The old list and the old addresses then no longer apply.
+      const old = (await me.get('/api/sources/movie/603')).data.iptv.items[0].stream;
+      assert.equal((await fetch(b.base + old)).status, 200);
+      r = await put(b, { IPTV_PASSWORD: 'wrong-password' });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      s = await waitSync(b);
+      assert.equal(s.sources.iptv.ok, false);
+      assert.match(s.sources.iptv.message, /does not accept this username or password/);
+      t = (await b.post('/api/server-settings/test', { group: 'iptv' })).data;
+      assert.equal(t.ok, false);
+      assert.match(t.message, /does not accept this username or password/);
+      assert.equal((await fetch(b.base + old)).status, 404, 'an address from before the change does not work any more');
+      assert.equal((await me.get('/api/title/movie/603')).data.in_iptv, false, 'the list of the previous login is gone');
+
+      // Back to the right password.
+      r = await put(b, { IPTV_PASSWORD: KEYS.iptvPassword });
+      assert.equal(r.status, 200);
+      s = await waitSync(b);
+      assert.equal(s.sources.iptv.ok, true, JSON.stringify(s.sources.iptv));
+      assert.equal((await me.get('/api/title/movie/603')).data.in_iptv, true);
+
+      // Wiping falls back on .env, like the other connections (the list then stays with this provider).
+      r = await put(b, {}, ['IPTV_PASSWORD']);
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal((await b.get('/api/config')).data.iptv, true);
+      assert.ok(!b.log.join('').includes(KEYS.iptvPassword), 'the password is nowhere in the log');
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('IPTV: the whole list in one request, with a fallback per category if the provider cannot do that', async () => {
+    const b = await startApp(IPTV_ENV);
+    const peek = new DatabaseSync(path.join(b.dir, DB_FILE));
+    const items = () => peek.prepare('SELECT COUNT(*) AS n FROM iptv_items').get().n;
+    const perCategory = () => X.calls.filter((c) => /^\/player_api\.php\?get_(vod_streams|series)&c=/.test(c)).length;
+    try {
+      // Good: two requests (movies and series), none per category, and the adult category is not in it.
+      X.calls.length = 0;
+      X.wholeCalls.length = 0;
+      let s = await rereadIptv(b);
+      assert.equal(s.sources.iptv.ok, true, JSON.stringify(s.sources.iptv));
+      assert.deepEqual([...X.wholeCalls], ['get_vod_streams', 'get_series'], 'movies and series one after the other, not at the same time');
+      assert.equal(perCategory(), 0, 'no request per category');
+      assert.match(s.sources.iptv.message, /7 movies and 2 series in the catalogue/);
+      assert.ok(!/read per category/.test(s.sources.iptv.message));
+      assert.equal(items(), 9);
+      assert.equal(peek.prepare('SELECT COUNT(*) AS n FROM iptv_items WHERE ext_id = 599').get().n, 0, 'adult category skipped');
+      assert.equal(peek.prepare("SELECT category FROM iptv_items WHERE kind = 'movie' AND ext_id = 504").get().category, '4K Movies', 'the category name comes with the title');
+      assert.equal(peek.prepare("SELECT tmdb_id FROM iptv_items WHERE kind = 'movie' AND ext_id = 504").get().tmdb_id, 603);
+
+      // Every way in which the whole list is not usable: it is read per category, and nothing gets lost.
+      for (const how of ['empty', 'broken', 'object', 'cut', 'part']) {
+        X.whole = how;
+        X.calls.length = 0;
+        s = await rereadIptv(b);
+        assert.equal(s.sources.iptv.ok, true, `${how}: ${JSON.stringify(s.sources.iptv)}`);
+        assert.ok(perCategory() >= (how === 'part' ? 2 : 3), `${how}: read per category`); // with 'part' only the movie list is suspiciously small
+        assert.match(s.sources.iptv.message, /7 movies and 2 series/, how);
+        assert.match(s.sources.iptv.message, /read per category/, how);
+        assert.equal(items(), 9, `${how}: nothing was lost or doubled`);
+      }
+      X.whole = 'ok';
+
+      // A broken category when falling back: the rest stays, the message says what failed.
+      X.whole = 'broken';
+      X.brokenCategory = '1';
+      s = await rereadIptv(b);
+      assert.equal(s.sources.iptv.ok, false);
+      assert.match(s.sources.iptv.message, /1 of 2 movies categories not read/);
+      assert.equal(items(), 9, 'with a failed category nothing is removed');
+      X.brokenCategory = null;
+      X.whole = 'ok';
+
+      // A title that disappears from the list also disappears here (the whole list is then enough to know that for sure).
+      peek.prepare("INSERT INTO iptv_items(source_id, kind, ext_id, name, norm, year, tmdb_id, ext, category, seen_at) VALUES(0, 'movie', 8888, 'Gone From List', 'gone from list', NULL, NULL, 'mp4', 'x', 1)").run();
+      await rereadIptv(b);
+      assert.equal(peek.prepare('SELECT COUNT(*) AS n FROM iptv_items WHERE ext_id = 8888').get().n, 0);
+
+      // A whole list that is suddenly very small (not empty) is suspicious: then do not scrape it away, but read per category.
+      X.whole = 'part';
+      X.calls.length = 0;
+      await rereadIptv(b);
+      assert.equal(items(), 9);
+      assert.ok(perCategory() >= 2);
+      X.whole = 'ok';
+
+      // If the provider says no (no access, too many requests), we do not continue per category: that only makes it worse. There is nothing
+      // more in the list than there was, and the message says why.
+      for (const [how, status, want] of [['refused', 403, /refuses access \(HTTP 403\).*blocked/], ['limited', 429, /too many requests have been made \(HTTP 429\)/]]) {
+        X.whole = how;
+        X.calls.length = 0;
+        X.wholeCalls.length = 0;
+        s = await rereadIptv(b);
+        assert.equal(s.sources.iptv.ok, false, how);
+        assert.match(s.sources.iptv.message, want, `${how}: ${s.sources.iptv.message}`);
+        assert.equal(perCategory(), 0, `${how}: after ${status} not a single request per category`);
+        assert.deepEqual([...X.wholeCalls], ['get_vod_streams'], `${how}: and no more asking for the series either`);
+        assert.equal(items(), 9, `${how}: the existing list stays`);
+      }
+      X.whole = 'ok';
+
+      // If reading per category keeps failing, we stop after a few attempts instead of going through all categories.
+      X.extraCats = 30;
+      X.whole = 'broken';
+      X.catStatus = 500;
+      X.calls.length = 0;
+      s = await rereadIptv(b);
+      assert.equal(s.sources.iptv.ok, false);
+      assert.ok(perCategory() <= 8, `after a few failures in a row the app stops (${perCategory()} requests of 33 categories)`);
+      assert.match(s.sources.iptv.message, /stopped to avoid burdening the provider further/);
+      assert.equal(items(), 9, 'even then the existing list stays');
+      X.catStatus = 429;
+      X.calls.length = 0;
+      s = await rereadIptv(b);
+      assert.ok(perCategory() <= 2, `a 429 per category stops right away (${perCategory()} requests)`);
+      X.extraCats = 0;
+      X.catStatus = 0;
+      X.whole = 'ok';
+      assert.ok(!b.log.join('').includes(KEYS.iptvPassword), 'the password is nowhere in the log');
+    } finally {
+      peek.close();
+      X.whole = 'ok';
+      X.brokenCategory = null;
+      await b.stop();
+    }
+  });
+
+  await step('IPTV: a provider is read at most once a day, also after a refusal, and that stays so after a restart of the sync bookkeeping', async () => {
+    const b = await startApp(IPTV_ENV);
+    const peek = new DatabaseSync(path.join(b.dir, DB_FILE));
+    const attempt = () => peek.prepare('SELECT attempted_at, ok, message FROM iptv_attempts WHERE source_id = 0').get();
+    try {
+      // A provider that holds us back (403): one attempt, no fallback, and after that every sync leaves it alone.
+      X.whole = 'refused';
+      X.calls.length = 0;
+      let s = await rereadIptv(b);
+      assert.equal(s.sources.iptv.ok, false);
+      const n = X.calls.length;
+      assert.ok(n >= 1 && n <= 4, `an attempt is a few requests, not hundreds (${n})`);
+      let row = attempt();
+      assert.equal(row.ok, 0);
+      assert.ok(Date.now() - row.attempted_at < 60e3, 'a failed attempt is in the bookkeeping too');
+      assert.ok(!JSON.stringify(row).includes(KEYS.iptvPassword) && !JSON.stringify(row).includes('127.0.0.1'), 'no login or address in the bookkeeping');
+      for (let i = 0; i < 3; i++) {
+        await b.post('/api/sync', {});
+        s = await waitSync(b);
+      }
+      assert.equal(X.calls.length, n, 'three syncs after a refusal: not a single new request at the provider');
+      assert.equal(s.sources.iptv.ok, false, 'the message keeps saying that it did not succeed');
+      assert.match(s.sources.iptv.message, /Last attempt on .* failed: .*refuses access.*only after /);
+      // Asking only for IPTV on purpose, right after, also does nothing.
+      await b.post('/api/sync', { sources: ['iptv'] });
+      s = await waitSync(b);
+      assert.equal(X.calls.length, n);
+      assert.match(s.sources.iptv.message, /not before/);
+
+      // 23 hours later: still not. After more than a day: one new attempt.
+      ageIptv(b, 23 * 3600e3);
+      await b.post('/api/sync', {});
+      await waitSync(b);
+      assert.equal(X.calls.length, n, 'after 23 hours not yet');
+      ageIptv(b, 2 * 3600e3);
+      X.whole = 'ok';
+      await b.post('/api/sync', {});
+      s = await waitSync(b);
+      assert.ok(X.calls.length > n, 'after a day a sync tries again');
+      assert.equal(s.sources.iptv.ok, true, JSON.stringify(s.sources.iptv));
+      assert.equal(attempt().ok, 1);
+
+      // A database from before this bookkeeping (no row in iptv_attempts, but a list and an earlier sync): an update does not immediately
+      // start with a new round at the provider.
+      peek.prepare('DELETE FROM iptv_attempts').run();
+      const m = X.calls.length;
+      await b.post('/api/sync', {});
+      s = await waitSync(b);
+      assert.equal(X.calls.length, m, 'without bookkeeping the last sync counts as an attempt');
+      assert.match(s.sources.iptv.message, /at most once a day/);
+
+      // Another login is a new provider: it is read once right away, even right after an attempt with the previous one.
+      let r = await put(b, { IPTV_PASSWORD: 'wrong-password' });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      s = await waitSync(b);
+      assert.match(s.sources.iptv.message, /does not accept this username or password/);
+      r = await put(b, { IPTV_PASSWORD: KEYS.iptvPassword });
+      assert.equal(r.status, 200);
+      s = await waitSync(b);
+      assert.equal(s.sources.iptv.ok, true, JSON.stringify(s.sources.iptv));
+      assert.ok(!b.log.join('').includes(KEYS.iptvPassword), 'the password is nowhere in the log');
+    } finally {
+      peek.close();
+      X.whole = 'ok';
+      await b.stop();
+    }
+  });
+
+  await step('IPTV: the list reader processes a JSON list piece by piece, also with awkward characters and pieces in the middle of an element', async () => {
+    const { arrayReader } = await import(path.join(root, 'src/jsonarray.js'));
+    const data = [
+      { id: 1, name: 'Brace } in text { and ] [' }, { id: 2, name: 'Quotation mark " and \\ backslash \\" and \u00e9\u00e8 \ud83c\udfac' },
+      { id: 3, nested: { list: [1, 2, { x: [3] }], empty: {}, s: '"' } }, 'loose', 7, null, { id: 4 }, [], [{ id: 5 }],
+    ];
+    const text = ` \n${JSON.stringify(data)}  \n`;
+    const want = data.filter((x) => x && typeof x === 'object');
+    // In pieces of every size, from one character to everything: always the same.
+    for (const size of [1, 2, 3, 5, 7, 13, 64, text.length]) {
+      const got = [];
+      const r = arrayReader((x) => got.push(x));
+      for (let i = 0; i < text.length; i += size) r.push(text.slice(i, i + size));
+      assert.deepEqual(got, want, `pieces of ${size}`);
+      assert.equal(r.complete(), true);
+    }
+    // An interrupted list is not complete; a list that stops early (onItem gives false) is not continued either.
+    let r = arrayReader(() => {});
+    r.push(text.slice(0, text.length - 12));
+    assert.equal(r.complete(), false);
+    const some = [];
+    r = arrayReader((x) => (some.push(x), some.length < 2));
+    assert.equal(r.push(text), false);
+    assert.equal(some.length, 2);
+    // No list, broken JSON and an element that is far too big.
+    assert.throws(() => arrayReader(() => {}).push('{"user_info":{"auth":0}}'), /unexpected response/);
+    assert.throws(() => arrayReader(() => {}).push('[{"a": nee}]'), /unexpected response/);
+    assert.throws(() => arrayReader(() => {}, { maxItem: 100 }).push(`[{"a":"${'x'.repeat(500)}`), /unexpected response/);
+    assert.equal(arrayReader(() => {}).started(), false);
+    // A byte-order mark at the start is allowed.
+    const bom = [];
+    arrayReader((x) => bom.push(x)).push('\ufeff[{"a":1}]');
+    assert.deepEqual(bom, [{ a: 1 }]);
+  });
+
+  await step('IPTV: names of providers are cleaned up (country tag, quality, year)', async () => {
+    const { parseName } = await import(path.join(root, 'src/iptv.js'));
+    const cases = [
+      ['NL - The Matrix (1999)', 'matrix', 1999], ['|NL| The Matrix', 'matrix', null], ['The Matrix 4K [NL]', 'matrix', null],
+      ['★ Dune: Part Two (2024) ★', 'dune part two', 2024], ['EN: Dune 2021', 'dune', 2021], ['Blade Runner 2049', 'blade runner 2049', null],
+      ['1917', '1917', null], ['NL| Inception FHD', 'inception', null], ['Spider-Man: No Way Home (2021) (NL SUB)', 'spider man no way home', 2021],
+      ['TOP - Avatar 2009 4K', 'avatar', 2009], ['Heat (1995)', 'heat', 1995], ['Dune 2021 [NL SUB]', 'dune', 2021],
+      ['The Lord of the Rings: The Return of the King (2003)', 'lord of rings return of king', 2003], ['Up - Above the clouds', 'up above clouds', null],
+    ];
+    for (const [raw, norm, year] of cases) assert.deepEqual(parseName(raw), { norm, year }, raw);
+    assert.deepEqual(parseName(''), { norm: '', year: null });
+    assert.deepEqual(parseName(null), { norm: '', year: null });
+  });
+
+  /* ------------------------------ accounts, logging in and security ------------------------------ */
+
+  const PW = { onno: 'a-long-phrase-for-onno', anna: 'just-a-phrase-from-anna', piet: 'piet-picks-this-phrase', fresh: 'completely-new-password' };
+  const setCookieOf = (r) => String(r.headers.get('set-cookie') || '');
+  const cookieHeader = (r) => setCookieOf(r).split(';')[0];
+  let auth;
+  let adm; // the administrator with a real login
+  let annaCookie;
+  let annaId;
+
+  /* ------------------------------ IPTV per user (3.2.0) ------------------------------ */
+
+  const IPTV_USERS = { ...IPTV_ENV, ...KODI_ENV, IPTV_USER_ALLOW_PRIVATE: '1' }; // the fake provider is on 127.0.0.1
+  const until = async (fn, what) => {
+    for (let i = 0; i < 100; i++) {
+      const v = await fn();
+      if (v) return v;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.fail(`takes too long: ${what}`);
+  };
+  const waitSource = (u, id) => until(async () => {
+    const s = (await u.get('/api/me/iptv')).data.sources.find((x) => x.id === id);
+    return s && !s.refreshing && s.refreshed_at ? s : null;
+  }, "read in the source's list");
+  const none = (txt, ...secrets) => { for (const s of secrets) assert.ok(!txt.includes(s), `does not occur: ${s}`); };
+
+  await step('IPTV per user: an Xtream login of your own belongs to yourself only and never comes back in an answer', async () => {
+    const b = await startApp(IPTV_USERS);
+    try {
+      await b.post('/api/sync', { sources: ['iptv'] });
+      await waitSync(b);
+      const onno = b.as((await b.get('/api/users')).data.users[0].id);
+      const anna = b.as((await b.post('/api/users', { name: 'Anna' })).data.id);
+      const piet = b.as((await b.post('/api/users', { name: 'Piet' })).data.id);
+
+      assert.deepEqual((await anna.get('/api/me/iptv')).data, { sources: [], max: 3, allowed: true });
+      assert.equal((await anna.get('/api/title/movie/603')).data.in_iptv, false, 'the provider from Settings belongs to the administrator');
+      assert.equal((await anna.get('/api/sources/movie/603')).data.iptv, null);
+
+      // A wrong password is noticed when adding and nothing is saved.
+      let r = await anna.post('/api/me/iptv', { kind: 'xtream', url: mocks.urls.iptv, username: KEYS.iptvUser2, password: 'wrong-password' });
+      assert.equal(r.status, 400);
+      assert.match(r.data.error, /failed.*does not accept this username or password/);
+      none(JSON.stringify(r.data), 'wrong-password', KEYS.iptvUser2, '127.0.0.1');
+      assert.deepEqual((await anna.get('/api/me/iptv')).data.sources, []);
+
+      r = await anna.post('/api/me/iptv', { kind: 'xtream', label: 'My provider', url: mocks.urls.iptv, username: KEYS.iptvUser2, password: KEYS.iptvPassword2 });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      const sid = r.data.id;
+      assert.deepEqual([r.data.kind, r.data.label, r.data.host], ['xtream', 'My provider', mocks.urls.iptv.replace('http://', '')]);
+      assert.deepEqual(Object.keys(r.data).sort(), ['host', 'id', 'kind', 'label', 'movies', 'ok', 'refreshed_at', 'refreshing', 'shows', 'status'], 'no address, user name or password in the answer');
+      none(JSON.stringify(r.data), KEYS.iptvPassword2, KEYS.iptvUser2);
+
+      const s = await waitSource(anna, sid);
+      assert.equal(s.ok, true, s.status);
+      assert.match(s.status, /7 movies and 2 series in the catalogue/);
+      assert.deepEqual([s.movies, s.shows], [7, 2]);
+      none(JSON.stringify((await anna.get('/api/me/iptv')).data), KEYS.iptvPassword2, KEYS.iptvUser2);
+
+      // Anna finds titles in her own source.
+      assert.equal((await anna.get('/api/title/movie/603')).data.in_iptv, true);
+      const src = (await anna.get('/api/sources/movie/603')).data;
+      assert.deepEqual(src.iptv.items.map((i) => [i.ext_id, i.source_id]), [[504, sid], [501, sid]]);
+      assert.equal(src.iptv.items[0].source, null, 'with one source the name does not have to be there');
+      assert.match(src.iptv.items[0].stream, new RegExp(`^/iptv/${sid}/movie/504\\.mkv\\?e=\\d{10}&t=[0-9a-f]{32}$`));
+      assert.equal(src.iptv.kodi, true);
+      none(JSON.stringify(src), KEYS.iptvPassword2, KEYS.iptvUser2, '127.0.0.1');
+
+      // Nobody else sees any of it, not even the administrator. The administrator keeps their own source from Settings.
+      assert.deepEqual((await piet.get('/api/me/iptv')).data.sources, []);
+      assert.equal((await piet.get('/api/sources/movie/603')).data.iptv, null);
+      assert.equal((await piet.get('/api/title/movie/603')).data.in_iptv, false);
+      assert.deepEqual((await onno.get('/api/me/iptv')).data.sources, []);
+      const o = (await onno.get('/api/sources/movie/603')).data;
+      assert.ok(o.iptv.items.length && o.iptv.items.every((i) => i.source_id === 0), 'the administrator only sees their own source');
+
+      // The video comes from the provider with Anna's own login, with seeking.
+      X.streams.length = 0;
+      const url = b.base + src.iptv.items[0].stream;
+      let res = await fetch(url, { headers: { Range: 'bytes=10-19' } });
+      assert.equal(res.status, 206);
+      assert.deepEqual(Buffer.from(await res.arrayBuffer()), IPTV_VIDEO.subarray(10, 20));
+      assert.equal(X.streams.at(-1).user, KEYS.iptvUser2);
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(res.headers.get('content-security-policy'), 'sandbox');
+      for (const h of [...res.headers.values()]) none(h, KEYS.iptvPassword2, KEYS.iptvUser2);
+
+      // An address of one source does not work for another source.
+      const tail = src.iptv.items[0].stream.replace(/^\/iptv\/\d+\//, '');
+      for (const other of [0, sid + 1, 999]) assert.equal((await fetch(`${b.base}/iptv/${other}/${tail}`)).status, 404, `bron ${other}`);
+
+      // Changing, refreshing or deleting someone else's source is not possible; it does not exist for anyone else.
+      for (const who of [piet, onno]) {
+        assert.equal((await who.put(`/api/me/iptv/${sid}`, { label: 'Gekaapt' })).status, 404);
+        assert.equal((await who.del(`/api/me/iptv/${sid}`)).status, 404);
+        assert.equal((await who.post(`/api/me/iptv/${sid}/refresh`, {})).status, 404);
+      }
+      assert.equal((await anna.get('/api/me/iptv')).data.sources[0].label, 'My provider');
+
+      // The administrator sees no names or data of users from the synchronisation.
+      await onno.post('/api/sync', { sources: ['iptv'] });
+      const sy = JSON.stringify(await waitSync(b));
+      none(sy, 'My provider', 'Anna', KEYS.iptvUser2, KEYS.iptvPassword2);
+      none(b.log.join(''), KEYS.iptvPassword2, KEYS.iptvUser2);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('IPTV per user: an m3u list (also packed), movies and episodes, and an Xtream link that was pasted as m3u', async () => {
+    const b = await startApp(IPTV_USERS);
+    try {
+      const anna = b.as((await b.post('/api/users', { name: 'Anna' })).data.id);
+      // no m3u: clear message
+      let r = await anna.post('/api/me/iptv', { kind: 'm3u', url: `${mocks.urls.iptv}/no-list.html` });
+      assert.equal(r.status, 400);
+      assert.match(r.data.error, /not an m3u list/);
+      r = await anna.post('/api/me/iptv', { kind: 'm3u', url: `${mocks.urls.iptv}/does-not-exist.m3u` });
+      assert.equal(r.status, 400);
+      assert.match(r.data.error, /HTTP 404/);
+
+      for (const file of ['list.m3u', 'list-gz.m3u']) {
+        r = await anna.post('/api/me/iptv', { kind: 'm3u', label: file, url: `${mocks.urls.iptv}/${file}?token=${KEYS.m3uToken}` });
+        assert.equal(r.status, 200, JSON.stringify(r.data));
+        assert.equal(r.data.kind, 'm3u');
+        none(JSON.stringify(r.data), KEYS.m3uToken, KEYS.iptvPassword2);
+        const s = await waitSource(anna, r.data.id);
+        assert.equal(s.ok, true, s.status);
+        // 3 movies (live, adult, file:// and a line without an address do not count) and 1 series
+        assert.deepEqual([s.movies, s.shows], [3, 1], file);
+        assert.match(s.status, /3 movies and 1 series in the catalogue/);
+        none(JSON.stringify((await anna.get('/api/me/iptv')).data), KEYS.m3uToken, KEYS.iptvPassword2);
+        if (file === 'list.m3u') {
+          const sid = r.data.id;
+          const peek = new DatabaseSync(path.join(b.dir, DB_FILE));
+          assert.equal(peek.prepare('SELECT COUNT(*) AS n FROM iptv_episodes WHERE source_id = ?').get(sid).n, 3);
+          assert.equal(peek.prepare("SELECT COUNT(*) AS n FROM iptv_items WHERE source_id = ? AND (name LIKE '%NPO%' OR name LIKE '%adults%' OR name LIKE '%passwd%')").get(sid).n, 0);
+          assert.equal(peek.prepare("SELECT category FROM iptv_items WHERE source_id = ? AND name LIKE '%Matrix%'").get(sid).category, 'Movies, NL', 'a comma between quotation marks belongs to the value');
+          peek.close();
+          X.m3u.length = 0;
+          await anna.del(`/api/me/iptv/${sid}`); // only the packed one remains
+        }
+      }
+
+      // Movies: a loose file with an access code in the address, and an Xtream address.
+      const sid = (await anna.get('/api/me/iptv')).data.sources[0].id;
+      assert.equal((await anna.get('/api/title/movie/603')).data.in_iptv, true);
+      let src = (await anna.get('/api/sources/movie/603')).data;
+      assert.equal(src.iptv.items.length, 1);
+      assert.equal(src.iptv.items[0].name, 'NL - The Matrix (1999)');
+      assert.equal(src.iptv.items[0].category, 'Movies, NL');
+      none(JSON.stringify(src), KEYS.m3uToken, KEYS.iptvPassword2, KEYS.iptvUser2, '/film/');
+      X.streams.length = 0;
+      let res = await fetch(b.base + src.iptv.items[0].stream);
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get('content-type'), /^video\//, 'an unknown file type becomes a video type, never html');
+      assert.deepEqual(Buffer.from(await res.arrayBuffer()), IPTV_VIDEO);
+      assert.deepEqual([X.streams[0].kind, X.streams[0].name, X.streams[0].token], ['film', 'matrix', KEYS.m3uToken], 'the app uses the address from the list, with the access code');
+      src = (await anna.get('/api/sources/movie/27205')).data;
+      assert.equal(src.iptv.items[0].name, 'Inception FHD');
+      X.streams.length = 0;
+      assert.equal((await fetch(b.base + src.iptv.items[0].stream)).status, 200);
+      assert.deepEqual([X.streams[0].kind, X.streams[0].id, X.streams[0].user], ['movie', 602, KEYS.iptvUser2]);
+
+      // Series: episode 2 of season 1 is the episode with number 9102 at the provider.
+      src = (await anna.get('/api/sources/tv/1399?season=1&episode=2')).data;
+      assert.deepEqual([src.iptv.items[0].exact, src.iptv.items.length], [true, 1]);
+      X.streams.length = 0;
+      assert.equal((await fetch(b.base + src.iptv.items[0].stream)).status, 200);
+      assert.deepEqual([X.streams[0].kind, X.streams[0].id], ['series', 9102]);
+      src = (await anna.get('/api/sources/tv/1399?season=2&episode=1')).data;
+      assert.equal(src.iptv.items[0].exact, true);
+      src = (await anna.get('/api/sources/tv/1399?season=3&episode=1')).data;
+      assert.deepEqual([src.iptv.items[0].exact, src.iptv.items[0].stream], [false, null]);
+
+      // An m3u link of an Xtream provider becomes an Xtream login, and then we know how to test the login.
+      await anna.del(`/api/me/iptv/${sid}`);
+      r = await anna.post('/api/me/iptv', { kind: 'm3u', url: `${mocks.urls.iptv}/get.php?username=${KEYS.iptvUser2}&password=${KEYS.iptvPassword2}&type=m3u_plus&output=ts` });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal(r.data.kind, 'xtream');
+      none(JSON.stringify(r.data), KEYS.iptvPassword2, KEYS.iptvUser2);
+      const s = await waitSource(anna, r.data.id);
+      assert.deepEqual([s.ok, s.movies, s.shows], [true, 7, 2]);
+      none(b.log.join(''), KEYS.iptvPassword2, KEYS.iptvUser2, KEYS.m3uToken);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('IPTV per user: addresses on your own network and nonsensical addresses are refused, without anything being sent', async () => {
+    const b = await startApp({ ...IPTV_ENV, ...KODI_ENV }); // without IPTV_USER_ALLOW_PRIVATE
+    try {
+      const anna = b.as((await b.post('/api/users', { name: 'Anna' })).data.id);
+      const onno = b.as((await b.get('/api/users')).data.users[0].id);
+      const seen = X.calls.length;
+      const port = new URL(mocks.urls.iptv).port;
+      const bad = [
+        mocks.urls.iptv, `${mocks.urls.iptv}/list.m3u`, `http://localhost:${port}`, `http://localhost:${port}/list.m3u`, `http://127.1:${port}`, `http://2130706433:${port}`,
+        `http://0x7f000001:${port}`, `http://[::1]:${port}`, `http://[::ffff:127.0.0.1]:${port}`, 'http://10.0.0.5/list.m3u', 'http://192.168.2.1:8080', 'http://172.16.0.9',
+        'http://169.254.169.254/latest/meta-data', 'http://100.64.0.1', 'http://0.0.0.0', 'http://[fe80::1]', 'http://[fd00::1]/x',
+      ];
+      for (const url of bad) {
+        for (const body of [{ kind: 'm3u', url }, { kind: 'xtream', url, username: 'u', password: 'p' }]) {
+          for (const who of [anna, onno]) {
+            const r = await who.post('/api/me/iptv', body);
+            assert.equal(r.status, 400, `${url} ${body.kind}: ${JSON.stringify(r.data)}`);
+            assert.match(r.data.error, /own network|reserved|connection|does not exist|not a valid address/i, url);
+          }
+        }
+      }
+      for (const url of ['file:///etc/passwd', 'ftp://example.org/list.m3u', 'javascript:alert(1)', 'data:text/plain,x', 'http://user:pw-secret-77@example.org/list.m3u', 'no address', 'http://', '']) {
+        const r = await anna.post('/api/me/iptv', { kind: 'm3u', url });
+        assert.equal(r.status, 400, url);
+        none(JSON.stringify(r.data), 'pw-secret-77');
+      }
+      assert.equal((await anna.post('/api/me/iptv', { kind: 'rss', url: 'http://example.org/x' })).status, 400);
+      assert.equal((await anna.post('/api/me/iptv', null)).status, 400);
+      assert.equal((await anna.post('/api/me/iptv', { kind: 'xtream', url: 'http://example.org' })).status, 400, 'without login');
+      assert.equal(X.calls.length, seen, 'nothing was sent to the fake provider on our own network');
+      assert.deepEqual((await anna.get('/api/me/iptv')).data.sources, []);
+
+      // The provider that the administrator fills in under Settings may be on the own network (it is trusted).
+      await b.post('/api/sync', { sources: ['iptv'] });
+      const s = await waitSync(b);
+      assert.equal(s.sources.iptv.ok, true, JSON.stringify(s.sources.iptv));
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('IPTV per user: maximum, pace of changing and switching off for users', async () => {
+    const b = await startApp({ ...IPTV_USERS, IPTV_USER_SOURCES: '2' });
+    try {
+      const anna = b.as((await b.post('/api/users', { name: 'Anna' })).data.id);
+      const onno = b.as((await b.get('/api/users')).data.users[0].id);
+      const add = (who, label) => who.post('/api/me/iptv', { kind: 'm3u', label, url: `${mocks.urls.iptv}/list.m3u` });
+      assert.deepEqual((await anna.get('/api/me/iptv')).data.max, 2);
+      assert.equal((await add(anna, 'een')).status, 200);
+      assert.equal((await add(anna, 'twee')).status, 200);
+      const r = await add(anna, 'drie');
+      assert.equal(r.status, 409);
+      assert.match(r.data.error, /at most 2/);
+      assert.equal((await add(onno, 'administrator')).status, 200, 'the administrator has their own room');
+      assert.equal((await onno.get('/api/me/iptv')).data.max, 3);
+
+      // Many attempts in a row: the counter runs, also on errors
+      const piet = b.as((await b.post('/api/users', { name: 'Piet' })).data.id);
+      const codes = [];
+      for (let i = 0; i < 14; i++) codes.push((await piet.post('/api/me/iptv', { kind: 'm3u', url: 'http://127.0.0.1:1/list.m3u' })).status); // nobody listens on port 1
+      assert.deepEqual(codes.slice(0, 12), Array(12).fill(400));
+      assert.deepEqual(codes.slice(12), [429, 429], 'after 12 attempts in 10 minutes wait a moment');
+      assert.equal((await piet.post('/api/me/iptv', { kind: 'm3u', url: 'no address' })).status, 400, 'an address that is already rejected on reading does not count');
+      assert.equal((await onno.post('/api/me/iptv', { kind: 'm3u', url: 'http://127.0.0.1:1/list.m3u' })).status, 400, 'the counter is per user');
+    } finally {
+      await b.stop();
+    }
+    const off = await startApp({ ...IPTV_USERS, IPTV_USER_SOURCES: '0' });
+    try {
+      const anna = off.as((await off.post('/api/users', { name: 'Anna' })).data.id);
+      const onno = off.as((await off.get('/api/users')).data.users[0].id);
+      assert.deepEqual((await anna.get('/api/me/iptv')).data, { sources: [], max: 0, allowed: false });
+      const r = await anna.post('/api/me/iptv', { kind: 'm3u', url: `${mocks.urls.iptv}/list.m3u` });
+      assert.equal(r.status, 403);
+      assert.equal((await onno.post('/api/me/iptv', { kind: 'm3u', url: `${mocks.urls.iptv}/list.m3u` })).status, 200, 'the administrator is always allowed');
+    } finally {
+      await off.stop();
+    }
+  });
+
+  await step('IPTV per user: playing on Kodi only with a source of your own and with the right to watch through Kodi', async () => {
+    const b = await startApp(IPTV_USERS);
+    try {
+      await b.post('/api/sync', { sources: ['iptv'] });
+      await waitSync(b);
+      const anna = b.as((await b.post('/api/users', { name: 'Anna' })).data.id);
+      const annaId = (await anna.get('/api/me')).data.id;
+      const r = await anna.post('/api/me/iptv', { kind: 'xtream', url: mocks.urls.iptv, username: KEYS.iptvUser2, password: KEYS.iptvPassword2 });
+      const sid = r.data.id;
+      await waitSource(anna, sid);
+      K.opens.length = 0;
+      const play = (who, body) => who.post('/api/iptv/play', { type: 'movie', tmdb_id: 603, ext_id: 501, ...body });
+
+      let p = await play(anna, { source_id: sid });
+      assert.equal(p.status, 200, JSON.stringify(p.data));
+      assert.equal(K.opens.length, 1);
+      const file = K.opens[0].item.file;
+      assert.match(file, new RegExp(`^${b.base.replace(/[.]/g, '\\.')}/iptv/${sid}/movie/501\\.mkv\\?e=\\d{10}&t=[0-9a-f]{32}$`));
+      none(file + JSON.stringify(p.data), KEYS.iptvPassword2, KEYS.iptvUser2, mocks.urls.iptv);
+
+      // The administrator's provider (source 0) is not Anna's, and neither is a source that does not exist.
+      assert.equal((await play(anna, { source_id: 0 })).status, 404);
+      assert.equal((await play(anna, {})).status, 404, 'without source: source 0');
+      assert.equal((await play(anna, { source_id: sid + 5 })).status, 404);
+      assert.equal((await play(anna, { source_id: sid, ext_id: 999 })).status, 404);
+      assert.equal(K.opens.length, 1);
+
+      // Without the right to watch through Kodi: no button and no access.
+      assert.equal((await b.put(`/api/users/${annaId}`, { can_kodi: false })).status, 200);
+      assert.equal((await anna.get('/api/sources/movie/603')).data.iptv.kodi, false);
+      assert.equal((await play(anna, { source_id: sid })).status, 403);
+      assert.equal(K.opens.length, 1);
+      assert.equal((await b.put(`/api/users/${annaId}`, { can_kodi: true })).status, 200);
+      assert.equal((await play(anna, { source_id: sid })).status, 200);
+
+      // The administrator plays their own source as always.
+      assert.equal((await play(b, {})).status, 200);
+      assert.equal((await play(b, { source_id: sid })).status, 404, 'but not that of Anna');
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('IPTV per user: changing, refreshing, deleting and switching off or deleting a user', async () => {
+    const b = await startApp(IPTV_USERS);
+    try {
+      const annaUser = (await b.post('/api/users', { name: 'Anna' })).data;
+      const anna = b.as(annaUser.id);
+      const r = await anna.post('/api/me/iptv', { kind: 'xtream', label: 'First', url: mocks.urls.iptv, username: KEYS.iptvUser2, password: KEYS.iptvPassword2 });
+      const sid = r.data.id;
+      await waitSource(anna, sid);
+      const peek = () => new DatabaseSync(path.join(b.dir, DB_FILE));
+      const count = (sql, ...a) => { const d = peek(); try { return d.prepare(sql).get(...a).n; } finally { d.close(); } };
+      assert.equal(count('SELECT COUNT(*) AS n FROM iptv_items WHERE source_id = ?', sid), 9);
+
+      // Changing the name is possible without testing again; the list stays.
+      let w = await anna.put(`/api/me/iptv/${sid}`, { label: 'Tweede' });
+      assert.equal(w.status, 200);
+      assert.equal(w.data.label, 'Tweede');
+      assert.equal(count('SELECT COUNT(*) AS n FROM iptv_items WHERE source_id = ?', sid), 9);
+
+      // A new password is tested: a wrong password leaves everything as it was.
+      w = await anna.put(`/api/me/iptv/${sid}`, { password: 'wrong' });
+      assert.equal(w.status, 400);
+      assert.equal(count('SELECT COUNT(*) AS n FROM iptv_items WHERE source_id = ?', sid), 9);
+      const oldUrl = b.base + (await anna.get('/api/sources/movie/603')).data.iptv.items[0].stream;
+      assert.equal((await fetch(oldUrl)).status, 200);
+      // A good (other) subscription: the list is read again and old play addresses no longer work.
+      w = await anna.put(`/api/me/iptv/${sid}`, { username: KEYS.iptvUser, password: KEYS.iptvPassword });
+      assert.equal(w.status, 200, JSON.stringify(w.data));
+      none(JSON.stringify(w.data), KEYS.iptvPassword);
+      await waitSource(anna, sid);
+      assert.equal(count('SELECT COUNT(*) AS n FROM iptv_items WHERE source_id = ?', sid), 9);
+      assert.equal((await fetch(oldUrl)).status, 404, 'after another login old addresses no longer work');
+      assert.equal((await fetch(b.base + (await anna.get('/api/sources/movie/603')).data.iptv.items[0].stream)).status, 200);
+      // Refreshing: a user at most once every few minutes, the administrator without a waiting time.
+      const again = await anna.post(`/api/me/iptv/${sid}/refresh`, {});
+      assert.equal(again.status, 429);
+      assert.match(again.data.error, /just refreshed/);
+
+      // Deleting the source: list gone, address gone.
+      const url = b.base + (await anna.get('/api/sources/movie/603')).data.iptv.items[0].stream;
+      assert.equal((await fetch(url)).status, 200);
+      assert.equal((await anna.del(`/api/me/iptv/${sid}`)).status, 200);
+      assert.equal(count('SELECT COUNT(*) AS n FROM iptv_items WHERE source_id = ?', sid), 0);
+      assert.equal(count('SELECT COUNT(*) AS n FROM iptv_sources'), 0);
+      assert.equal((await fetch(url)).status, 404);
+      assert.equal((await anna.del(`/api/me/iptv/${sid}`)).status, 404);
+
+      // Switching a user off: their addresses no longer work. Switching on restores that. Deleting cleans up their sources.
+      const karel = (await b.post('/api/users', { name: 'Karel' })).data;
+      const k = b.as(karel.id);
+      const m = (await k.post('/api/me/iptv', { kind: 'm3u', url: `${mocks.urls.iptv}/list.m3u` })).data;
+      await waitSource(k, m.id);
+      const kurl = b.base + (await k.get('/api/sources/movie/603')).data.iptv.items[0].stream;
+      assert.equal((await fetch(kurl)).status, 200);
+      assert.equal((await b.put(`/api/users/${karel.id}`, { disabled: true })).status, 200);
+      assert.equal((await fetch(kurl)).status, 404, 'switched off: the addresses no longer work');
+      assert.equal((await b.put(`/api/users/${karel.id}`, { disabled: false })).status, 200);
+      assert.equal((await fetch(kurl)).status, 200, 'on again: they work again');
+      assert.ok(count('SELECT COUNT(*) AS n FROM iptv_episodes WHERE source_id = ?', m.id) > 0);
+      assert.equal((await b.del(`/api/users/${karel.id}`)).status, 200);
+      assert.equal(count('SELECT COUNT(*) AS n FROM iptv_sources'), 0);
+      assert.equal(count('SELECT COUNT(*) AS n FROM iptv_items WHERE source_id = ?', m.id), 0);
+      assert.equal(count('SELECT COUNT(*) AS n FROM iptv_episodes WHERE source_id = ?', m.id), 0);
+      assert.equal((await fetch(kurl)).status, 404);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step("IPTV: a database of version 3.1 and older keeps its list, as the administrator's source", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-old-'));
+    const old = new DatabaseSync(path.join(dir, DB_FILE));
+    old.exec(`
+      CREATE TABLE iptv_items (kind TEXT NOT NULL, ext_id INTEGER NOT NULL, name TEXT NOT NULL, norm TEXT NOT NULL, year INTEGER, tmdb_id INTEGER,
+        ext TEXT, category TEXT, seen_at INTEGER NOT NULL, PRIMARY KEY (kind, ext_id));
+      CREATE INDEX idx_iptv_tmdb ON iptv_items (kind, tmdb_id);
+      CREATE INDEX idx_iptv_norm ON iptv_items (kind, norm);
+      INSERT INTO iptv_items VALUES ('movie', 501, 'NL - The Matrix (1999)', 'matrix', 1999, NULL, 'mkv', 'NL | Movies', 123);
+      INSERT INTO iptv_items VALUES ('tv', 701, 'Game of Thrones', 'game of thrones', 2011, 1399, NULL, 'Series', 123);
+    `);
+    old.close();
+    const { openDb } = await import(path.join(root, 'src/db.js'));
+    const db = openDb(dir);
+    try {
+      assert.deepEqual(db.prepare('SELECT source_id, kind, ext_id, name, url FROM iptv_items ORDER BY ext_id').all().map((x) => ({ ...x })), [
+        { source_id: 0, kind: 'movie', ext_id: 501, name: 'NL - The Matrix (1999)', url: null },
+        { source_id: 0, kind: 'tv', ext_id: 701, name: 'Game of Thrones', url: null },
+      ]);
+      for (const t of ['iptv_sources', 'iptv_episodes']) assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(t), t);
+      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'iptv_items_v1'").get().n, 0);
+    } finally {
+      db.close();
+    }
+    // and opening once more changes nothing
+    const again = openDb(dir);
+    assert.equal(again.prepare('SELECT COUNT(*) AS n FROM iptv_items').get().n, 2);
+    again.close();
+  });
+
+  await step('log of version 3.9.0 or older: the area "instellingen" is now called "settings"', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `${brand.slug}-log-`));
+    const { openDb } = await import(path.join(root, 'src/db.js'));
+    const first = openDb(dir);
+    first.prepare("INSERT INTO app_log(ts, level, area, message) VALUES (1, 1, 'instellingen', 'old'), (2, 1, 'sync', 'stays')").run();
+    first.close();
+    const again = openDb(dir);
+    try {
+      assert.deepEqual(again.prepare('SELECT area FROM app_log ORDER BY ts').all().map((r) => r.area), ['settings', 'sync']);
+    } finally {
+      again.close();
+    }
+  });
+
+  await step('checking addresses: only the public internet, also after redirects and with names that have several addresses', async () => {
+    const { isBlockedIp, parseSafeUrl, safeRequest, readText } = await import(path.join(root, 'src/safe-net.js'));
+    const table = {
+      '127.0.0.1': true, '127.255.255.254': true, '10.1.2.3': true, '172.16.0.1': true, '172.31.255.255': true, '172.32.0.1': false, '192.168.1.1': true, '169.254.169.254': true,
+      '100.64.0.1': true, '0.0.0.0': true, '224.0.0.1': true, '255.255.255.255': true, '8.8.8.8': false, '1.1.1.1': false, '93.184.216.34': false, '198.18.0.1': true,
+      '::1': true, '::': true, 'fe80::1': true, 'fc00::1': true, 'fd12:3456::1': true, '::ffff:127.0.0.1': true, '::ffff:7f00:1': true, '::ffff:10.0.0.1': true, '::ffff:8.8.8.8': false,
+      '2606:4700:4700::1111': false, '2001:db8::1': true, '2002:c0a8:101::1': true, '64:ff9b::7f00:1': true, '64:ff9b::808:808': false, 'ff02::1': true, 'no-ip': true,
+    };
+    for (const [ip, want] of Object.entries(table)) assert.equal(isBlockedIp(ip), want, ip);
+    for (const u of ['http://127.0.0.1/', 'http://2130706433/', 'http://0x7f.1/', 'http://[::1]:8080/', 'http://[::ffff:10.0.0.1]/', 'ftp://x.nl/', 'file:///etc/passwd', 'http://u:p@example.org/']) {
+      assert.throws(() => parseSafeUrl(u), /own network|http:\/\/ or https:\/\/|username/, u);
+    }
+    assert.equal(parseSafeUrl('http://93.184.216.34:8080/x?a=b').host, '93.184.216.34:8080');
+    assert.equal(parseSafeUrl('https://example.org/a').host, 'example.org');
+
+    // A "may this address" of our own shows the course. Only 127.0.0.1 is allowed; a redirect to 127.0.0.2 does not get through.
+    const port = new URL(mocks.urls.iptv).port;
+    const only = (ip) => ip === '127.0.0.1';
+    X.calls.length = 0;
+    let res = await safeRequest(`http://127.0.0.1:${port}/film/dune.mp4`, { allowIp: only });
+    assert.equal(res.status, 200);
+    await readText(res, 5000);
+    await assert.rejects(safeRequest(`http://127.0.0.1:${port}/redirect?to=${encodeURIComponent(`http://127.0.0.2:${port}/movie/secret.mp4`)}`, { allowIp: only }), /is not allowed/);
+    assert.ok(!X.calls.some((c) => c.includes('secret')), 'the redirect was not followed');
+    await assert.rejects(safeRequest(`http://127.0.0.1:${port}/redirect?to=${encodeURIComponent('file:///etc/passwd')}`, { allowIp: only }), /is not allowed/);
+    // A good redirect (to the same address) is followed, but not endlessly.
+    res = await safeRequest(`http://127.0.0.1:${port}/redirect`, { allowIp: only });
+    assert.equal(res.status, 200);
+    await readText(res, 5000);
+    await assert.rejects(safeRequest(`http://127.0.0.1:${port}/loop`, { allowIp: only }), /too often/);
+    // "localhost" also gives ::1: one unusable address in the answer is enough to refuse the name.
+    const dns = await import('node:dns');
+    const all = await dns.promises.lookup('localhost', { all: true, verbatim: true });
+    if (all.length > 1) {
+      const before = X.calls.length;
+      await assert.rejects(safeRequest(`http://localhost:${port}/film/dune.mp4`, { allowIp: only }), /own network/);
+      assert.equal(X.calls.length, before, 'nothing was sent');
+    }
+    // The default rule refuses 127.0.0.1 and localhost without sending anything.
+    const before = X.calls.length;
+    for (const u of [`http://127.0.0.1:${port}/film/dune.mp4`, `http://localhost:${port}/film/dune.mp4`]) await assert.rejects(safeRequest(u), /own network/, u);
+    assert.equal(X.calls.length, before);
+    // An answer that is too big is cut off.
+    res = await safeRequest(`http://127.0.0.1:${port}/list.m3u`, { allowPrivate: true });
+    await assert.rejects(readText(res, 100), /too large/);
+  });
+
+  await step('reading m3u: movies, episodes and live channels are kept apart properly', async () => {
+    const { m3uReader, classify, toRows, stableId } = await import(path.join(root, 'src/m3u.js'));
+    const got = [];
+    const read = m3uReader((e) => got.push(e));
+    for (const l of ['\uFEFF#EXTM3U x-tvg-url="http://epg"', '#EXTINF:-1 tvg-id="a,b" group-title="Movies, Action" tvg-name="X",Name, with comma (2020)', 'http://s/a.mkv', '', '# commentaar', '#EXTGRP:Extra', '#EXTINF:-1,Name only', 'http://s/b.mp4', '#EXTINF:-1,No address', '#EXTINF:5,Tweede', '#EXTGRP:Groep Z', 'http://s/c.avi']) read(l);
+    assert.equal(read.isM3u(), true);
+    assert.deepEqual(got.map((e) => [e.name, e.group, e.url]), [['Name, with comma (2020)', 'Movies, Action', 'http://s/a.mkv'], ['Name only', '', 'http://s/b.mp4'], ['Tweede', 'Groep Z', 'http://s/c.avi']]);
+    const html = m3uReader(() => assert.fail('no entry'));
+    for (const l of ['<html>', '<body>hallo</body>']) html(l);
+    assert.equal(html.isM3u(), false);
+
+    const kind = (name, url, group = '') => classify({ name, url, group })?.kind ?? null;
+    assert.equal(kind('Dune (2021)', 'http://s/movie/u/p/12.mkv'), 'movie');
+    assert.equal(kind('Dune (2021)', 'http://s/media/dune.MKV?token=1'), 'movie');
+    assert.equal(kind('Show S01E02', 'http://s/series/u/p/12.mkv'), 'episode');
+    assert.equal(kind('Show 2x05', 'http://s/files/show.mp4'), 'episode');
+    assert.equal(kind('Show', 'http://s/series/u/p/12.mkv'), null, 'series address without season and episode');
+    assert.equal(kind('S01E02', 'http://s/series/u/p/12.mkv'), null, 'without name of the series');
+    assert.equal(kind('NPO 1', 'http://s/live/u/p/1.ts'), null);
+    assert.equal(kind('NPO 2', 'http://s/u/p/2'), null);
+    assert.equal(kind('Zender', 'http://s/hls/index.m3u8'), null);
+    assert.equal(kind('Film', 'http://s/movie/u/p/1.mp4', 'XXX 18+'), null);
+    assert.equal(kind('Film', 'file:///etc/passwd'), null);
+    assert.equal(kind('Film', 'javascript:alert(1)'), null);
+    assert.equal(kind('', 'http://s/a.mkv'), null);
+    assert.equal(kind('Film', 'no url'), null);
+
+    const a = toRows({ name: 'NL - Game of Thrones S01E02', url: 'http://s/series/u/p/9.mkv', group: 'Series' }, 1000, 'Series');
+    const b = toRows({ name: 'Game of Thrones S02E01', url: 'http://s/series/u/p/10.mkv', group: 'Series' }, 1000, 'Series');
+    assert.equal(a.item[1], b.item[1], 'episodes of the same series belong to one series');
+    assert.deepEqual([a.item[0], a.item[3], a.episode[1], a.episode[2]], ['tv', 'game of thrones', 1, 2]);
+    assert.equal(toRows({ name: 'Dune (2021)', url: 'http://s/movie/u/p/1.mkv' }, 1, '').item[4], 2021);
+    assert.equal(stableId('x'), stableId('x'));
+    assert.ok(stableId('x') > 0 && stableId('x') < 2 ** 48);
+    assert.notEqual(stableId('x'), stableId('y'));
+  });
+
+  /* ------------------------------ updating the Android app (3.3.0) ------------------------------ */
+
+  await step('app update: the server offers the newest APK, only to whoever is logged in and only if everything agrees', async () => {
+    const dist = fs.mkdtempSync(path.join(os.tmpdir(), 'app-dist-'));
+    const apk = crypto.randomBytes(5000);
+    const sha = crypto.createHash('sha256').update(apk).digest('hex');
+    const meta = (o = {}) => ({ versionCode: 7, versionName: '1.4.0', sha256: sha, size: apk.length, commit: 'abc1234', ...o });
+    const put = (m) => fs.writeFileSync(path.join(dist, `${brand.name}.json`), typeof m === 'string' ? m : JSON.stringify(m));
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb, APP_DIST_DIR: dist });
+    try {
+      assert.deepEqual((await b.get('/api/app')).data, { available: false }, 'nothing ready yet');
+      assert.equal((await b.get('/api/app/download')).status, 404);
+      assert.equal((await b.anon.get('/api/app')).status, 401, 'only after logging in');
+      assert.equal((await b.anon.get('/api/app/download')).status, 401);
+
+      fs.writeFileSync(path.join(dist, `${brand.name}.apk`), apk);
+      put(meta());
+      assert.deepEqual((await b.get('/api/app')).data, { available: true, version_code: 7, version_name: '1.4.0', size: 5000, sha256: sha });
+      const res = await fetch(`${b.base}/api/app/download`, { headers: { Cookie: b.cookieFor() } });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('content-type'), 'application/vnd.android.package-archive');
+      assert.equal(res.headers.get('content-length'), '5000');
+      assert.ok(res.headers.get('content-disposition').includes(`${brand.name}.apk`));
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+      assert.deepEqual(Buffer.from(await res.arrayBuffer()), apk);
+
+      // A description that does not agree: then we offer nothing.
+      for (const bad of [{ versionCode: '7' }, { versionCode: 0 }, { versionCode: 7.5 }, { versionName: '1.0<script>' }, { versionName: '' }, { sha256: 'a'.repeat(64) }, { sha256: 'xyz' }, { size: 4999 }]) {
+        put(meta(bad));
+        assert.deepEqual((await b.get('/api/app')).data, { available: false }, JSON.stringify(bad));
+        assert.equal((await b.get('/api/app/download')).status, 404, JSON.stringify(bad));
+      }
+      put('no json');
+      assert.deepEqual((await b.get('/api/app')).data, { available: false });
+      put(meta());
+      assert.equal((await b.get('/api/app')).data.available, true, 'weer goed: weer aangeboden');
+      fs.writeFileSync(path.join(dist, `${brand.name}.apk`), Buffer.concat([apk, Buffer.from('x')]));
+      assert.deepEqual((await b.get('/api/app')).data, { available: false }, 'a file that does not belong to the description is not offered');
+      // A new version: new data is picked up right away.
+      const apk2 = crypto.randomBytes(3000);
+      fs.writeFileSync(path.join(dist, `${brand.name}.apk`), apk2);
+      put(meta({ versionCode: 8, versionName: '1.5.0', size: 3000, sha256: crypto.createHash('sha256').update(apk2).digest('hex') }));
+      assert.deepEqual([(await b.get('/api/app')).data.version_code, (await b.get('/api/app')).data.size], [8, 3000]);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('without login you do not get in; only the login page and the health check are open', async () => {
+    auth = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+    assert.equal((await auth.anon.get('/health')).status, 200);
+    for (const p of ['/api/me', '/api/library', '/api/config', '/api/users', '/api/sync', '/api/logos', '/api/people', '/api/search?q=matrix', '/api/title/movie/603', '/api/lists']) {
+      assert.equal((await auth.anon.get(p)).status, 401, p);
+    }
+    for (const [m, p] of [['post', '/api/watched'], ['post', '/api/add'], ['post', '/api/sync'], ['put', '/api/me'], ['post', '/api/users'], ['put', '/api/server-settings']]) {
+      assert.equal((await auth.anon[m](p, {})).status, 401, `${m} ${p}`);
+    }
+    assert.equal((await fetch(`${auth.base}/`)).status, 200, 'the login page itself is open');
+    assert.equal((await fetch(`${auth.base}/app.js`)).status, 200);
+    const s = await auth.anon.get('/api/session');
+    assert.equal(s.status, 200);
+    assert.equal(s.data.authenticated, false);
+    assert.equal(s.data.setup_required, true, 'nobody has a password yet');
+    assert.equal(s.data.setup_user, 'Onno');
+    assert.equal('user' in s.data, false);
+  });
+
+  await step("first-time setup: the setup code is in the server log and chooses the administrator's password", async () => {
+    const m = auth.log.join('').match(/setup code ([A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4})/);
+    assert.ok(m, 'the code is in the log');
+    const code = m[1];
+    assert.equal((await auth.anon.post('/api/login', { name: 'Onno', password: PW.onno })).status, 401, 'without a password you cannot log in');
+    assert.equal((await auth.anon.post('/api/setup', { code: 'AAAA-AAAA-AAAA', password: PW.onno })).status, 401);
+    assert.equal((await auth.anon.post('/api/setup', { code, password: 'kort' })).status, 400, 'too short');
+    assert.equal((await auth.anon.post('/api/setup', { code, password: 'xxxxxxxxxxxx' })).status, 400, 'too simple');
+    const r = await fetch(`${auth.base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: code.toLowerCase().replaceAll('-', ' '), password: PW.onno }) });
+    assert.equal(r.status, 200, 'capitals and dashes do not matter');
+    const sc = setCookieOf(r);
+    assert.match(sc, new RegExp(`^${SESSION_COOKIE}=[A-Za-z0-9_-]{40,}`));
+    assert.match(sc, /HttpOnly/);
+    assert.match(sc, /SameSite=Strict/);
+    assert.match(sc, /Path=\//);
+    assert.match(sc, /Max-Age=2592000/);
+    assert.doesNotMatch(sc, /Secure/, 'over http no Secure, otherwise the cookie does not work');
+    const body = await r.json();
+    assert.equal(body.user.name, 'Onno');
+    assert.equal(body.user.role, 'admin');
+    assert.equal('password_hash' in body.user, false);
+    adm = { cookie: cookieHeader(r) };
+    assert.equal((await auth.anon.get('/api/me', { Cookie: adm.cookie })).data.name, 'Onno');
+    assert.equal((await auth.anon.post('/api/setup', { code, password: PW.fresh })).status, 409, 'the setup works only once');
+    assert.equal((await auth.anon.get('/api/session')).data.setup_required, undefined);
+  });
+
+  await step('logging in: the same message for a wrong name and a wrong password; logging out invalidates the cookie', async () => {
+    const a = await auth.anon.post('/api/login', { name: 'Onno', password: 'wrong-password' });
+    const b = await auth.anon.post('/api/login', { name: 'Nobody', password: 'wrong-password' });
+    assert.equal(a.status, 401);
+    assert.equal(b.status, 401);
+    assert.equal(a.data.error, b.data.error, 'cannot see whether a name exists');
+    assert.equal((await auth.anon.post('/api/login', { name: 'Onno' })).status, 400);
+    assert.equal((await auth.anon.post('/api/login', { name: 'Onno', password: ['x'] })).status, 400);
+    assert.equal((await auth.anon.post('/api/login', { name: 'Onno', password: 'x'.repeat(201) })).status, 400);
+    const r = await fetch(`${auth.base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'onno', password: PW.onno }) });
+    assert.equal(r.status, 200, 'the name is not case sensitive');
+    const c = cookieHeader(r);
+    await r.text();
+    assert.equal((await auth.anon.get('/api/me', { Cookie: c })).status, 200);
+    const out = await fetch(`${auth.base}/api/logout`, { method: 'POST', headers: { Cookie: c, 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(out.status, 200);
+    assert.match(setCookieOf(out), /Max-Age=0/);
+    assert.equal((await auth.anon.get('/api/me', { Cookie: c })).status, 401, 'the old cookie no longer works');
+    assert.equal((await auth.anon.get('/api/me', { Cookie: adm.cookie })).status, 200, 'other devices stay logged in');
+    assert.equal((await auth.anon.get('/api/me', { Cookie: `${SESSION_COOKIE}=verzonnen` })).status, 401);
+    assert.equal((await auth.anon.get('/api/me', { Cookie: `${SESSION_COOKIE}=${'a'.repeat(500)}` })).status, 401);
+  });
+
+  await step('new account: one-time code, own password, code works only once', async () => {
+    const r = await auth.anon.post('/api/users', { name: 'Anna' }, { Cookie: adm.cookie });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    annaId = r.data.id;
+    assert.match(r.data.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    assert.ok(r.data.code_expires_at > Date.now() + 6 * 86400e3, 'an invitation is valid for seven days');
+    assert.equal(r.data.role, 'user');
+    assert.equal(r.data.can_request, false, 'a new account requests nothing at Radarr or Sonarr');
+    assert.equal(r.data.can_kodi, true);
+    assert.equal(r.data.has_password, false);
+    assert.equal((await auth.anon.post('/api/login', { name: 'Anna', password: PW.anna })).status, 401, 'no password yet');
+    assert.equal((await auth.anon.post('/api/redeem', { name: 'Anna', code: 'AAAA-AAAA-AAAA', password: PW.anna })).status, 401);
+    assert.equal((await auth.anon.post('/api/redeem', { name: 'Onno', code: r.data.code, password: PW.anna })).status, 401, 'the code belongs to Anna');
+    assert.equal((await auth.anon.post('/api/redeem', { name: 'Anna', code: r.data.code, password: 'kort' })).status, 400);
+    const ok = await fetch(`${auth.base}/api/redeem`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Anna', code: r.data.code, password: PW.anna }) });
+    assert.equal(ok.status, 200);
+    annaCookie = cookieHeader(ok);
+    await ok.text();
+    assert.equal((await auth.anon.get('/api/me', { Cookie: annaCookie })).data.name, 'Anna');
+    assert.equal((await auth.anon.post('/api/redeem', { name: 'Anna', code: r.data.code, password: PW.fresh })).status, 401, 'the code has been used');
+    assert.equal((await auth.anon.post('/api/login', { name: 'Anna', password: PW.anna })).status, 200);
+    // an expired code does not work
+    const again = await auth.anon.post(`/api/users/${annaId}/code`, {}, { Cookie: adm.cookie });
+    assert.equal(again.status, 200);
+    const db = new DatabaseSync(path.join(auth.dir, DB_FILE));
+    assert.equal(db.prepare('SELECT purpose FROM auth_codes WHERE user_id = ?').get(annaId).purpose, 'reset');
+    db.prepare('UPDATE auth_codes SET expires_at = ? WHERE user_id = ?').run(Date.now() - 1000, annaId);
+    db.close();
+    assert.equal((await auth.anon.post('/api/redeem', { name: 'Anna', code: again.data.code, password: PW.fresh })).status, 401, 'expired');
+  });
+
+  await step('a recovery code sets the password again and logs out all other devices', async () => {
+    const reset = await auth.anon.post(`/api/users/${annaId}/code`, {}, { Cookie: adm.cookie });
+    assert.ok(reset.data.code_expires_at < Date.now() + 25 * 3600e3, 'a recovery code is valid for a day');
+    const ok = await fetch(`${auth.base}/api/redeem`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Anna', code: reset.data.code, password: PW.fresh }) });
+    assert.equal(ok.status, 200);
+    assert.equal((await auth.anon.get('/api/me', { Cookie: annaCookie })).status, 401, 'the old device is logged out');
+    annaCookie = cookieHeader(ok);
+    await ok.text();
+    assert.equal((await auth.anon.post('/api/login', { name: 'Anna', password: PW.anna })).status, 401, 'the old password is gone');
+    assert.equal((await auth.anon.post('/api/login', { name: 'Anna', password: PW.fresh })).status, 200);
+    PW.anna = PW.fresh;
+  });
+
+  await step('rights: an ordinary user may not manage, not request and only through Kodi if allowed', async () => {
+    const A = { Cookie: annaCookie };
+    const user = (await auth.anon.get('/api/me', A)).data;
+    assert.equal(user.role, 'user');
+    assert.equal(user.admin, false);
+    for (const [m, p, b] of [
+      ['get', '/api/users'], ['post', '/api/users', { name: 'X' }], ['put', `/api/users/${annaId}`, { role: 'admin' }], ['del', `/api/users/${annaId}`],
+      ['post', `/api/users/${annaId}/code`, {}], ['put', '/api/server-settings', { tmdb_api_key: 'x' }], ['get', '/api/server-settings'],
+      ['post', '/api/server-settings/test', { source: 'plex' }], ['get', '/api/jellyfin/users'], ['put', '/api/logos/kodi', { data: 'x' }], ['del', '/api/logos/kodi'],
+    ]) {
+      const r = m === 'get' || m === 'del' ? await auth.anon[m](p, A) : await auth.anon[m](p, b, A);
+      assert.equal(r.status, 403, `${m} ${p} gaf ${r.status}`);
+    }
+    assert.equal((await auth.anon.post('/api/add', { type: 'movie', tmdb_id: 603 }, A)).status, 403, 'requesting is not allowed');
+    // one's own data is allowed, but no rights
+    const me = await auth.anon.put('/api/me', { name: 'Anna', role: 'admin', can_request: true, disabled: false }, A);
+    assert.equal(me.status, 200);
+    assert.equal(me.data.role, 'user', 'you cannot make yourself an administrator');
+    assert.equal(me.data.can_request, false);
+    assert.equal((await auth.anon.post('/api/add', { type: 'movie', tmdb_id: 603 }, A)).status, 403);
+    // Kodi: allowed by default for a new account, can be switched off
+    assert.notEqual((await auth.anon.post('/api/kodi/play', { type: 'movie', tmdb_id: 603 }, A)).status, 403);
+    assert.equal((await auth.anon.put(`/api/users/${annaId}`, { can_kodi: false }, { Cookie: adm.cookie })).status, 200);
+    assert.equal((await auth.anon.post('/api/kodi/play', { type: 'movie', tmdb_id: 603 }, A)).status, 403, 'no Kodi any more');
+    assert.equal((await auth.anon.put(`/api/users/${annaId}`, { can_kodi: true, can_request: true }, { Cookie: adm.cookie })).status, 200);
+    assert.notEqual((await auth.anon.post('/api/add', { type: 'movie', tmdb_id: 603 }, A)).status, 403, 'now it is allowed');
+    // ordinary users see no details of the connections
+    const cfgView = await auth.anon.get('/api/config', A);
+    assert.equal(cfgView.status, 200);
+    const sy = await auth.anon.get('/api/sync', A);
+    assert.equal(sy.status, 200);
+    assert.equal(sy.data.restricted, true);
+    assert.equal('sources' in sy.data, false);
+    // other people: names only
+    const pp = await auth.anon.get('/api/people', A);
+    assert.deepEqual(pp.data.people.map((x) => x.name), ['Onno']);
+    assert.deepEqual(Object.keys(pp.data.people[0]).sort(), ['id', 'name']);
+  });
+
+  await step('the last administrator stays: not demoted, switched off or deleted, and you do not delete yourself', async () => {
+    const me = (await auth.anon.get('/api/me', { Cookie: adm.cookie })).data;
+    const H = { Cookie: adm.cookie };
+    assert.equal((await auth.anon.put(`/api/users/${me.id}`, { role: 'user' }, H)).status, 409);
+    assert.equal((await auth.anon.put(`/api/users/${me.id}`, { disabled: true }, H)).status, 409);
+    assert.equal((await auth.anon.del(`/api/users/${me.id}`, H)).status, 409);
+    // a second administrator does make it possible
+    assert.equal((await auth.anon.put(`/api/users/${annaId}`, { role: 'admin' }, H)).status, 200);
+    assert.equal((await auth.anon.get('/api/users', { Cookie: annaCookie })).status, 200, 'Anna is an administrator now too');
+    assert.equal((await auth.anon.del(`/api/users/${annaId}`, { Cookie: annaCookie })).status, 409, 'you do not delete your own account yourself');
+    assert.equal((await auth.anon.put(`/api/users/${me.id}`, { role: 'user' }, H)).status, 200);
+    assert.equal((await auth.anon.put(`/api/users/${annaId}`, { role: 'user' }, { Cookie: annaCookie })).status, 409, 'now Anna is the last one');
+    assert.equal((await auth.anon.put(`/api/users/${me.id}`, { role: 'admin' }, { Cookie: annaCookie })).status, 200);
+    assert.equal((await auth.anon.put(`/api/users/${annaId}`, { role: 'user' }, H)).status, 200);
+  });
+
+  await step('switching a user off logs them out right away; switching on lets them log in again', async () => {
+    const H = { Cookie: adm.cookie };
+    assert.equal((await auth.anon.get('/api/me', { Cookie: annaCookie })).status, 200);
+    assert.equal((await auth.anon.put(`/api/users/${annaId}`, { disabled: true }, H)).status, 200);
+    assert.equal((await auth.anon.get('/api/me', { Cookie: annaCookie })).status, 401);
+    const r = await auth.anon.post('/api/login', { name: 'Anna', password: PW.anna });
+    assert.equal(r.status, 401);
+    assert.equal(r.data.error, (await auth.anon.post('/api/login', { name: 'Nobody', password: PW.anna })).data.error);
+    assert.equal((await auth.anon.get('/api/people', H)).data.people.length, 0, 'a disabled user is not in the list');
+    assert.equal((await auth.anon.put(`/api/users/${annaId}`, { disabled: false }, H)).status, 200);
+    const back = await fetch(`${auth.base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Anna', password: PW.anna }) });
+    assert.equal(back.status, 200);
+    annaCookie = cookieHeader(back);
+    await back.text();
+  });
+
+  await step('changing password: current password needed, other devices go off, this device stays', async () => {
+    const second = await fetch(`${auth.base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Anna', password: PW.anna }) });
+    const other = cookieHeader(second);
+    await second.text();
+    const A = { Cookie: annaCookie };
+    assert.equal((await auth.anon.put('/api/me/password', { current: 'wrong-current', password: PW.piet }, A)).status, 403);
+    assert.equal((await auth.anon.put('/api/me/password', { current: PW.anna, password: 'kort' }, A)).status, 400);
+    assert.equal((await auth.anon.put('/api/me/password', { current: PW.anna, password: PW.piet }, A)).status, 200);
+    assert.equal((await auth.anon.get('/api/me', A)).status, 200, 'this device stays logged in');
+    assert.equal((await auth.anon.get('/api/me', { Cookie: other })).status, 401, 'the other device is logged out');
+    assert.equal((await auth.anon.post('/api/login', { name: 'Anna', password: PW.anna })).status, 401);
+    const again = await fetch(`${auth.base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Anna', password: PW.piet }) });
+    assert.equal(again.status, 200);
+    const third = cookieHeader(again);
+    await again.text();
+    assert.equal((await auth.anon.post('/api/me/logout-others', {}, A)).status, 200);
+    assert.equal((await auth.anon.get('/api/me', { Cookie: third })).status, 401);
+    assert.equal((await auth.anon.get('/api/me', A)).status, 200);
+    PW.anna = PW.piet;
+  });
+
+  await step('TV: "Who\'s watching?" remembers who is logged in on this TV; without the cookie of the TV no name at all is revealed', async () => {
+    const hash = (t) => crypto.createHash('sha256').update(t).digest('hex');
+    const cookiesOf = (r) => r.headers.getSetCookie();
+    const find = (r, name) => cookiesOf(r).find((c) => c.startsWith(`${name}=`));
+    const val = (c) => c.split(';')[0];
+    const A = { Cookie: annaCookie };
+    const H = { Cookie: adm.cookie };
+    const s0 = await auth.anon.get('/api/session');
+    assert.equal(s0.data.tv_profiles, true, 'the site knows that profiles are on');
+    // without a TV cookie: no names, and choosing a profile is not possible
+    const none = await auth.anon.get('/api/tv/profiles');
+    assert.equal(none.status, 200);
+    assert.deepEqual(none.data, { enabled: true, profiles: [] });
+    assert.equal((await auth.anon.get('/api/tv/profiles', { Cookie: `${TV_COOKIE}=verzonnen` })).data.profiles.length, 0);
+    assert.equal((await auth.anon.post('/api/tv/login', { user_id: annaId })).status, 403);
+    assert.equal((await auth.anon.post('/api/tv/remember', {})).status, 401, 'remembering only works with a real login');
+    // Anna logs in once with her password and the TV remembers her
+    const rem = await auth.anon.post('/api/tv/remember', { name: 'Woonkamer' }, A);
+    assert.equal(rem.status, 200);
+    const dev = find({ headers: { getSetCookie: () => rem.headers.getSetCookie() } }, TV_COOKIE);
+    assert.ok(dev, 'the TV gets a cookie of its own');
+    assert.match(dev, /HttpOnly/);
+    assert.match(dev, /SameSite=Strict/);
+    assert.match(dev, /Max-Age=31536000/);
+    assert.doesNotMatch(dev, /Secure/);
+    const tvCookie = val(dev);
+    const tvToken = tvCookie.split('=')[1];
+    const peek = new DatabaseSync(path.join(auth.dir, DB_FILE));
+    assert.equal(peek.prepare('SELECT COUNT(*) AS n FROM tv_devices WHERE token_hash = ?').get(hash(tvToken)).n, 1, 'only the hash is in the database');
+    assert.equal(peek.prepare('SELECT COUNT(*) AS n FROM tv_devices WHERE token_hash = ?').get(tvToken).n, 0);
+    const again = await auth.anon.post('/api/tv/remember', { name: 'Woonkamer' }, { Cookie: `${annaCookie}; ${tvCookie}` });
+    assert.equal(again.status, 200);
+    assert.equal(again.headers.getSetCookie().length, 0, 'a TV that already has a cookie does not get a second one');
+    assert.equal(peek.prepare('SELECT COUNT(*) AS n FROM tv_profiles').get().n, 1, 'Anna is on it once');
+    // with the TV cookie you see the profiles on this TV
+    const list = await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie });
+    assert.deepEqual(list.data.profiles, [{ id: annaId, name: 'Anna', needs_code: false }]);
+    assert.equal((await auth.anon.get('/api/me', { Cookie: tvCookie })).status, 401, 'the TV cookie alone is not a login');
+    // Anna chooses herself without a password
+    const pick = await auth.anon.post('/api/tv/login', { user_id: annaId }, { Cookie: tvCookie });
+    assert.equal(pick.status, 200);
+    const sess = val(find({ headers: { getSetCookie: () => pick.headers.getSetCookie() } }, SESSION_COOKIE));
+    assert.equal((await auth.anon.get('/api/me', { Cookie: sess })).data.name, 'Anna');
+    // others on this TV: not chosen, so cannot be logged in, not even the administrator without a code
+    const adminId = Number((await auth.anon.get('/api/me', H)).data.id);
+    assert.equal((await auth.anon.post('/api/tv/login', { user_id: adminId }, { Cookie: tvCookie })).status, 403);
+    assert.equal((await auth.anon.post('/api/tv/login', { user_id: 'x' }, { Cookie: tvCookie })).status, 403);
+    assert.equal((await auth.anon.post('/api/tv/login', {}, { Cookie: tvCookie })).status, 403);
+    // the administrator logs in with a code from the phone
+    const link = await auth.anon.post('/api/tv/link', {});
+    assert.equal(link.status, 200);
+    assert.match(link.data.id, /^[0-9a-f]{32}$/);
+    assert.equal(link.data.expires_in, 300);
+    assert.equal('code' in link.data, false, 'the TV does not get to see the code');
+    const id = link.data.id;
+    assert.equal((await auth.anon.post('/api/tv/link/confirm', { id, code: '123456' }, { Cookie: tvCookie })).status, 401, 'as long as nobody approves there is no code');
+    assert.equal((await auth.anon.get('/api/tv/requests')).status, 401);
+    assert.equal((await auth.anon.get('/api/tv/requests', A)).status, 403, 'only the administrator sees requests');
+    assert.equal((await auth.anon.post(`/api/tv/requests/${id}/approve`, {}, A)).status, 403);
+    const pend = await auth.anon.get('/api/tv/requests', H);
+    assert.equal(pend.data.requests.length, 1);
+    assert.equal(pend.data.requests[0].id, id);
+    assert.equal(pend.data.requests[0].approved, false);
+    assert.equal(JSON.stringify(pend.data).includes('code'), false, 'the list of requests never contains a code');
+    assert.equal((await auth.anon.post(`/api/tv/requests/${'0'.repeat(32)}/approve`, {}, H)).status, 404);
+    const ap = await auth.anon.post(`/api/tv/requests/${id}/approve`, {}, H);
+    assert.equal(ap.status, 200);
+    assert.match(ap.data.code, /^\d{6}$/);
+    assert.equal((await auth.anon.post(`/api/tv/requests/${id}/approve`, {}, H)).data.code, ap.data.code, 'approving again gives the same code');
+    assert.equal((await auth.anon.get('/api/tv/requests', H)).data.requests[0].approved, true);
+    const wrong = ap.data.code === '000000' ? '111111' : '000000';
+    assert.equal((await auth.anon.post('/api/tv/link/confirm', { id, code: wrong }, { Cookie: tvCookie })).status, 401);
+    assert.equal((await auth.anon.post('/api/tv/link/confirm', { id, code: '12' }, { Cookie: tvCookie })).status, 401);
+    assert.equal((await auth.anon.post('/api/tv/link/confirm', { id: 'x', code: ap.data.code }, { Cookie: tvCookie })).status, 401);
+    const ok = await auth.anon.post('/api/tv/link/confirm', { id, code: `${ap.data.code.slice(0, 3)} ${ap.data.code.slice(3)}` }, { Cookie: tvCookie });
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    assert.equal(ok.data.user.role, 'admin');
+    const adminOnTv = val(find({ headers: { getSetCookie: () => ok.headers.getSetCookie() } }, SESSION_COOKIE));
+    assert.equal((await auth.anon.get('/api/me', { Cookie: adminOnTv })).data.name, 'Onno');
+    assert.equal(ok.headers.getSetCookie().filter((c) => c.startsWith(`${TV_COOKIE}=`)).length, 0, 'this TV already had a cookie');
+    assert.equal((await auth.anon.post('/api/tv/link/confirm', { id, code: ap.data.code }, { Cookie: tvCookie })).status, 401, 'a code works only once');
+    assert.equal((await auth.anon.get('/api/tv/requests', H)).data.requests.length, 0);
+    const both = (await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie })).data.profiles;
+    assert.deepEqual(both.map((p) => [p.name, p.needs_code]), [['Anna', false], ['Onno', true]]);
+    assert.equal((await auth.anon.post('/api/tv/login', { user_id: adminId }, { Cookie: tvCookie })).status, 403, 'even after one code the administrator still needs a code');
+    // a TV without a cookie gets one with the first approved code
+    const l2 = (await auth.anon.post('/api/tv/link', {})).data.id;
+    const c2 = (await auth.anon.post(`/api/tv/requests/${l2}/approve`, {}, H)).data.code;
+    const first = await auth.anon.post('/api/tv/link/confirm', { id: l2, code: c2, name: 'Slaapkamer' });
+    assert.equal(first.status, 200);
+    assert.ok(find({ headers: { getSetCookie: () => first.headers.getSetCookie() } }, TV_COOKIE));
+    // refuse, and after five wrong attempts the code is gone
+    const l3 = (await auth.anon.post('/api/tv/link', {})).data.id;
+    assert.equal((await auth.anon.del(`/api/tv/requests/${l3}`, H)).status, 200);
+    assert.equal((await auth.anon.post(`/api/tv/requests/${l3}/approve`, {}, H)).status, 404);
+    const l4 = (await auth.anon.post('/api/tv/link', {})).data.id;
+    const c4 = (await auth.anon.post(`/api/tv/requests/${l4}/approve`, {}, H)).data.code;
+    const bad4 = c4 === '999999' ? '888888' : '999999';
+    for (let i = 0; i < 5; i++) assert.equal((await auth.anon.post('/api/tv/link/confirm', { id: l4, code: bad4 }, { Cookie: tvCookie })).status, 401);
+    assert.equal((await auth.anon.post('/api/tv/link/confirm', { id: l4, code: c4 }, { Cookie: tvCookie })).status, 401, 'after five wrong attempts even the right code no longer works');
+    // none of this ends up in the log
+    assert.equal(auth.log.join('').includes(tvToken), false, 'the TV token is not in the log');
+    assert.equal(auth.log.join('').includes(`code ${ap.data.code}`), false, 'a TV code is never in the log');
+    // requests must come from the app itself
+    assert.equal((await auth.anon.post('/api/tv/link', {}, { Origin: 'https://kwaad.example' })).status, 403);
+    // management: see and forget TVs
+    assert.equal((await auth.anon.get('/api/tv/devices', A)).status, 403);
+    const devs = (await auth.anon.get('/api/tv/devices', H)).data.devices;
+    assert.equal(devs.length, 2);
+    const woon = devs.find((d) => d.name === 'Woonkamer');
+    assert.deepEqual(woon.profiles.map((p) => p.name), ['Anna', 'Onno']);
+    assert.equal(JSON.stringify(devs).includes(tvToken), false);
+    assert.equal((await auth.anon.del(`/api/tv/devices/${woon.id}/users/${annaId}`, H)).status, 200);
+    assert.deepEqual((await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie })).data.profiles.map((p) => p.name), ['Onno']);
+    assert.equal((await auth.anon.del(`/api/tv/devices/${woon.id}`, H)).status, 200);
+    assert.equal((await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie })).data.profiles.length, 0, 'a forgotten TV no longer knows anyone');
+    // a new password, a recovery code or switching off: the TV asks for a password again
+    const t2 = val((await auth.anon.post('/api/tv/remember', { name: 'Keuken' }, A)).headers.getSetCookie().find((c) => c.startsWith(`${TV_COOKIE}=`)));
+    assert.equal((await auth.anon.get('/api/tv/profiles', { Cookie: t2 })).data.profiles.length, 1);
+    assert.equal((await auth.anon.put(`/api/users/${annaId}`, { disabled: true }, H)).status, 200);
+    assert.equal((await auth.anon.get('/api/tv/profiles', { Cookie: t2 })).data.profiles.length, 0, 'switched off: can no longer be chosen');
+    assert.equal((await auth.anon.put(`/api/users/${annaId}`, { disabled: false }, H)).status, 200);
+    assert.equal((await auth.anon.get('/api/tv/profiles', { Cookie: t2 })).data.profiles.length, 0, 'switched on again: first with a password again');
+    const back = await auth.anon.post('/api/login', { name: 'Anna', password: PW.anna });
+    annaCookie = back.headers.get('set-cookie').split(';')[0];
+    assert.equal((await auth.anon.post('/api/tv/remember', {}, { Cookie: `${annaCookie}; ${t2}` })).status, 200);
+    assert.equal((await auth.anon.get('/api/tv/profiles', { Cookie: t2 })).data.profiles.length, 1);
+    assert.equal((await auth.anon.put('/api/me/password', { current: PW.anna, password: PW.fresh }, { Cookie: annaCookie })).status, 200);
+    PW.anna = PW.fresh;
+    assert.equal((await auth.anon.get('/api/tv/profiles', { Cookie: t2 })).data.profiles.length, 0, 'new password: the TV has forgotten Anna');
+    // too many requests from one address are slowed down
+    let limited = 0;
+    for (let i = 0; i < 8; i++) if ((await auth.anon.post('/api/tv/link', {})).status === 429) limited++;
+    assert.ok(limited >= 1, 'the number of requests is limited');
+    peek.close();
+    // switch off with TV_PROFILES=0
+    const off = await startApp({ TMDB_API_KEY: KEYS.tmdb, TV_PROFILES: '0' });
+    try {
+      assert.equal((await off.anon.get('/api/session')).data.tv_profiles, false);
+      assert.deepEqual((await off.anon.get('/api/tv/profiles')).data, { enabled: false, profiles: [] });
+      assert.equal((await off.anon.post('/api/tv/link', {})).status, 404);
+    } finally {
+      await off.stop();
+    }
+  });
+
+  await step('sessions expire: after 30 days without use, and after 90 days always', async () => {
+    const db = new DatabaseSync(path.join(auth.dir, DB_FILE));
+    const mk = (created, expires) => {
+      const token = crypto.randomBytes(32).toString('base64url');
+      db.prepare('INSERT INTO sessions(token_hash, user_id, created_at, last_seen, expires_at, agent) VALUES(?, ?, ?, ?, ?, ?)')
+        .run(crypto.createHash('sha256').update(token).digest('hex'), annaId, created, created, expires, 'test');
+      return `${SESSION_COOKIE}=${token}`;
+    };
+    const now = Date.now();
+    const old = mk(now - 40 * 86400e3, now - 10 * 86400e3);
+    const ancient = mk(now - 100 * 86400e3, now + 5 * 86400e3);
+    const fresh = mk(now - 86400e3, now + 29 * 86400e3);
+    db.close();
+    assert.equal((await auth.anon.get('/api/me', { Cookie: old })).status, 401, 'a month unused');
+    assert.equal((await auth.anon.get('/api/me', { Cookie: ancient })).status, 401, 'older than 90 days');
+    assert.equal((await auth.anon.get('/api/me', { Cookie: fresh })).status, 200);
+  });
+
+  await step('requests that change something must come from the app itself (Origin), even if the cookie is right', async () => {
+    const H = { Cookie: adm.cookie };
+    const post = (extra) => auth.anon.post('/api/me/logout-others', {}, { ...H, ...extra });
+    assert.equal((await post({})).status, 200, 'without Origin (an app or script)');
+    assert.equal((await post({ Origin: auth.base })).status, 200, 'the same site');
+    assert.equal((await post({ Origin: 'https://evil.example' })).status, 403);
+    assert.equal((await post({ Origin: 'null' })).status, 403);
+    assert.equal((await post({ Origin: 'http://127.0.0.1.evil.example' })).status, 403);
+    assert.equal((await post({ Origin: auth.base, 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+    assert.equal((await post({ Origin: auth.base, 'Sec-Fetch-Site': 'same-origin' })).status, 200);
+    assert.equal((await auth.anon.post('/api/login', { name: 'Onno', password: PW.onno }, { Origin: 'https://evil.example' })).status, 403, 'logging in from another site is not allowed either');
+    assert.equal((await auth.anon.del(`/api/users/9999`, { ...H, Origin: 'https://evil.example' })).status, 403);
+    assert.equal((await auth.anon.get('/api/me', { ...H, Origin: 'https://evil.example' })).status, 200, 'reading is not a change');
+    // behind a proxy: the address from outside is the address of the app, provided the proxy passes it on
+    assert.equal((await post({ Origin: 'https://app.example' })).status, 403);
+    assert.equal((await post({ Origin: 'https://app.example', 'X-Forwarded-Host': 'app.example' })).status, 200);
+  });
+
+  await step('security headers: CSP, no frames, HSTS only over https, cookie Secure over https', async () => {
+    for (const p of ['/', '/app.js', '/api/session']) {
+      const r = await fetch(`${auth.base}${p}`);
+      const csp = r.headers.get('content-security-policy');
+      assert.ok(csp, p);
+      assert.match(csp, /default-src 'self'/);
+      assert.equal(csp.split('; ').find((d) => d.startsWith('script-src ')), "script-src 'self'", 'no inline or external scripts');
+      assert.match(csp, /frame-ancestors 'none'/);
+      assert.match(csp, /object-src 'none'/);
+      assert.match(csp, /base-uri 'none'/);
+      assert.equal(r.headers.get('x-frame-options'), 'DENY');
+      assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(r.headers.get('referrer-policy'), 'no-referrer');
+      assert.equal(r.headers.get('strict-transport-security'), null, 'over http no HSTS');
+      await r.text();
+    }
+    const https = await fetch(`${auth.base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-Proto': 'https', 'X-Forwarded-Host': new URL(auth.base).host }, body: JSON.stringify({ name: 'Onno', password: PW.onno }) });
+    assert.equal(https.status, 200);
+    assert.match(setCookieOf(https), /; Secure/);
+    assert.match(https.headers.get('strict-transport-security') || '', /max-age=\d+/);
+    await https.text();
+  });
+
+  /* ------------------------------ sharing lists (3.1.0) ------------------------------ */
+
+  // Create a user through the administrator and redeem the code, as in real life. Returns { id, cookie }.
+  async function makeUser(name, password) {
+    const c = await auth.anon.post('/api/users', { name }, { Cookie: adm.cookie });
+    assert.equal(c.status, 200, JSON.stringify(c.data));
+    const r = await fetch(`${auth.base}/api/redeem`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, code: c.data.code, password }) });
+    assert.equal(r.status, 200);
+    const cookie = cookieHeader(r);
+    await r.text();
+    return { id: c.data.id, cookie };
+  }
+  const withCookie = (cookie) => ({
+    get: (p) => auth.anon.get(p, { Cookie: cookie }),
+    post: (p, b) => auth.anon.post(p, b ?? {}, { Cookie: cookie }),
+    put: (p, b) => auth.anon.put(p, b ?? {}, { Cookie: cookie }),
+    del: (p) => auth.anon.del(p, { Cookie: cookie }),
+  });
+  let sOnno; let sAnna; let sPiet; let pietId; let shared;
+  const titlesIn = (r) => r.data.items.map((i) => `${i.type}:${i.tmdb_id}`).sort();
+
+  await step('sharing lists: what is not shared does not exist for someone else; view only may change nothing', async () => {
+    sOnno = withCookie(adm.cookie);
+    sAnna = withCookie(annaCookie);
+    const piet = await makeUser('Piet', PW.piet);
+    pietId = piet.id;
+    sPiet = withCookie(piet.cookie);
+    shared = (await sOnno.post('/api/lists', { name: 'Filmavond', description: 'For Friday' })).data.list;
+    assert.equal(shared.role, 'owner');
+    assert.equal(shared.mine, true);
+    assert.equal(shared.shared_count, 0);
+    assert.equal((await sOnno.post(`/api/lists/${shared.id}/items`, { type: 'movie', tmdb_id: 603 })).status, 200);
+    const L = `/api/lists/${shared.id}`;
+    // Anna and Piet do not know about this list yet, not even that it exists
+    assert.deepEqual((await sAnna.get('/api/lists')).data.lists, []);
+    for (const s of [sAnna, sPiet]) {
+      assert.equal((await s.get(L)).status, 404);
+      assert.equal((await s.post(`${L}/items`, { type: 'movie', tmdb_id: 603 })).status, 404);
+      assert.equal((await s.put(L, { name: 'Gekaapt' })).status, 404);
+      assert.equal((await s.del(L)).status, 404);
+      assert.equal((await s.put(`${L}/shares`, { shares: [] })).status, 404);
+      assert.equal((await s.post(`${L}/leave`, {})).status, 404);
+    }
+    // Share with Anna, view only
+    const r = await sOnno.put(`${L}/shares`, { shares: [{ user_id: annaId, can_edit: false }] });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.list.shares, [{ user_id: annaId, name: 'Anna', can_edit: false }]);
+    assert.equal(r.data.list.shared_count, 1);
+    const mine = (await sAnna.get('/api/lists')).data.lists;
+    assert.equal(mine.length, 1);
+    assert.equal(mine[0].name, 'Filmavond');
+    assert.equal(mine[0].role, 'view');
+    assert.equal(mine[0].mine, false);
+    assert.equal(mine[0].can_edit, false);
+    assert.equal(mine[0].owner.name, 'Onno');
+    assert.equal('shares' in mine[0], false, 'whoever sees it does not get to see whom else it is shared with');
+    const view = await sAnna.get(L);
+    assert.equal(view.status, 200);
+    assert.deepEqual(titlesIn(view), ['movie:603']);
+    assert.equal(view.data.items[0].added_by, 'Onno');
+    assert.equal('shares' in view.data.list, false);
+    // View only: change nothing
+    assert.equal((await sAnna.post(`${L}/items`, { type: 'movie', tmdb_id: 27205 })).status, 403);
+    assert.equal((await sAnna.post(`${L}/items`, { type: 'movie', tmdb_id: 603, on: false })).status, 403);
+    assert.equal((await sAnna.put(L, { name: 'Other' })).status, 403);
+    assert.equal((await sAnna.del(L)).status, 403);
+    assert.equal((await sAnna.put(`${L}/shares`, { shares: [{ user_id: pietId, can_edit: true }] })).status, 403, 'passing on to someone else is not allowed');
+    assert.deepEqual(titlesIn(await sOnno.get(L)), ['movie:603'], 'nothing has changed');
+    assert.equal((await sPiet.get(L)).status, 404, 'Piet stays out');
+  });
+
+  await step("sharing lists: adding together, who added what, and everyone's own watch status", async () => {
+    const L = `/api/lists/${shared.id}`;
+    assert.equal((await sOnno.put(`${L}/shares`, { shares: [{ user_id: annaId, can_edit: true }] })).status, 200);
+    assert.equal((await sAnna.get('/api/lists')).data.lists[0].role, 'edit');
+    const add = await sAnna.post(`${L}/items`, { type: 'movie', tmdb_id: 27205 });
+    assert.equal(add.status, 200, JSON.stringify(add.data));
+    assert.equal(add.data.list.count, 2);
+    assert.equal(add.data.list.can_edit, true);
+    const seenByOnno = await sOnno.get(L);
+    assert.deepEqual(titlesIn(seenByOnno), ['movie:27205', 'movie:603']);
+    const by = Object.fromEntries(seenByOnno.data.items.map((i) => [i.tmdb_id, i.added_by]));
+    assert.deepEqual(by, { 27205: 'Anna', 603: 'Onno' });
+    // Watch status is per person
+    assert.equal((await sOnno.post('/api/watched', { type: 'movie', tmdb_id: 603, watched: true })).status, 200);
+    const stat = async (s) => Object.fromEntries((await s.get(L)).data.items.map((i) => [i.tmdb_id, i.state.status]));
+    assert.equal((await stat(sOnno))[603], 'seen');
+    assert.notEqual((await stat(sAnna))[603], 'seen', 'Anna has not watched it');
+    // The Lists panel and the number of lists for a title count the shared list too
+    const panel = (await sAnna.get('/api/lists?type=movie&tmdb_id=27205')).data.lists.find((l) => l.id === shared.id);
+    assert.equal(panel.has, true);
+    assert.equal((await sAnna.get('/api/title/movie/27205')).data.state.lists, 1);
+    assert.equal((await sPiet.get('/api/title/movie/27205')).data.state.lists, 0);
+    // Anna removes a title; the owner can also do that to Anna's title
+    assert.equal((await sAnna.post(`${L}/items`, { type: 'movie', tmdb_id: 603, on: false })).status, 200);
+    assert.equal((await sOnno.post(`${L}/items`, { type: 'movie', tmdb_id: 27205, on: false })).status, 200);
+    assert.deepEqual(titlesIn(await sOnno.get(L)), []);
+    // Renaming, deleting and sharing stay with the owner
+    assert.equal((await sAnna.put(L, { name: 'Other' })).status, 403);
+    assert.equal((await sAnna.del(L)).status, 403);
+    assert.equal((await sAnna.put(`${L}/shares`, { shares: [] })).status, 403);
+    // A list of your own with the same name is fine: names are per owner
+    assert.equal((await sAnna.post('/api/lists', { name: 'Filmavond' })).status, 200);
+    const both = (await sAnna.get('/api/lists')).data.lists;
+    assert.deepEqual(both.map((l) => `${l.name}:${l.role}`), ['Filmavond:owner', 'Filmavond:edit'], 'own lists first');
+  });
+
+  await step('sharing lists: checking the input, letting go, withdrawing and cleaning up', async () => {
+    const L = `/api/lists/${shared.id}`;
+    const bad = async (shares) => (await sOnno.put(`${L}/shares`, { shares })).status;
+    assert.equal(await bad('Anna'), 400);
+    assert.equal(await bad([{ user_id: 9999 }]), 400, 'unknown user');
+    assert.equal(await bad([{ user_id: 'x' }]), 400);
+    assert.equal(await bad([{ user_id: -1 }]), 400);
+    assert.equal(await bad(Array.from({ length: 51 }, (_, i) => ({ user_id: 1000 + i }))), 400);
+    const me = (await auth.anon.get('/api/me', { Cookie: adm.cookie })).data;
+    const self = await sOnno.put(`${L}/shares`, { shares: [{ user_id: me.id, can_edit: true }, { user_id: annaId, can_edit: true }] });
+    assert.equal(self.status, 200);
+    assert.deepEqual(self.data.list.shares.map((s) => s.name), ['Anna'], 'sharing with yourself is ignored');
+    // Anna lets go of the list
+    assert.equal((await sOnno.post(`${L}/leave`, {})).status, 409, 'the owner cannot let go');
+    assert.equal((await sAnna.post(`${L}/leave`, {})).status, 200);
+    assert.equal((await sAnna.get(L)).status, 404);
+    assert.equal((await sAnna.post(`${L}/leave`, {})).status, 404);
+    assert.equal((await sOnno.get(L)).data.list.shared_count, 0);
+    // Share again with two people, then withdraw for one
+    assert.equal((await sOnno.put(`${L}/shares`, { shares: [{ user_id: annaId, can_edit: false }, { user_id: pietId, can_edit: true }] })).status, 200);
+    assert.equal((await sPiet.post(`${L}/items`, { type: 'tv', tmdb_id: 1399 })).status, 200);
+    assert.equal((await sOnno.put(`${L}/shares`, { shares: [{ user_id: pietId, can_edit: true }] })).status, 200);
+    assert.equal((await sAnna.get(L)).status, 404, 'access withdrawn');
+    assert.equal((await sPiet.get(L)).status, 200);
+    // A disabled user cannot be added
+    assert.equal((await auth.anon.put(`/api/users/${annaId}`, { disabled: true }, { Cookie: adm.cookie })).status, 200);
+    assert.equal(await bad([{ user_id: annaId, can_edit: false }]), 400);
+    assert.equal((await auth.anon.put(`/api/users/${annaId}`, { disabled: false }, { Cookie: adm.cookie })).status, 200);
+    assert.equal((await sAnna.get('/api/me')).status, 401, 'switching off logged her out');
+    const back = await fetch(`${auth.base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Anna', password: PW.anna }) });
+    assert.equal(back.status, 200);
+    annaCookie = cookieHeader(back);
+    await back.text();
+    sAnna = withCookie(annaCookie);
+    // The export names whom you share with
+    const exp = (await sOnno.get('/api/export')).data;
+    assert.deepEqual(exp.lists.find((l) => l.name === 'Filmavond').shared_with, [{ name: 'Piet', can_edit: true }]);
+    // Deleting a user takes their shares along; what they added stays, without a name
+    assert.equal((await auth.anon.del(`/api/users/${pietId}`, { Cookie: adm.cookie })).status, 200);
+    const after = await sOnno.get(L);
+    assert.deepEqual(after.data.list.shares, []);
+    assert.equal(after.data.items.find((i) => i.tmdb_id === 1399)?.added_by ?? null, null, 'a deleted user is no longer there');
+    const db = new DatabaseSync(path.join(auth.dir, DB_FILE));
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM list_shares WHERE user_id = ?').get(pietId).n, 0);
+    db.close();
+    // Deleting the list takes the shares along
+    assert.equal((await sOnno.put(`${L}/shares`, { shares: [{ user_id: annaId, can_edit: true }] })).status, 200);
+    assert.equal((await sOnno.del(L)).status, 200);
+    assert.equal((await sAnna.get(L)).status, 404);
+    const db2 = new DatabaseSync(path.join(auth.dir, DB_FILE));
+    assert.equal(db2.prepare('SELECT COUNT(*) AS n FROM list_shares WHERE list_id = ?').get(shared.id).n, 0);
+    db2.close();
+  });
+
+  await step('secrets end up nowhere: not in answers, database or log', async () => {
+    const H = { Cookie: adm.cookie };
+    const users = await auth.anon.get('/api/users', H);
+    const flat = JSON.stringify(users.data);
+    assert.doesNotMatch(flat, /scrypt\$|password_hash|code_hash|token_hash/);
+    assert.equal(users.data.users.find((u) => u.name === 'Anna').has_password, true);
+    const db = new DatabaseSync(path.join(auth.dir, DB_FILE));
+    const token = adm.cookie.split('=')[1];
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE token_hash = ?').get(token).n, 0, 'the token itself is not in the database');
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE token_hash = ?').get(crypto.createHash('sha256').update(token).digest('hex')).n, 1);
+    const row = db.prepare('SELECT password_hash FROM users WHERE name = ?').get('Onno');
+    assert.match(row.password_hash, /^scrypt\$32768\$8\$1\$/);
+    assert.ok(!row.password_hash.includes(PW.onno));
+    db.close();
+    const log = auth.log.join('');
+    for (const secret of [PW.onno, PW.anna, PW.fresh, PW.piet, token]) assert.ok(!log.includes(secret), 'a secret is in the server log');
+    const raw = fs.readFileSync(path.join(auth.dir, DB_FILE));
+    assert.ok(!raw.includes(Buffer.from(PW.onno)), 'the password is not readable in the database');
+  });
+
+  await step('too many wrong attempts give a temporary block, per name and per address', async () => {
+    const c = await startApp({ TMDB_API_KEY: KEYS.tmdb, TRUST_PROXY: '1' });
+    const code = c.log.join('').match(/setup code ([A-Z0-9-]{14})/)?.[1] ?? (await c.anon.get('/api/session'), c.log.join('').match(/setup code ([A-Z0-9-]{14})/)[1]);
+    const ip = (n) => ({ 'X-Forwarded-For': `198.51.100.1, ${n}` });
+    const set = await c.anon.post('/api/setup', { code, password: PW.onno }, ip('203.0.113.1'));
+    assert.equal(set.status, 200);
+    for (let i = 0; i < 8; i++) assert.equal((await c.anon.post('/api/login', { name: 'Onno', password: `wrong-password-${i}` }, ip('203.0.113.2'))).status, 401);
+    const locked = await c.anon.post('/api/login', { name: 'Onno', password: PW.onno }, ip('203.0.113.2'));
+    assert.equal(locked.status, 429, 'even the right password does not count during the block');
+    assert.match(locked.data.error, /Too many attempts/);
+    assert.ok(Number(locked.headers.get('retry-after')) > 800);
+    assert.equal((await c.anon.post('/api/login', { name: 'onno', password: PW.onno }, ip('203.0.113.3'))).status, 429, 'the name is blocked, from every address');
+    assert.equal((await c.anon.post('/api/redeem', { name: 'Onno', code: 'AAAA-AAAA-AAAA', password: PW.fresh }, ip('203.0.113.3'))).status, 429, 'guessing codes falls under the same block');
+    // One address that tries many different names is blocked, another address is not.
+    for (let i = 0; i < 30; i++) assert.equal((await c.anon.post('/api/login', { name: `Naam${i}`, password: 'just-an-attempt' }, ip('203.0.113.9'))).status, 401);
+    assert.equal((await c.anon.post('/api/login', { name: 'Nieuweling', password: 'just-an-attempt' }, ip('203.0.113.9'))).status, 429);
+    assert.equal((await c.anon.post('/api/login', { name: 'Nieuweling', password: 'just-an-attempt' }, ip('203.0.113.10'))).status, 401, 'another address can still do it');
+    // A forged start of X-Forwarded-For does not help: the last address counts.
+    assert.equal((await c.anon.post('/api/login', { name: 'Nieuweling', password: 'just-an-attempt' }, { 'X-Forwarded-For': '1.2.3.4, 203.0.113.9' })).status, 429);
+    await c.stop();
+  });
+
+  await step('with a proxy header (TRUSTED_USER_HEADER) the proxy decides who you are; the role comes from the database', async () => {
+    const p = await startApp({ TMDB_API_KEY: KEYS.tmdb, TRUSTED_USER_HEADER: 'Remote-User' });
+    const created = await p.anon.post('/api/users', { name: 'Gast' }, { 'Remote-User': 'onno' });
+    assert.equal(created.status, 200);
+    assert.equal(created.data.code, undefined, 'no codes: there is no password of the app there');
+    assert.equal((await p.anon.get('/api/users', { 'Remote-User': 'gast' })).status, 403, 'Guest is not an administrator');
+    assert.equal((await p.anon.get('/api/me', { 'Remote-User': 'gast' })).data.name, 'Gast');
+    assert.equal((await p.anon.post('/api/login', { name: 'Gast', password: PW.piet })).status, 400, 'logging in happens at the proxy');
+    assert.equal((await p.anon.get('/api/session', { 'Remote-User': 'gast' })).data.mode, 'header');
+    assert.equal((await p.anon.put(`/api/users/${created.data.id}`, { disabled: true }, { 'Remote-User': 'onno' })).status, 200);
+    assert.equal((await p.anon.get('/api/me', { 'Remote-User': 'gast' })).status, 403, 'switched off');
+    await p.stop();
+  });
+
+  await step('the command line gives the administrator a new code if the password is lost', async () => {
+    const run = (...args) => spawnSync(process.execPath, ['server.js', '--code', ...args], { cwd: root, env: { ...process.env, ...TEST_BRAND, NODE_NO_WARNINGS: '1', DATA_DIR: auth.dir, TMDB_BASE_URL: mocks.urls.tmdb, TMDB_API_KEY: KEYS.tmdb }, encoding: 'utf8' });
+    const none = run('Bestaatniet');
+    assert.notEqual(none.status, 0);
+    assert.match(none.stderr, /No user/);
+    const r = run();
+    assert.equal(r.status, 0, r.stderr);
+    const code = r.stdout.match(/Code for Onno: ([A-Z0-9-]{14})/)?.[1];
+    assert.ok(code, r.stdout);
+    const ok = await auth.anon.post('/api/redeem', { name: 'Onno', code, password: PW.fresh });
+    assert.equal(ok.status, 200);
+    assert.equal((await auth.anon.get('/api/me', { Cookie: adm.cookie })).status, 401, 'a recovery logs out the old devices');
+    assert.equal((await auth.anon.post('/api/login', { name: 'Onno', password: PW.onno })).status, 401);
+    assert.equal((await auth.anon.post('/api/login', { name: 'Onno', password: PW.fresh })).status, 200);
+  });
+
+  /* ------------------------------ log for the administrator (3.6.0) ------------------------------ */
+
+  const logOf = async (who, q = '') => (await who.get(`/api/log?${q}`)).data;
+  const exportOf = async (who, q = '') => {
+    const r = await who.get(`/api/log/export?${q}`);
+    assert.equal(r.status, 200);
+    return String(r.data);
+  };
+
+  await step('log: administrator only, with filters, searching, paging, verbose logging and wiping', async () => {
+    const b = await startApp(IPTV_USERS);
+    try {
+      const onno = b.as((await b.get('/api/users')).data.users[0].id);
+      const anna = b.as((await b.post('/api/users', { name: 'Anna' })).data.id);
+      await b.post('/api/sync', { sources: ['iptv'] });
+      await waitSync(b);
+
+      // Administrator only: an ordinary user and a visitor without login do not get in.
+      for (const who of [anna]) {
+        assert.equal((await who.get('/api/log')).status, 403);
+        assert.equal((await who.get('/api/log/export')).status, 403);
+        assert.equal((await who.del('/api/log')).status, 403);
+        assert.equal((await who.put('/api/log/settings', { verbose: true })).status, 403);
+      }
+      assert.equal((await b.anon.get('/api/log')).status, 401);
+      assert.equal((await b.anon.get('/api/log/export')).status, 401);
+      // Changing is only possible from the app itself (Origin), like everything else.
+      assert.equal((await b.put('/api/log/settings', { verbose: true }, { Origin: 'http://malicious.example' })).status, 403);
+      assert.equal((await b.del('/api/log', { Origin: 'http://malicious.example' })).status, 403);
+
+      // The IPTV lines of the provider from Settings: with address, outcome and counts.
+      let l = await logOf(onno);
+      assert.equal(l.verbose, false);
+      assert.ok(l.entries.length >= 5);
+      assert.deepEqual(l.entries.map((e) => e.id), [...l.entries.map((e) => e.id)].sort((x, y) => y - x), 'newest first');
+      for (const e of l.entries) assert.deepEqual(Object.keys(e).sort(), ['area', 'at', 'detail', 'id', 'level', 'message']);
+      const iptv = (await logOf(onno, 'area=iptv')).entries;
+      assert.ok(iptv.length >= 4 && iptv.every((e) => e.area === 'iptv'));
+      assert.ok(iptv.some((e) => /^Provider 127\.0\.0\.1:\d+: reading started/.test(e.message)));
+      const whole = iptv.find((e) => /movies: whole list read in/.test(e.message));
+      assert.ok(whole, 'the whole list of the movies is in it');
+      assert.equal(whole.detail.status, 200);
+      assert.equal(whole.detail.titles_stored, 7);
+      assert.equal(whole.detail.encoding, 'gzip');
+      assert.match(whole.detail.received, /kB$/);
+      assert.ok(iptv.some((e) => /reading finished after .*7 movies and 2 series/.test(e.message)));
+      assert.ok(l.counts.iptv >= 4 && l.counts.sync >= 1 && l.counts.app >= 1);
+      assert.equal(l.entries.some((e) => e.level === 'debug'), false, 'without Verbose no detail lines');
+
+      // Searching, level and paging.
+      const sync = (await logOf(onno, 'area=sync')).entries;
+      assert.ok(sync.length >= 2 && sync.every((e) => e.area === 'sync'));
+      assert.ok((await logOf(onno, `q=${encodeURIComponent('whole list read')}`)).entries.length >= 2);
+      assert.equal((await logOf(onno, `q=${encodeURIComponent('%')}`)).entries.length, 0, 'a % in the search field is just a character');
+      assert.equal((await logOf(onno, `q=${encodeURIComponent('does-not-exist-xyz')}`)).entries.length, 0);
+      assert.ok((await logOf(onno, 'level=warn')).entries.every((e) => e.level === 'warn' || e.level === 'error'));
+      const p1 = await logOf(onno, 'limit=3');
+      assert.equal(p1.entries.length, 3);
+      assert.equal(p1.more, true);
+      const p2 = await logOf(onno, `limit=3&before=${p1.entries.at(-1).id}`);
+      assert.ok(p2.entries.length >= 1 && p2.entries.every((e) => e.id < p1.entries.at(-1).id));
+      assert.equal((await logOf(onno, 'area=does-not-exist')).entries.length > 0, true, 'an unknown part is ignored and does not filter');
+
+      // Verbose: every request to the provider, playing and the requests to the app itself, but nothing about who or what.
+      assert.equal((await b.put('/api/log/settings', { verbose: true })).data.verbose, true);
+      assert.equal((await logOf(onno)).verbose, true);
+      ageIptv(b, 2 * 3600e3);
+      await b.post('/api/sync', { sources: ['iptv'] });
+      await waitSync(b);
+      const src = (await onno.get('/api/sources/movie/603')).data;
+      const vid = await fetch(b.base + src.iptv.items[0].stream, { headers: { Range: 'bytes=0-99' } });
+      assert.equal(vid.status, 206);
+      await vid.arrayBuffer();
+      await new Promise((r) => setTimeout(r, 300));
+      const debug = (await logOf(onno, 'level=debug&area=iptv&limit=200')).entries.filter((e) => e.level === 'debug');
+      assert.ok(debug.some((e) => /get_vod_categories: HTTP 200, \d+ kB in [\d.]+ s$/.test(e.message)), `every request to the provider:\n${debug.map((e) => e.message).join('\n')}`);
+      assert.ok(debug.some((e) => /get_series_categories: HTTP 200/.test(e.message)));
+      assert.ok(debug.some((e) => /playing movie \(seeking\): HTTP 206, first data after [\d.]+ s, \d+ kB forwarded, /.test(e.message)), debug.map((e) => e.message).join('\n'));
+      assert.ok((await logOf(onno, 'level=debug&area=server')).entries.some((e) => /^GET \/api\/sources → 200 in \d+ ms$/.test(e.message)), 'also the requests to the app itself');
+      assert.ok(!(await logOf(onno, 'level=debug&q=api%2Flog')).entries.some((e) => /\/api\/log/.test(e.message)), 'the log does not log itself');
+      none(JSON.stringify(await logOf(onno, 'level=debug&limit=300')), 'Matrix', '/movie/603', 'movie/603');
+
+      // Export as text, with the same filters.
+      const r = await b.get('/api/log/export?level=info&area=sync');
+      assert.equal(r.status, 200);
+      assert.match(r.headers.get('content-type'), /^text\/plain/);
+      assert.match(r.headers.get('content-disposition'), new RegExp(`attachment; filename="${brand.slug}-log\\.txt"`));
+      const txt = String(r.data);
+      assert.match(txt, new RegExp(`^${brand.name} log, created on `));
+      const rows = txt.split('\n').filter((x) => /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d /.test(x));
+      assert.ok(rows.length >= 2 && rows.every((x) => / sync {8}/.test(x)), rows.join('\n'));
+      assert.deepEqual(rows.map((x) => x.slice(0, 19)), rows.map((x) => x.slice(0, 19)).sort(), 'old to new');
+
+      // Switching off and wiping.
+      assert.equal((await b.put('/api/log/settings', { verbose: false })).data.verbose, false);
+      const cleared = await b.del('/api/log');
+      assert.equal(cleared.status, 200);
+      assert.ok(cleared.data.removed > 5);
+      l = await logOf(onno, 'level=debug');
+      assert.equal(l.entries.length, 1, 'after wiping only the wiping itself is in it');
+      assert.match(l.entries[0].message, /^Log cleared \(\d+ lines\)$/);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step("log: passwords, keys, codes and login names never get in, and a user's source stays anonymous", async () => {
+    const b = await startApp({ ...fullEnv, ...IPTV_USERS });
+    try {
+      const onno = b.as((await b.get('/api/users')).data.users[0].id);
+      assert.equal((await b.put('/api/log/settings', { verbose: true })).status, 200);
+      // The users: an invitation (with code) and an IPTV source of their own with their own login.
+      const made = await b.post('/api/users', { name: 'Anna' });
+      assert.equal(made.status, 200);
+      const invite = made.data.code;
+      assert.ok(invite && invite.length >= 12);
+      const anna = b.as(made.data.id);
+      const added = await anna.post('/api/me/iptv', { kind: 'xtream', label: 'My own provider', url: mocks.urls.iptv, username: KEYS.iptvUser2, password: KEYS.iptvPassword2 });
+      assert.equal(added.status, 200, JSON.stringify(added.data));
+      await waitSource(anna, added.data.id);
+      // Login attempts: a password typed in the name field, a wrong password and a wrong code.
+      const typedAsName = 'Password-in-name-field-123';
+      assert.equal((await b.anon.post('/api/login', { name: typedAsName, password: 'something-other-than-the-real-one' })).status, 401);
+      assert.equal((await b.anon.post('/api/login', { name: 'Anna', password: 'wrong-password-of-anna' })).status, 401);
+      assert.equal((await b.anon.post('/api/redeem', { name: 'Anna', code: 'AAAA-BBBB-CCCC', password: 'new-password-of-anna' })).status, 401);
+      // Settings with a new key, a sync of everything and playing through the app with the addresses of both sources.
+      assert.equal((await b.put('/api/server-settings', { values: { OMDB_API_KEY: 'omdb-new-secret-key' } })).status, 200);
+      await b.post('/api/sync', {});
+      await waitSync(b);
+      for (const who of [onno, anna]) {
+        const src = (await who.get('/api/sources/movie/603')).data;
+        assert.ok(src.iptv, `${who === onno ? 'administrator' : 'user'} finds the movie at their provider: ${JSON.stringify(src).slice(0, 300)}`);
+        const vid = await fetch(b.base + src.iptv.items[0].stream);
+        await vid.arrayBuffer();
+      }
+      X.whole = 'refused'; // a refusal at the administrator's provider
+      await rereadIptv(b);
+      X.whole = 'ok';
+      assert.equal((await b.anon.post('/api/redeem', { name: 'Anna', code: invite, password: PW.anna })).status, 200); // (redeeming a code switches off Anna's earlier sessions, so only now)
+      await new Promise((r) => setTimeout(r, 300));
+
+      const all = (await exportOf(onno, 'level=debug')) + JSON.stringify((await logOf(onno, 'level=debug&limit=300')).entries);
+      assert.ok(all.length > 3000, 'there is enough in it to be able to miss something');
+      const secrets = [
+        ...Object.entries(KEYS).filter(([k, v]) => String(v).length >= 6 && k !== 'kodiUser').map(([, v]) => v),
+        invite, typedAsName, 'wrong-password-of-anna', 'something-other-than-the-real-one', 'AAAA-BBBB-CCCC', 'new-password-of-anna', PW.anna,
+        'omdb-new-secret-key', 'My own provider',
+      ];
+      none(all, ...secrets);
+      assert.ok(!/[?&](?:username|password|token|api_?key)=[^…\s]/i.test(all), 'no login in an address');
+      assert.ok(!/\/(?:movie|series)\/[^/\s]+\/[^/\s]+\/\d+\.(?:mkv|mp4|ts)/.test(all), 'no play address with login');
+      none(b.log.join(''), ...secrets); // and not in the server log either
+
+      // What can be seen: who logs in (with the address), what went wrong, and at the administrator's provider the details.
+      assert.match(all, /Log in: failed, the name or the password\/code is wrong \(from 127\.0\.0\.1\)/);
+      assert.match(all, /Use code and choose password: succeeded for Anna/);
+      assert.match(all, /Account created: Anna/);
+      assert.match(all, /Connections changed: omdb/);
+      assert.match(all, /HTTP 403/, "the provider's refusal is in it");
+      assert.match(all, /the provider says no/);
+      assert.ok(all.includes('Provider 127.0.0.1:'), "the administrator's provider with address");
+
+      // A user's source: only that and how it went, without address, name or counts.
+      const mine = (await logOf(onno, 'level=debug&area=iptv&limit=300')).entries.filter((e) => e.message.startsWith("A user's source"));
+      assert.ok(mine.length >= 3, "a user's source leaves traces too");
+      assert.ok(mine.some((e) => /reading started/.test(e.message)) && mine.some((e) => /reading finished after/.test(e.message)));
+      for (const e of mine) {
+        assert.equal(e.detail, null, e.message);
+        assert.ok(!/127\.0\.0\.1|localhost|\d+ (?:movies|series|categor|titles)|catalogue|Anna|user2/i.test(e.message), `anoniem: ${e.message}`);
+      }
+      assert.ok(mine.some((e) => /playing: .* forwarded/.test(e.message)));
+      assert.ok(!/Anna/.test((await logOf(onno, 'area=iptv&limit=300')).entries.map((e) => e.message).join('\n')), 'the name of the user is not with their source');
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('log: a provider that refuses or reports too many requests is in the log with the reason and the number of requests', async () => {
+    const b = await startApp(IPTV_ENV);
+    try {
+      const onno = b.as((await b.get('/api/users')).data.users[0].id);
+      X.whole = 'limited';
+      X.calls.length = 0;
+      await rereadIptv(b);
+      const n = X.calls.length;
+      const msgs = (await logOf(onno, 'area=iptv&level=warn&limit=100')).entries.map((e) => e.message);
+      assert.ok(msgs.some((e) => /whole list: HTTP 429/.test(e)), msgs.join('\n'));
+      assert.ok(msgs.some((e) => /the provider says no \(HTTP 429\).*does not continue per category/.test(e)));
+      assert.ok(msgs.some((e) => /reading (?:did not \(fully\) succeed|aborted) after/.test(e)));
+      assert.ok(n <= 4, `a refusal costs only a few requests (${n})`);
+      // An ordinary sync afterwards does nothing at the provider and makes no noise: nothing new at level Normal, only with Verbose.
+      const before = (await logOf(onno, 'area=iptv')).entries.length;
+      await b.post('/api/sync', {});
+      await waitSync(b);
+      assert.equal((await logOf(onno, 'area=iptv')).entries.length, before);
+      // Asking too early on purpose is in there.
+      await b.post('/api/sync', { sources: ['iptv'] });
+      await waitSync(b);
+      assert.ok((await logOf(onno, 'area=iptv')).entries.some((e) => /reading refused: last attempt was .*not before/.test(e.message)));
+      assert.equal(X.calls.length, n, 'and costs the provider no request');
+      X.whole = 'ok';
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('log: hides secrets, keeps no more than the last 10,000 lines and 30 days, and can never break anything', async () => {
+    const { createLog } = await import(path.join(root, 'src/applog.js'));
+    const db = new DatabaseSync(':memory:');
+    db.exec('CREATE TABLE app_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, level INTEGER NOT NULL, area TEXT NOT NULL, message TEXT NOT NULL, detail TEXT)');
+    const secret = 'very-secret-password';
+    const log = createLog({ db, secrets: () => [secret, 'abc', null, undefined, 42], echo: false });
+    log.add('info', 'iptv', `GET http://user:${secret}@provider.example:8080/player_api.php?username=jan&password=x&action=get_vod_streams failed; Bearer abcdefghijklmnop; Basic dXNlcjpwYXNz`, {
+      url: 'http://provider.example/live/jan/secret/12.ts', password: 'p', note: `with ${secret} in it`, header: 'Authorization: Bearer abcdefghijklmnop',
+    });
+    log.add('info', 'iptv', 'token=abc123 and "password":"zzz" and api_key=qwerty&x=1 and https://h.example/path/with/secrets?a=b#c');
+    log.add('info', 'iptv', 'line with\u0000 control characters\u0007 in it\nand a new line');
+    const text = log.text({ level: 'debug' });
+    none(text, secret, 'jan/secret', 'abcdefghijklmnop', 'dXNlcjpwYXNz', 'abc123', 'zzz', 'qwerty', '/path/with', 'a=b', '\u0000', '\u0007');
+    assert.ok(text.includes('http://provider.example:8080/…'), 'of an address only the server is left');
+    assert.ok(!text.includes('user:'), 'no login before the @ in an address either');
+    assert.equal(log.list({}).entries.length, 3);
+    // Levels: detail only appears with Verbose, an unknown level or part breaks nothing.
+    log.add('debug', 'iptv', 'only with verbose');
+    assert.equal(log.list({ level: 'debug' }).entries.length, 3);
+    log.setVerbose(true);
+    log.add('debug', 'iptv', 'now it does');
+    assert.equal(log.list({ level: 'debug' }).entries.length, 4);
+    assert.equal(createLog({ db, secrets: () => [] , echo: false }).verbose, true, 'the choice stays after a restart');
+    log.add('nonsens', 'does-not-exist', 'is ignored');
+    log.add('info', 'does-not-exist', 'komt onder server');
+    assert.equal(log.list({ area: 'server' }).entries.length, 1);
+    assert.doesNotThrow(() => log.add('info', 'iptv', 'x'.repeat(100000), { a: 'y'.repeat(100000) }));
+    const big = log.list({ q: 'xxxx' }).entries[0];
+    assert.ok(big.message.length <= 600 && JSON.stringify(big.detail).length <= 4100);
+    // A broken secrets function or a closed database must not affect the caller.
+    assert.doesNotThrow(() => createLog({ db, secrets: () => { throw new Error('stuk'); }, echo: false }).add('info', 'app', 'ok'));
+
+    // Cleaning up: too old and everything above the last 10,000.
+    db.exec('DELETE FROM app_log');
+    const ins = db.prepare('INSERT INTO app_log(ts, level, area, message) VALUES(?, 1, ?, ?)');
+    db.exec('BEGIN');
+    for (let i = 0; i < 10050; i++) ins.run(Date.now() - 1000, 'sync', `line ${i}`);
+    for (let i = 0; i < 5; i++) ins.run(Date.now() - 31 * 86400e3, 'sync', `oud ${i}`);
+    db.exec('COMMIT');
+    createLog({ db, secrets: () => [], echo: false });
+    assert.equal(Number(db.prepare('SELECT COUNT(*) n FROM app_log').get().n), 10000);
+    assert.equal(Number(db.prepare("SELECT COUNT(*) n FROM app_log WHERE message LIKE 'oud %'").get().n), 0);
+    assert.equal(db.prepare('SELECT message FROM app_log ORDER BY id LIMIT 1').get().message, 'line 50', 'the oldest lines go first');
+    db.close();
+    assert.doesNotThrow(() => log.add('info', 'app', 'database is dicht'), 'logging fails silently');
+  });
+
+  /* ------------------------------ Watch in parts (3.6.0) ------------------------------ */
+
+  await step('Watch: the options come in per source, together exactly the whole answer, and a slow source does not hold up the rest', async () => {
+    const b = await startApp({ ...fullEnv, ...IPTV_ENV, KODI_URL: mocks.urls.kodi, KODI_USER: KEYS.kodiUser, KODI_PASSWORD: KEYS.kodiPassword, STREAMLINKS_BASE_URL: mocks.urls.streamlinks, STREAMLINKS_API_KEY: KEYS.streamlinks, WATCH_DEADLINE_MS: '1200' });
+    try {
+      await b.post('/api/sync', {});
+      await waitSync(b);
+      const onno = b.as((await b.get('/api/users')).data.users[0].id);
+      const dropParts = ({ parts, pending, ...rest }) => rest;
+      // The stream links are signed with an expiry time in whole seconds; two requests shortly after each other may differ in it.
+      const norm = (o) => JSON.parse(JSON.stringify({ plex: null, jellyfin: null, kodi: null, iptv: null, ...o }).replace(/([?&])e=\d+&t=[0-9a-f]+/g, '$1e=_&t=_'));
+
+      // The parts together are exactly the whole answer, for a movie, the next episode and a chosen episode.
+      for (const q of ['movie/603', 'tv/1399', 'tv/1399?season=1&episode=3', 'movie/155']) {
+        const sep = q.includes('?') ? '&' : '?';
+        const all = (await onno.get(`/api/sources/${q}`)).data;
+        const base = (await onno.get(`/api/sources/${q}${sep}part=base`)).data;
+        assert.ok(Array.isArray(base.parts), q);
+        assert.equal('plex' in base, false, 'the base part does not contain any sources yet');
+        assert.equal('iptv' in base, false);
+        const got = await Promise.all(base.parts.map(async (n) => (await onno.get(`/api/sources/${q}${sep}part=${n}`)).data));
+        const merged = norm(Object.assign({}, dropParts(base), ...got));
+        assert.deepEqual(merged, norm(all), `parts and whole are equal for ${q}`);
+        // Only what can yield something is asked for.
+        for (const n of ['plex', 'jellyfin', 'kodi', 'iptv']) assert.equal(base.parts.includes(n), all[n] != null, `${q}: ${n}`);
+      }
+      const b603 = (await onno.get('/api/sources/movie/603?part=base')).data;
+      assert.deepEqual(b603.parts, ['plex', 'jellyfin', 'kodi', 'iptv', 'links']);
+      assert.equal(b603.links.enabled, true);
+      assert.ok(b603.streaming.length > 0 && b603.streaming.every((r) => r.items.every((i) => i.open_url === undefined)), 'the links come later');
+      assert.equal((await onno.get('/api/sources/movie/603?part=links')).data.streaming.some((r) => r.items.some((i) => i.open_url)), true);
+      assert.equal((await onno.get('/api/sources/movie/603?part=onzin')).status, 400);
+      assert.equal((await b.anon.get('/api/sources/movie/603?part=base')).status, 401);
+
+      // The base part waits for nobody: not even if Plex, Jellyfin, Kodi, the provider and the streaming links are all slow. (First we
+      // forget what the server had remembered about Plex, Jellyfin and Kodi: a change in Settings does that.)
+      assert.equal((await b.put('/api/server-settings', { values: { OMDB_API_KEY: 'omdb-other-key' } })).status, 200);
+      Object.assign(S.delay, { plex: 3000, jellyfin: 3000, kodi: 3000, iptv: 3000, streamlinks: 3000 });
+      let t0 = Date.now();
+      const slowBase = (await onno.get('/api/sources/tv/1399?part=base')).data;
+      assert.ok(Date.now() - t0 < 800, `basis in ${Date.now() - t0} ms`);
+      assert.ok(slowBase.parts.includes('kodi') && slowBase.parts.includes('plex'));
+      assert.ok(slowBase.streaming.length > 0, 'the streaming services are there right away');
+
+      // Each source has a time limit: a message instead of waiting endlessly, and the other sources keep working.
+      t0 = Date.now();
+      let r = (await onno.get('/api/sources/tv/1399?part=kodi')).data;
+      let took = Date.now() - t0;
+      assert.ok(took >= 1000 && took < 2500, `Kodi: ${took} ms`);
+      assert.deepEqual([r.kodi.error, r.kodi.unreachable], ['Kodi is not responding', true]);
+      t0 = Date.now();
+      r = (await onno.get('/api/sources/tv/1399?part=kodi')).data;
+      assert.ok(Date.now() - t0 < 500, 'a second time does not wait again for a Kodi that does not answer');
+      assert.equal(r.kodi.unreachable, true);
+      t0 = Date.now();
+      r = (await onno.get('/api/sources/tv/1399?part=plex')).data;
+      assert.match(r.plex.error, /Plex is not responding/);
+      assert.ok(Date.now() - t0 < 2500);
+      r = (await onno.get('/api/sources/movie/603?part=iptv')).data;
+      assert.ok(r.iptv.items.length, 'a movie at the provider does not wait for the provider itself');
+      r = (await onno.get('/api/sources/movie/603?part=links')).data;
+      assert.match(r.links.note, /slow/);
+      Object.assign(S.delay, { plex: 0, jellyfin: 0, kodi: 0, iptv: 0, streamlinks: 0 });
+
+      // The whole answer in one go uses the same limits: that does not hang either.
+      assert.equal((await b.put('/api/server-settings', { values: { OMDB_API_KEY: 'omdb-third-key' } })).status, 200);
+      Object.assign(S.delay, { plex: 3000, kodi: 3000 });
+      t0 = Date.now();
+      const whole = (await onno.get('/api/sources/tv/1399?season=1&episode=3')).data;
+      assert.ok(Date.now() - t0 < 2500, `all in ${Date.now() - t0} ms`);
+      assert.match(whole.plex.error, /not responding/);
+      assert.equal(whole.jellyfin.exact, true);
+      Object.assign(S.delay, { plex: 0, kodi: 0 });
+
+      // The log tells which source was too slow, without saying which title it was about.
+      const warns = (await onno.get('/api/log?level=warn&area=app')).data.entries.map((e) => e.message);
+      assert.ok(warns.some((m) => /^Watch: Kodi did not respond within 1.2 s/.test(m)), warns.join('\n'));
+      assert.ok(warns.some((m) => /^Watch: Plex did not respond/.test(m)));
+      none(warns.join('\n'), 'Breaking Bad', 'Matrix');
+    } finally {
+      Object.assign(S.delay, { plex: 0, jellyfin: 0, kodi: 0, iptv: 0, streamlinks: 0 });
+      await b.stop();
+    }
+  });
+
+  console.log(`\n${passed} steps passed`);
+  if (failed.length) throw new Error(`${failed.length} steps failed:\n  ${failed.join('\n  ')}`);
+} catch (e) {
+  console.error('\nServer log:\n' + apps.map((a) => a.log.join('')).join('\n---\n'));
+  process.exitCode = 1;
+} finally {
+  await Promise.all(apps.map((a) => a.stop()));
+  mocks.close();
+}

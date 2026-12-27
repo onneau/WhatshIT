@@ -1,0 +1,11 @@
+{
+  "name": "WhatshIT",
+  "slug": "whatshit",
+  "cookiePrefix": "wi",
+  "wordmark": [
+    "WhatshIT",
+    ""
+  ],
+  "language": "en",
+  "repo": "onneau/WhatshIT"
+}

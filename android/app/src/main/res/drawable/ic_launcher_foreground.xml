@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!--
+      Bookmark with a play button as a cut-out, in the middle and within the safe area of the icon.
+               The cut-out (evenodd) shows the background; that way the same picture also works as a themed icon (monochrome).
+    -->
+    <group
+        android:translateX="22"
+        android:translateY="22">
+        <path
+            android:fillColor="@color/coral"
+            android:fillType="evenOdd"
+            android:pathData="M16 7h32a4 4 0 0 1 4 4v47L32 45 12 58V11a4 4 0 0 1 4-4zM25.2 19.4Q25.2 16.2 27.91 17.9L39.69 25.3Q42.4 27 39.69 28.7L27.91 36.1Q25.2 37.8 25.2 34.6Z" />
+    </group>
+</vector>

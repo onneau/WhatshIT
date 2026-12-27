@@ -1,0 +1,473 @@
+# WhatshIT: handbook
+
+This is the full handbook. A short introduction to installation and configuration is in the [README](../README.md).
+
+A fast, self-hosted tracker for movies and series, for the whole household. Everyone keeps their own watchlist and watch history, including where you left off. It is synchronised both ways with Plex and Jellyfin. A release calendar shows when a new season starts or a movie appears on a streaming service, with the services in the Netherlands, the United Kingdom and the United States. You can fill Sonarr and Radarr straight from it.
+
+Everything you see comes from a local database. That is why it is fast: with 5000 titles and three users, the library, calendar and history come out of the database in about 20 milliseconds (measured with `node test/perf.js`).
+
+## What it does
+
+- **Multiple users.** Each person has their own watchlist, watched status and resume point. The library, Sonarr and Radarr are shared.
+- **Writing back.** Marking a movie or episode as watched in WhatshIT also marks it on Plex, Jellyfin and Kodi, for that person. The same goes for the place where you left off.
+- **Release calendar.** New seasons, next episodes and movies (digital, and in cinemas for one country), with for each title which streaming service in which country.
+- **Where to watch.** For every title you see the services per country: streaming, free, with ads, rent and buy.
+- **Watch.** The **Watch** button finds out where you can start a movie or episode: in your own Plex or Jellyfin, or on a streaming service. For a series, WhatshIT picks the episode where you left off, or the next one. In the **Android app** that button opens Plex, Jellyfin or the streaming app straight away. With **Play on the TV**, the movie or episode starts on your Kodi, at the place where you left off (see Kodi below). The options appear per source as soon as they are there: what is known immediately (the streaming services, the episode) is shown at once, and Plex, Jellyfin, Kodi, your IPTV provider and the direct links join in as they respond. A source that does not respond does not hold up the rest: after a few seconds there is a message. Clicking **Watch** (and Lists, Trailer or Recap) jumps straight to the panel that opens. If there is a resume point, the button shows where you left off, for example *continue at S01E03 · 10:00*.
+- **IPTV.** If you have an IPTV subscription with an Xtream login, WhatshIT reads your provider's movie and series list and shows on a title that it is there (label **In IPTV**). With **Watch** you play it on Kodi or in a video player on your phone (see IPTV below). The IPTV from Settings belongs to the admin; each user can add their own Xtream login or m3u list next to it, which only they see.
+- **Discover, Personal, Lists, Calendar**: search via TMDB and everything from Plex, Jellyfin, Kodi, Sonarr and Radarr. Under **Personal** are your standard lists, each answering one question, as tabs in a second row under the main tabs, with the count behind each tab. They no longer overlap, so a filter is no longer needed to tell them apart:
+  - **Watchlist**: what *you* want to watch. You put titles on it yourself (or request them, see below). When you watch a title, it drops off your watchlist by itself and you find it under Watched; if you then put it back on your watchlist, it stays. Every user has their own watchlist.
+  - **In progress**: what you are in the middle of: movies you started and series of which you saw part.
+  - **Library**: what you have at home, so what is in Plex, Jellyfin or Kodi or has already arrived at Radarr or Sonarr. Here you can filter on **Still to watch** (nothing watched, or a series of which you saw part) and on source (Plex, Jellyfin, Kodi). This belongs to the whole household.
+  - **Requested**: requested at Radarr or Sonarr and not yet arrived (so it is being downloaded). As soon as it is in Plex, Jellyfin or Kodi, it moves to the library. Also shared by the whole household.
+  - **Watched**: what you watched, as titles or **By day** (the former History).
+  - **Not interested**: what you hid in Discover. With the plus you put a title back.
+  - **Lists** (a tab of its own) are your own lists, such as *Watching with a friend* or *Movie night*, which you can share and fill together. A title may be on several lists at once.
+  Above each list is one line of explanation. Old links (`#library`, `#watchlist`, `#wanted`, `#history`, `#mine/gewenst`) still work: they go to the right list under Personal.
+- **Requesting puts the title on your watchlist.** If you request a movie or series at Radarr or Sonarr, it also goes on *your* watchlist, so you do not lose track of it until it arrives. Under Requested it is shown to everyone, so the same title is then on your watchlist and under Requested: the watchlist is what *you* want to watch, Requested is what is still being downloaded.
+- **Discover only shows what has not been dealt with yet.** In Trending, Popular movies and Popular series, WhatshIT automatically leaves out what is already in your library (Plex, Jellyfin or Kodi), what is at Radarr or Sonarr (requested or arrived), what is on your watchlist or in one of your own lists, what you already watched or started watching and what you hid. If a page is nearly empty as a result, WhatshIT keeps looking by itself, up to 10 pages. Search always shows everything, with each title's status.
+- **Not interested and already watched.** In Discover you hide a title with the cross on the card, for yourself only. With the tick under the cross you mark a title you had not tracked as watched (for a series: all episodes). Both work immediately: the card disappears at once and the message has a button to undo it (or look under **Personal**, **Not interested**: everything you hid is there). The tick only appears on titles you have not seen anything of yet, because undoing it would otherwise wipe your progress.
+- **Long press: quick processing.** Hold your finger on a card (in Discover, under Personal, in one of your own lists or in the search results) for half a second and a menu opens to process the title without opening it: **Mark as watched** (or unwatched), **Add to your watchlist** (or remove it), **Add to a list…** (choose one or more of your own lists, the menu then stays open), **Not interested** (or interested again), **Request at Radarr or Sonarr** (only for those who may, and if the title is not there yet; it then also goes on your watchlist) and **Open details**. At the top it shows what has already been done with the title. The card adapts at once and disappears when it no longer belongs in the view (in Discover what has been dealt with, on the watchlist what has been removed, under In progress what is no longer half watched, in a list what has been taken out, or with a filter). Every choice reports what happened, with **Undo** where that is safe. For a title you were already halfway through, the menu first asks for confirmation when marking as watched, and there is no undo, because that would wipe your progress. It works in the Android app (no new app needed), in the browser with a right click, and on a TV by **holding OK** (half a second) or with the **menu key** of the remote; a short OK opens the title as always. Scrolling with your finger or letting go before that half second opens nothing.
+- **Actors.** For a movie or series, the main actors (name, role and photo, from TMDB) are shown in a row under the description.
+- **Buttons.** In the detail screen, **Watch** spans the full width. All other buttons are the same size and sit two side by side: **Watched** (an eye; a crossed-out eye if the title is already watched) and **Watchlist**, and below them Lists, Not interested, Recap, Radarr or Sonarr (requesting) and Trailer. If one is left over, it gets the full width.
+- **Trailer and recap.** A title has a **Trailer** button (the best YouTube video, in your language if there is one) with **Share link**, and for a series you partly watched **Recap**: a short summary of the last episodes you saw, without spoilers, plus a search for a recap video.
+- **Settings in submenus.** At the top of Settings is a bar with sections: **View** (cards per row, and for the admin the logos), **Account** (name, password, Plex token), **My IPTV**, **Android app** (wifi, updating, server address; only in the app or if there is an app to download), and for the admin **Users** (with the TVs) and **Connections**, and **About**. Each section has its own address (for example `#settings/koppelingen`), so Back and refresh bring you to the same section again.
+- **Logos.** Under Settings, View, Logos you choose a logo for IMDb, Rotten Tomatoes, Metacritic and Kodi yourself (svg, png or webp, at most 300 kB). The ratings and the Kodi button then show that logo; without a logo the name of the service is shown. WhatshIT contains no logos itself. The files are in the `logos` folder in your data folder (so also in your backup). Choosing files works in your phone's browser, not in the Android app.
+- **Extra sources besides TMDB.** Ratings from IMDb, Rotten Tomatoes and Metacritic (via OMDb, free key, optional) and the air time and channel of the next episode (via TVmaze, no key). If a description is missing in your language, WhatshIT shows the English one, with a note.
+- Your own API (see below) for your own scripts.
+
+## Installing
+
+You need Docker (for example Container Manager on a Synology) and a free TMDB key.
+
+1. **Prepare a folder.** Fetch WhatshIT with `git clone` (or download and unzip the zip) into, for example, `/volume1/docker/whatshit`.
+2. **Create a TMDB key.** Create a free account at themoviedb.org and go to Settings, API. Copy the "API Read Access Token" (long text) or the "API Key" (short text).
+3. **Fill in the settings.** Copy `.env.example` to `.env` and fill in what you use:
+   ```
+   cd /volume1/docker/whatshit
+   cp .env.example .env
+   nano .env
+   ```
+   Only `TMDB_API_KEY` is required. If you leave a connection empty, it is not used. For the addresses, use your server's IP address, for example `http://192.168.1.10:8989`, not `localhost`. You can also fill in only the TMDB key and do the rest later in the app, see [Filling in connections in the app](#filling-in-connections-in-the-app).
+4. **Start.**
+   ```
+   sudo docker compose up -d --build
+   ```
+   Or in Container Manager: Project, Create, and choose the `whatshit` folder.
+5. **Open.** Go to `http://IP-OF-YOUR-SERVER:8686` and choose **Sync**.
+
+The first sync can take a few minutes with a large library, because the posters, details and streaming services of every title are fetched from TMDB. After that it is fast.
+
+### Installing on Proxmox (without Docker)
+
+If you run Proxmox, `proxmox/whatshit-lxc.sh` creates an LXC container itself (Debian, 512 MB, 8 GB disk), puts Node 22 and WhatshIT in it, and starts the service. You only need the TMDB key.
+
+1. **Fetch the script.** On Proxmox open the Shell (node, Shell) and paste:
+   ```
+   curl -fsSL https://raw.githubusercontent.com/onneau/WhatshIT/main/proxmox/whatshit-lxc.sh -o whatshit-lxc.sh
+   ```
+   If you use your own copy (fork) or a private repository, replace `onneau/WhatshIT` with your `owner/name` (and set `WI_REPO=owner/name` for the script). A private repository additionally needs a GitHub token with read access (*Fine-grained token*, only that repository, **Contents: Read-only**); give that to the script with `WI_GH_TOKEN=...`.
+2. **Start.**
+   ```
+   bash whatshit-lxc.sh
+   ```
+   The script asks a few questions (Enter picks the default), checks your TMDB key and the addresses of Plex, Jellyfin, Radarr and Sonarr, and shows the address at the end. If something fails after the container has been created, it offers to remove it again.
+3. **Updating.** Later run `bash whatshit-lxc.sh update`. That first makes a copy of the database, fetches the latest version, and if the start fails puts the previous version and the database back. In the container it also works with `whatshit-update`.
+
+You fill in the connections (Plex, Jellyfin, Radarr, Sonarr) afterwards in the app, under Settings, Connections. The file `/etc/whatshit/whatshit.env` in the container (`pct enter CONTAINER-ID`, then `nano`, and `systemctl restart whatshit`) keeps working for what you already have in it. The database is in the container under `/var/lib/whatshit`; make a backup of the whole container via Backup in Proxmox. You can also fill in all questions beforehand, for example `WI_CTID=120 WI_IP=192.168.1.60/24 bash whatshit-lxc.sh`; the names are at the top of the script.
+
+### Updating from version 1
+
+Unpack the new files over the old ones (your `.env` and the `data` folder stay) and run `sudo docker compose up -d --build`. On the first start your existing watch history and watchlist are automatically given to the first user. That is the `DEFAULT_USER` from `.env`, otherwise the name of `JELLYFIN_USER`, otherwise "Me".
+
+**First make a copy of the `data` folder.** The database is converted and can no longer be read by version 1 afterwards.
+
+## Filling in connections in the app
+
+You do not have to put Plex, Jellyfin, Radarr and Sonarr in `.env`. Go to **Settings** and under **Connections** choose a service, then **Set up** (or **Edit**). Enter the address and the key and choose **Save and test**. WhatshIT checks straight away whether the connection works and says what is wrong if it does not. No restart is needed.
+
+- **What you enter there takes precedence over `.env`.** If you empty a field, what is in `.env` applies again. Each field shows whether the value comes from `.env`.
+- **Keys and tokens are never shown again.** You only see whether they are set and the last four characters. Leave the field empty to keep the key, or choose **Clear key**.
+- **For Radarr and Sonarr** the test shows which quality profiles (with their number) and root folders there are. If you enter nothing, WhatshIT uses the first profile and the first folder.
+- **The Plex token** you enter here is the server owner's. It also becomes the first user's token, if they do not have one yet. You enter every other person's token for that person.
+- **Sync automatically** is there too: the number of minutes between two syncs, or 0 for manual only.
+- Everything stays in the database (`data/whatshit.db`), so also after an update or restoring a backup.
+
+Only an admin sees and changes these settings (see Logging in and users below). A few things stay in `.env` only, because a mistake there makes the server unreachable or weakens security: `PORT`, `DATA_DIR`, `TRUSTED_USER_HEADER`, `TRUST_PROXY`, `ALLOWED_ORIGINS` and `DEFAULT_USER`.
+
+## Logging in and users
+
+WhatshIT has its own accounts. Without logging in you cannot get in; only the login screen and `/health` are open. There are two kinds of users:
+
+| | Admin | User |
+| --- | --- | --- |
+| Own watchlist, history, resume points and lists | yes | yes |
+| Search, discover, calendar, Watch button (Plex, Jellyfin, streaming apps) | yes | yes |
+| Watching via the admin's Kodi | always | only if the admin switches it on (on by default for a new account) |
+| Requesting movies and series at Radarr and Sonarr | always | only if the admin switches it on (off by default for a new account) |
+| The IPTV from Settings | yes | no, that stays with the admin |
+| Adding an own IPTV (Xtream or m3u) under Settings, My IPTV | yes | yes, by default at most 3 sources, visible only to yourself |
+| Users, connections, logos and server settings | yes | no |
+| Own name, password, Plex token and logging out | yes | yes |
+
+The first user becomes admin, also when updating from an older version. The last admin cannot be demoted, disabled or deleted.
+
+### Logging in for the first time
+
+After updating to 3.0, nobody has a password yet. WhatshIT then puts a **setup code** in the server's log. Fetch it, open WhatshIT in the browser and choose your password there:
+
+```
+pct exec CONTAINER-ID -- journalctl -u whatshit -n 30 --no-pager
+```
+
+(With Docker: `sudo docker logs whatshit`.) Look for the line with `setup code`. The code works until a password has been chosen; after that it no longer exists. The password is at least 10 characters; a sentence you can remember is better than a short password with digits.
+
+### Adding a user
+
+Choose **Settings**, **Add user** and enter the name. WhatshIT creates a **one-time code** (valid for seven days) that you see only once. You pass it on with the **Copy with instructions** button. The user opens WhatshIT, chooses **I received a code** and chooses a password. You never see a password, and the code only works once.
+
+For each person you also fill in:
+
+| Field | What |
+| --- | --- |
+| Name | What that person is called in WhatshIT. Also the name they log in with (capitals do not matter). |
+| Plex token | That person's own token, so WhatshIT reads and writes their own Plex history. See below. A user can also fill this in themselves under **Settings, Account**. |
+| Jellyfin user | Choose the user from the list. No password or token is needed for that. |
+| Write back | On: changes also go to Plex and Jellyfin. On by default. |
+| Permissions | Admin, may watch via my Kodi, may request, disable account. |
+
+With **Test connection** you check per person whether Plex and Jellyfin work.
+
+**Forgot your password?** Under that user choose **New code (forgot password)**. The code works for a day. Whoever uses the code is logged out on all other devices. If you are the admin yourself and can no longer get in, create a code on the server. This is the command for Proxmox (it is run as the user `whatshit`, so the database stays with that user):
+
+```
+pct exec CONTAINER-ID -- bash -c 'cd /opt/whatshit && runuser -u whatshit -- env DATA_DIR=/var/lib/whatshit NODE_NO_WARNINGS=1 node server.js --code'
+```
+
+Without a name this creates a code for the first admin; with a name after it (`--code Anna`) for that person. With Docker: `sudo docker exec whatshit node server.js --code`. Then choose **I received a code** on the login screen.
+
+**Disabling a user** (under **Edit**, Disable account) logs them out everywhere at once and stops them logging in; nothing is deleted. **Deleting** takes the watch history, watchlist and resume points with it.
+
+**Finding a person's Plex token.** Log in to Plex Web as that person, open a movie or episode, choose ⋯ and then "Get Info", then "View XML". The address contains `X-Plex-Token=...`. Everything after the = sign is the token. The server owner's token is already in `.env` (`PLEX_TOKEN`) and applies to the first user. Tokens are never shown to the website or returned through the API.
+
+### Safely over the internet
+
+WhatshIT is made to also be reachable over the internet, but only **behind https**. So put a reverse proxy in front of it (for example Nginx Proxy Manager, Caddy or Traefik) with a valid certificate, and set `TRUST_PROXY=1` in `.env`. What WhatshIT itself does:
+
+- Passwords are only stored as a scrypt hash (never the password itself). An unknown name costs as much computing time as a known one, so you cannot tell which names exist, and the message on a failure is always the same.
+- Too many wrong attempts cause a temporary lockout: 8 per name and 30 per address, then 15 minutes. That also applies to guessing codes.
+- A session is a random number in a cookie that scripts cannot read (`HttpOnly`), that does not go along to other sites (`SameSite=Strict`) and that over https only travels over https (`Secure`). Only its hash is in the database. A session expires 30 days after last use and always after 90 days; at most 20 per person. Disabling a user, a new password via a code or **Log out on other devices** ends sessions immediately.
+- Requests that change something must come from the site itself (the `Origin` check). Behind a proxy that changes the `Host`, pass `X-Forwarded-Host` along; or put the public address in `ALLOWED_ORIGINS` (for example `https://whatshit.example.com`).
+- The page only loads its own scripts and only images from TMDB (`Content-Security-Policy`), cannot be put in a frame and sends `Strict-Transport-Security` over https.
+
+What the proxy must do: handle https, pass on `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` and not rewrite the `Host`. Only set `TRUST_PROXY=1` if WhatshIT is not directly reachable, otherwise someone can make up their own address and get around the lockout. Without `TRUST_PROXY`, all visitors behind a proxy look like one address and one person can trigger the lockout for everyone.
+
+Kodi and IPTV: Kodi talks without encryption. Only make Kodi reachable on your own network (never open to the internet) and choose a password for it. Whoever presses "Play on the TV" in WhatshIT controls your Kodi; so only give that right to people you trust.
+
+**Behind Authelia (or another proxy with login).** Set `TRUSTED_USER_HEADER=Remote-User` in `.env`. Then your proxy decides who is watching (the login name must equal the name in WhatshIT), there is no login screen of its own and WhatshIT creates no codes. Permissions (admin, Kodi, requesting) are still kept in WhatshIT. This is only safe if WhatshIT is not directly reachable, because otherwise anyone can send that header themselves.
+
+## Writing back to Plex and Jellyfin
+
+WhatshIT is where everything comes together. Every sync and every action in the site keeps WhatshIT, Plex and Jellyfin equal, per user:
+
+- **Marking as watched in WhatshIT** (movie, episode, season or whole series) writes to both servers. Only what differs is written. For a whole series this concerns the episodes that have aired. WhatshIT leaves specials (season 0) alone.
+- **Marking as unwatched in WhatshIT** also removes the mark from both servers.
+- **Where you left off.** The place where someone left off (for example 30:00 of 2:16:00) is read from Plex and Jellyfin. If it differs, the most recent change wins, and it is written to the other server. You see it as "Keep watching" on the title and as a partly filled box on an episode. With "Clear resume point" you remove it everywhere.
+- **Watched on Plex or Jellyfin** arrives in WhatshIT and is passed on to the other server.
+- **If writing fails** (server off, token invalid), you see a message at once and the change is already in WhatshIT. The change waits in a queue and is tried again on every sync. The Sync panel shows what is still waiting. A failed change is never reverted by a sync.
+
+Things to know:
+
+- **You mark as unwatched in WhatshIT.** If you remove something on Plex or Jellyfin yourself, it comes back at the next sync, because WhatshIT still knows it as watched. Sync only adds and removes nothing from WhatshIT.
+- **Plex has no watch date when marking.** An episode that WhatshIT marks as watched on Plex gets the moment of writing there. Jellyfin does get the real date.
+- **The first sync after linking updates everything.** What someone watched on Plex or Jellyfin is written to the other server. With a large library that is a lot of changes. If you want to see first what comes in, switch Write back off under Settings, sync, and switch it on afterwards.
+- **Only titles that are on the server** are updated there. A movie that is not on Jellyfin is skipped there.
+
+## Watching and the Android app
+
+Every movie and episode has a **Watch** button. It shows where you can start the title:
+
+- **Plex.** In the Android app, **Open in Plex** opens the movie or episode in the Plex app and starts playing it, at the place where you left off. There is also **Plex Web** for the browser.
+- **Jellyfin.** The Jellyfin app for Android cannot open a title through a link. That is why **Jellyfin Web** opens the title's page in your browser, and **Jellyfin app** starts the app so you can search yourself.
+- **Streaming services.** Per country the services where the title can be watched are listed. In the app, a tap opens the matching app if it is on your phone (services you have come first). Without extra setup that app opens on the home page and you search for the title yourself, because TMDB only knows the service and not the address of the title there. If you fill in a key for **Streaming links** under Settings, Connections, the app opens straight on the page of the movie or episode (see below). If the app is not on your phone, the title's page opens in the browser, or without a key the page with all options.
+- For a series, the panel shows which episode it is. If you want another, tap the number in the list of episodes and choose **Watch**.
+
+If WhatshIT cannot find the episode in Plex or Jellyfin (for example because it has not been imported yet), it opens the series.
+
+**Your server's address.** A phone cannot use `localhost` or a Docker address. If the address of Plex or Jellyfin only works inside your server, also fill in the address "for your phone" (under Settings, Connections, or `PLEX_PUBLIC_URL` and `JELLYFIN_PUBLIC_URL` in `.env`) with the address your phone can reach (for example `http://192.168.2.10:32400`).
+
+### Straight to the movie or episode in a streaming app
+
+Under Settings, Connections there is **Streaming links**. With it WhatshIT fetches the title's address at the service, and a tap on, for example, Netflix or Disney+ opens the page of that movie or episode straight away, in that service's app. In the browser the services are then ordinary links to that page.
+
+1. Create a free account at [rapidapi.com](https://rapidapi.com).
+2. Search for **Streaming Availability** (by Movie of the Night) and choose **Subscribe** on the free plan. That is 100 requests a day and needs no payment card.
+3. Copy the value of `X-RapidAPI-Key` and paste it under Streaming links in WhatshIT. Choose **Save and test**.
+
+- It is optional. Without a key, or if the service does not respond or the daily number is used up, everything works as before: the streaming app opens on its home page. WhatshIT then says why in the panel.
+- WhatshIT only sends the title's TMDB number and the country to this service, and remembers every answer for a day. A next episode of the same series therefore costs no extra request.
+- For a series WhatshIT uses the episode's page, otherwise the season's, otherwise the series'. The service gives no numbers, only an order. If the number of seasons or episodes does not match TMDB, WhatshIT does not guess and opens the series.
+- Whether an app opens a particular address itself is up to the app. If that fails, WhatshIT opens the app on its home page.
+
+### Installing the app
+
+The app is in the `android` folder. It is a shell around your own WhatshIT website, with the extras a browser does not have: it remembers your server's address and can open Plex, Jellyfin and streaming apps.
+
+1. **Let GitHub build it.** The `android` folder and the workflow `.github/workflows/android.yml` are in this repository. On every change in `android`, GitHub builds the app. You can also start it yourself: **Actions**, **Build Android app**, **Run workflow**.
+2. **Fetch the APK.** The easiest way is through your own WhatshIT: open it in your phone's browser (not in the app), choose **Settings**, **Android app** and tap **Download the Android app**. The build step also puts the newest APK in the repository's `dist` folder, and your normal server update takes that along. It also works through GitHub: go to **Releases** and download `WhatshIT.apk` from the release **WhatshIT Android (latest build)** (logging in to GitHub is needed if the repository is private).
+3. **Install.** Tap the downloaded file. Android asks once whether you allow this source to install apps. Turn that on.
+4. **Enter the server.** On first opening, the app asks for the address of your WhatshIT, for example `http://192.168.1.10:8686`. Later you can change it under **Settings** in Android app.
+
+You simply install a new version over the old one; your server address is kept.
+
+**The app updates itself (from app version 1.3.0).** If you change something in `android`, GitHub builds the app and puts the APK, with a small description (version and checksum), in `dist`. Then you update WhatshIT on the server as always (`whatshit-update`). An app with an older version than the server then shows a message at the top, and under **Settings**, **Android app** there is an **Update** button. The app then fetches the file from your own server, checks the checksum and hands it to Android; Android still asks for confirmation and refuses anything that is not signed with the same key. The first time you must give WhatshIT permission to install apps ("Install unknown apps"). The address comes from the app's own setting; the website therefore cannot send the app to another server. You only see the APK after logging in. If you want to keep `dist` somewhere else, set `APP_DIST_DIR` in `.env`.
+
+**Quitting.** In the app (from version 1.5.0) there is a button with a power symbol in the header. Tap it once and it turns coral and says "Tap again to quit WhatshIT"; the second tap closes the app completely (otherwise the confirmation disappears after a few seconds). On a TV you do the same with OK. In the browser or in an older app the button is not there.
+
+**Logo.** The logo is a bookmark with a play button in it. It is in the website's header, on the login screen, as tab icon, as app icon (including Android 13's single-colour icon) and on the TV banner.
+
+**Wifi only.** In the app, **Wifi only** is on by default (Settings, Android app; on a phone with mobile data or a hotspot that counts as "mobile"). Then three things wait until you are on wifi: fetching a new app version, refreshing data (the **Sync now** and **Refresh now** buttons for your IPTV) and playing a stream in a video player (**Play on this device**). Simply browsing WhatshIT always works, and so does **Play on the TV**: that goes through your server at home and costs your phone no data. Plex, Jellyfin and streaming apps that WhatshIT opens have their own setting for mobile data. If you turn the switch off, nothing is blocked.
+
+**Away from home.** The app works as long as your phone can reach your server. At home that is your wifi. Away from home you need a VPN, for example WireGuard or Tailscale. Over the internet is also possible, behind https (see Safely over the internet); the app remembers your login.
+
+**Honest about what cannot be done.**
+- Plex and streaming services' apps can change their links with an update. If **Open in Plex** no longer goes straight to the title after an update, the app opens Plex itself, and if that fails too, the web version opens. Report it, and the link can quickly be changed on the server (see `src/sources.js`), without a new app.
+- A streaming service always opens the app, not the title. No service offers a public link for that.
+- The app must recognise the service. Known apps are in `STREAMERS` in `src/sources.js`; in addition the app searches your installed apps for the service's name.
+
+### On an Android TV
+
+The same app runs on Android TV (Google TV, Chromecast with Google TV, Nvidia Shield, most TVs with Android). It then appears with its own banner on the TV's home screen.
+
+1. **Installing.** A TV has no GitHub login to download easily. So fetch `WhatshIT.apk` on your phone or computer (see above) and put it on the TV. That can be done with `adb` (on the TV, under Settings, About, tap *Build* five times and then under Developer options turn on **Network debugging**; then `adb connect <ip-of-the-tv>` and `adb install -r WhatshIT.apk`), with a USB stick and a file manager app on the TV, or with an app such as *Send Files to TV*. On the TV, under Security, turn on installing from unknown sources for that app.
+2. **Server address.** On first opening, the app asks for your server's address. Press **OK** on the input field for the on-screen keyboard, type the address (for example `http://192.168.1.10:8686`) and confirm on the keyboard. That connects at once; or go down with the arrow to **Connect** and press OK. Tapping is not needed on a TV; a keyboard also works (via the *Google TV* app on your phone).
+3. **Controlling.** The **arrows** jump to the nearest card, button or field in that direction and first stay within their own part of the page (header, tabs, sections or content): so the up arrow takes you to the previous section, and only at the top of the content to the chosen section, then to the current tab and then into the header. **OK** opens or presses, and **Back** first closes the open panel (or the sync menu), then goes a step back and then closes the app. The display is larger, with a coral border around what is selected, so you can see it from a distance; the tabs (Discover, Personal, …) are on a bar of their own with the chosen tab raised; under Personal and Settings a second bar below it holds the sections (the down arrow from a main tab first goes to the chosen section, then to the content); they always all sit side by side, on a narrow screen with smaller letters. The **Sync** menu opens with focus on **Sync now**; the arrows then stay in that menu until you press Back. In the detail panel of a movie or episode the description comes first and then the buttons, and the buttons are smaller. **Input fields** are "locked" on a TV until you press OK: you simply walk past them with the arrows (for example through Settings) and the on-screen keyboard only appears after OK. If you leave the field, the keyboard disappears again. How many cards sit side by side you choose under **Settings**, **View** (automatic, or 3 up to 8; that applies only to that device). Scrolling is smooth and moves only as far as needed.
+4. **Watching.** On the TV, **Watch** opens the TV version of Plex, Jellyfin, Netflix, Prime Video or YouTube if installed (the app knows their package names), and otherwise the app with the same name. **Watch trailer** opens the TV's YouTube app and plays the video (or SmartTube if that is on the TV), and otherwise the browser. The YouTube TV app expects the address `vnd.youtube://<id>`; earlier WhatshIT passed `vnd.youtube:<id>`, after which the app only opened its home screen. That was fixed in app version 1.5.0. With **Play on this device** (IPTV) you choose from the players on the TV every time (for example Kodi or VLC); WhatshIT never remembers that choice.
+5. **Kodi on the same TV.** If Kodi runs on the TV itself, it does not have to be running: **Play on the TV** (and for a movie or episode from Kodi that cannot be reached: **Start Kodi and play**) starts Kodi, waits until Kodi is ready and plays it. If you press **Stop** in Kodi, WhatshIT cuts off the IPTV stream that Kodi used, Kodi quits itself and you are back in WhatshIT at the item you started. If you want Kodi to stay open, set `KODI_QUIT_ON_STOP=0` in `.env`. A stream you watch in another player (for example VLC) is left alone. If Android closed the app in the background while you were watching in Kodi (a TV with little memory does that), WhatshIT returns on the page where you were.
+
+The cross and the tick on the cards in Discover are missing on the TV: you choose there with an arrow, so something that small cannot be hit. Hold **OK** on a card (or press the menu key) for the menu with **Watched**, **Watchlist**, **Lists**, **Not interested** and requesting; a short OK opens the title.
+
+#### Who's watching? on the TV
+
+As soon as the app has been restarted (not after a trip to Kodi), WhatshIT on the TV first asks **Who's watching?**. WhatshIT logs the TV out first for that, so the selection screen is a real gate.
+
+- **First time.** Choose **Other user** and log in once with your name and password. The TV then remembers you: next time you only choose your profile, without a password. What the TV remembers is a random number in a cookie of that TV; only its hash is in the database.
+- **Admin.** The admin never simply picks themselves. Choose your profile (or **Other user** and then **Admin: log in with a code from my phone**) and the TV asks for a code. Open WhatshIT on your phone as admin: within a few seconds **A TV wants to log in** appears at the top. Tap **Show code** and enter the 6 digits on the TV, with the keys on the screen or with the remote's number keys. Only after your tap does a code exist; it works once, for five minutes, and after five wrong attempts it is gone. A visitor from outside can therefore not make a code appear that they could guess. The code is only in the server's memory, never in the database or the log. If you refuse the request, or do not recognise the address, it disappears.
+- **Forgetting.** A new password, a recovery code or disabling an account removes that person from all TVs: next time the TV asks for a password again. Under **Settings**, **Users** (at the bottom, under **TVs**) you see which TVs have profiles and remove a profile or a whole TV.
+- **Turning off.** `TV_PROFILES=0` in `.env` turns this off; the TV then simply shows the login screen. With `TRUSTED_USER_HEADER` (logging in through your proxy) it is also off.
+
+The selection screen only shows profiles if the TV sends this device's cookie along. An unknown visitor therefore sees no name at all.
+
+You can also test the TV display in an ordinary browser: put `?tv=1` after the address (`http://192.168.1.50:8686/?tv=1`) and use the arrow keys and Enter. That is remembered; `?tv=0` turns it off again.
+
+## Kodi
+
+WhatshIT controls Kodi through its built-in JSON-RPC interface. You need no app or plug-in.
+
+1. **Set up Kodi.** In Kodi go to Settings, Services, Control and turn on **Allow remote control via HTTP** (port 8080). Choose a username and password. Give the device with Kodi a fixed IP address in your router.
+2. **In WhatshIT.** Under Settings, Connections enter Kodi's address (for example `http://192.168.1.20:8080`), username and password and choose **Test connection**. If Kodi has no password, leave that field empty.
+3. **Whose watch status?** Kodi remembers one watch status, not users. That is why Kodi belongs to one person: under Settings, Users, Edit you turn on **Kodi's watch status belongs to this person**. The first user is linked automatically. Whoever takes Kodi over takes it away from the other.
+
+What WhatshIT does with Kodi:
+
+- **Library.** Movies and series from Kodi appear in the library (badge **K**). Kodi must know the titles with a TMDB, IMDb or TVDB number, which Kodi's ordinary scrapers do. WhatshIT **checks** those numbers: the title (and year) from Kodi must match what TMDB has under that number. If it does not (for Tour of Duty Kodi gave a number that is a completely different series at TMDB), WhatshIT tries the TVDB and IMDb number, then a search on title and year. If it finds nothing that matches, it skips that title instead of showing a wrong one. What was previously set on that wrong title from Kodi (watched episodes, resume points) is removed; what you marked yourself or came from Plex or Jellyfin stays. The Kodi sync's message names the titles that were fixed or skipped (a few by name; the full list is in the server log: `journalctl -u whatshit`). Many series in Kodi have a TVDB number in the TMDB field; WhatshIT fixes that again at every sync, so the message keeps naming those titles as long as it is like that in Kodi.
+- **Watch status and where you left off.** What the linked person watched or half watched in Kodi arrives in WhatshIT, and what is watched or half watched in WhatshIT arrives in Kodi. This happens at every sync, as with Plex and Jellyfin. Set the sync interval smaller (for example 15 minutes) if you use Kodi a lot.
+- **Two ways to watch.** Under **Watch** they are separate, each with a heading of its own:
+  - **On the TV (Kodi central, via the web connection).** WhatshIT sends the play command through Kodi's web connection (Settings, Connections, Kodi) to the Kodi set up there. It plays on that Kodi, with your place, and the video goes through your server at home. On an Android TV with Kodi on the same TV the heading is *On this TV* and WhatshIT starts Kodi itself if needed.
+  - **On this device.** The video opens in a player on the device where you use WhatshIT (Kodi, VLC or another player you choose). If Kodi is also on this device, **Open Kodi here** opens that app. That is a different Kodi with its own library: WhatshIT cannot play or track anything there.
+- **Play on the TV.** WhatshIT first sets the place where you left off in Kodi and then starts the movie or episode, which then continues. For a series that is the episode where you left off or the next one. Another person starts at the beginning, so the linked person's place does not change.
+- **A Kodi that does not respond** (for example on a TV that is off) does not hold up **Watch**: after six seconds it says "Kodi is not responding", and for the next twenty seconds WhatshIT does not wait for it again.
+
+Note: WhatshIT talks to Kodi over the network, without encryption. Only use it within your own network or VPN and set a password in Kodi.
+
+## IPTV
+
+If you have an IPTV subscription with an **Xtream** login (a server, a username and a password), WhatshIT can show which movies and series your provider has and play them for you. Live TV is not part of it: only movies and series.
+
+1. **In WhatshIT.** Under Settings, Connections, IPTV enter the server's address (for example `http://example.com:8080`, up to and including the port), your username and your password and choose **Save and test**. The test shows whether the login is right, until when your subscription runs and how many connections you may have at the same time. Do you only have an m3u link? It contains `username=` and `password=`; copy those values into the two fields. The address itself may not contain a `?`: a link with your login in it is refused.
+2. **The list.** Right after saving, WhatshIT reads the list, in one request per kind (movies and then series, compressed and processed on the way, so even a list of hundreds of thousands of titles takes little memory). If your provider does not give the whole list in one go (too large, timeout, interrupted or a failure on its side), or it seems incomplete (empty, more than a fifth smaller than last time), WhatshIT reads per category, two at a time; that is slower and is shown behind the result under Sync.
+
+   **At most once a day.** A provider blocks whoever asks too often, so WhatshIT checks at most once a day whether the list has changed: a scheduled sync and **Sync now** both leave IPTV alone as long as the last attempt was less than a day ago. That also applies after a failed attempt: WhatshIT then only tries again after a day, also after a restart or update (Sync then shows *Last attempt on … failed … only after …*). If the provider says no (HTTP 401, 403, 429 or another 4xx), the attempt stops at once and WhatshIT does not continue per category; if five in a row fail per category, it also stops. If you want to read sooner yourself, use the **Read list now** button under Settings, Connections, IPTV (or a sync with only `iptv` via the API): that cannot be done within half an hour of the previous attempt. If you save the IPTV details under Settings again, that is a new provider and WhatshIT reads the list once straight away. Categories for adults are skipped. The result is shown under Sync, for example *7 movies and 2 series in the catalogue*. Nothing from the provider goes into your library: a list of tens of thousands of titles would make it unusable.
+3. **Finding.** On a movie or series the label **In IPTV** appears if your provider has it. WhatshIT first searches on the TMDB number the provider usually supplies. If that is missing, it searches on the same title, with the same year (a year more than one year off does not count). Country tags and quality in the name (`NL - `, `|NL|`, `[NL]`, `4K`, `FHD`) do not count then. If the provider has more than one version, they are all listed, with the name the provider gives it.
+4. **Playing.** The **Watch** button has an IPTV row per version. If Kodi is set up, **Play on the TV** (heading *On the TV*) starts the movie or episode on Kodi. Under *On this device*, **Play on this device** (Android app) or **Open stream here** (browser) opens the video in a video player such as VLC or MX Player. For a series, WhatshIT picks the next episode, or the episode you chose.
+
+**Your login stays on the server.** The provider knows your password, you only type it into WhatshIT. Kodi and your phone never get your provider's address, but an address of WhatshIT itself (`/iptv/...`), with a signature that only WhatshIT can make. WhatshIT then fetches the video from the provider itself and passes it on, also when you rewind. The password is nowhere in WhatshIT's responses, the log or the messages. If you change the password, old addresses stop working.
+
+Good to know:
+
+- Many providers allow only **one or two connections at a time**. Close a stream before you start the next. Some players open a stream twice for a moment; then check in the test how many connections you have.
+- WhatshIT does **not track what you watched via IPTV**. Mark the movie or episode as Watched yourself.
+- The connection is built on the Xtream protocol and tested with a fake provider. If your provider does something odd, look under Sync at what it says and what the titles are called there.
+- The address `/iptv/...` is protected with a signature and works for **24 hours**, but anyone with such an address can see the video in that time (it is deliberately without login, so that Kodi and video players can open it). The address names the source, so an address from one source does not work with another. If you put a proxy with its own login in front of WhatshIT, let `/iptv/` through there without login.
+
+### Users' own IPTV
+
+Every user (and the admin) can add their own source under **Settings, My IPTV**. That can be done in two ways:
+
+- **Xtream**: the server's address (with the port), a username and a password, just as under Settings.
+- **m3u**: the link to an m3u list. WhatshIT only uses movies and episodes from it. We skip live channels, adult categories and addresses that are not http(s). You recognise a movie by `/movie/` in the address or by a file type such as `.mkv` or `.mp4`; an episode by `S01E02` (or `1x02`) in the name. Episodes of the same series become one series. If your m3u's link contains `username=` and `password=` (a `get.php` link from an Xtream provider), WhatshIT makes an Xtream source of it itself and requests the list the ordinary way.
+
+When adding, WhatshIT checks at once whether the login or the list is right; if not, nothing is saved and it says why. After that it reads the list in the background, then at most once a day (also after a failed attempt), or sooner with **Refresh now** (not within half an hour of the previous attempt, also not for the admin). A list with more than 400,000 entries is cut off.
+
+What a user adds is **theirs alone**: other users do not see it, and neither does the admin (during synchronisation they only see a number, such as "2 sources of users refreshed"). The login and the links never go back to the screen, the API, the log or a message; Kodi and phones only get an address of WhatshIT. They are, like your other keys, in the database (`whatshit.db`); that is only readable by the service. It is used for **Watch** as with the admin's IPTV. **Play on the TV** works with an own source for whoever may watch via the admin's Kodi. Disabling a user stops the refreshing and the playing of their addresses; if you delete them, their sources and lists disappear.
+
+**Security.** A user types in an address themselves, and WhatshIT goes there. Without precautions you could in this way reach your router, Plex, Proxmox or a cloud's metadata through WhatshIT. That is why:
+
+- Only `http://` and `https://`, without a username or password in the address itself.
+- The address must point to the **public internet**. Addresses on your own network (`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`), `localhost`, `169.254.x.x` (also clouds' metadata), `100.64.x.x`, IPv6 addresses such as `::1`, `fe80::` and `fc00::`, and IPv4 addresses wrapped in IPv6 are refused.
+- WhatshIT looks up the address for a name itself and checks the address it actually connects to. A name that has several addresses, one of which points to your own network, is refused. A name that changes address between the check and the use therefore achieves nothing.
+- WhatshIT follows redirects itself, at most three times, and each step is checked again. Such a check also applies when playing: an m3u list that makes a movie point to an address on your own network fetches nothing there.
+- Responses are limited in size and time. A video always gets a video or audio type (never html) plus `nosniff` and `Content-Security-Policy: sandbox`.
+- A user can add or change a source that opens a connection at most 12 times per 10 minutes, so WhatshIT does not become a way to probe other servers.
+
+Two settings in `.env`, only there because a wrong value opens your network:
+
+| Variable | What |
+| --- | --- |
+| `IPTV_USER_SOURCES` | How many sources each user may have (default 3, at most 10). `0` turns it off for users; the admin keeps their own room. |
+| `IPTV_USER_ALLOW_PRIVATE` | `1` also allows addresses on your own network. Only if you deliberately want to let users use a provider on your own network. |
+
+For the admin nothing changes: the provider they enter under Settings may also be on the own network.
+
+## Release calendar
+
+Choose **Calendar**. You see per day what is coming and what appeared in the past week:
+
+- **Season starts** and **episodes**, for series on your watchlist, series of which you saw something, titles you are halfway through and everything Sonarr follows.
+- **Movie digital** per country (by default US, UK, NL) and **in cinemas** for one country (by default the US), for movies on your watchlist, in Radarr (not arrived yet) or that you are halfway through.
+- On every line the **streaming services** with the countries where that title is on that service, and for series the original channel ("Originally: HBO"). If it says "No streaming service known yet", JustWatch has nothing for it yet.
+- Filters: **For me** or **Everything in library**, movies or series, and a particular streaming service.
+
+All services TMDB knows are shown, with no list to maintain. In the calendar this concerns streaming, free and with ads. Renting and buying are on the title itself under "Where to watch".
+
+Things to know:
+
+- **For series the date is the first broadcast** (TMDB's dates). On a streaming service a new season may appear on another day, or later in another country. TMDB has no date per country and per service for series.
+- **For movies the date is per country.** TMDB has the digital date per country. We only show the cinema date for the cinema country (by default the US). Which countries and which cinema country you see is set with `REGIONS` and `CINEMA_REGION` in `.env` (country codes such as `US,GB,NL`; the cinema country is the first country by default).
+- **Streaming data comes from JustWatch, via TMDB.** The offering changes regularly. WhatshIT refreshes the titles someone follows at every sync that is due: new or running series every day (more often just before a broadcast), finished titles at most once every two weeks.
+- The calendar looks 180 days ahead.
+
+### Where to find the keys
+
+| What | Where |
+| --- | --- |
+| Plex token (server) | The same as above, logged in as the server's owner. |
+| Jellyfin key | Dashboard, API keys, new key. |
+| Sonarr and Radarr | Settings, General, API key. |
+| OMDb (ratings, optional) | omdbapi.com/apikey.aspx, choose FREE. First click the activation link in the email. |
+| Kodi | Settings, Services, Control, Allow remote control via HTTP. You choose the username and password there yourself. |
+
+When adding, WhatshIT uses the first quality profile and the first root folder that Sonarr or Radarr knows. If you want others, enter the profile's number or the folder's path under Settings, Connections (or in `.env`: `RADARR_QUALITY_PROFILE_ID`, `RADARR_ROOT_FOLDER`, and the same for Sonarr). The test under Save and test shows which numbers exist.
+
+## Good to know
+
+- **Logging in is required.** Only an admin can manage users, connections and logos; requesting at Sonarr and Radarr and watching via Kodi are permissions the admin gives per person.
+- **What Sonarr and Radarr follow applies to everyone**, also in the "For me" calendar.
+- **Deleting a user** takes their watch history, watchlist and resume points with it. The last user cannot be deleted.
+- **Titles without a TMDB link** (for example a Plex file that was not recognised) are skipped. The sync reports how many.
+- **Titles that disappear from your media server** also disappear from the library, but the watch history stays.
+
+## Your own API
+
+Everything the site does can also be done through JSON. Always send `Content-Type: application/json` with POST and PUT. You must log in: `POST /api/login` with `{"name":"Anna","password":"…"}` gives a session cookie (`wi_session`) that you send along with every call (with curl: `-c jar` when logging in and `-b jar` afterwards). All data belongs to the logged-in user; choosing another user through a header is no longer possible. Requests with an `Origin` from another site are refused. For admin calls (`/api/users`, `/api/server-settings`, `/api/log`, logos) you must be admin.
+
+| Call | What it does |
+| --- | --- |
+| `GET /api/log?area=&level=&q=&before=&limit=`, `GET /api/log/export`, `DELETE /api/log`, `PUT /api/log/settings` | Log (admin only): list, text file, clear, turn verbose logging on or off |
+| `GET /api/library?list=library\|watchlist\|busy\|wanted\|seen&type=movie\|tv&status=unseen&source=plex\|jellyfin\|kodi&q=&sort=&limit=&offset=` | A standard list: `library` (at home, the default), `watchlist` (your watchlist), `busy` (in progress), `wanted` (requested) or `seen` (watched). `status` and `source` mainly apply to the library |
+| `GET /api/library/counts` | Counts per standard list (`watchlist`, `busy`, `library`, `wanted`, `seen`, `dismissed`), for the tabs under Personal |
+| `GET /api/title/{movie\|tv}/{tmdbId}` | Details, actors, status, resume point, streaming services and release dates of one title |
+| `POST /api/watched` with `{"type":"tv","tmdb_id":1399,"season":1,"episode":2,"watched":true}` | Mark as watched or revert, also on Plex and Jellyfin. Without `episode` the whole season applies, without `season` the whole series. Optional `watched_at` (date). The response contains `writeback` with what failed. |
+| `POST /api/progress` with `{"type":"movie","tmdb_id":603,"position_seconds":2700}` | Set a resume point (`position_ms` also works). For a series also `season` and `episode`. A position of 0 clears it. |
+| `POST /api/watchlist` with `{"type":"movie","tmdb_id":603,"on":true}` | Watchlist on or off |
+| `POST /api/add` with `{"type":"movie","tmdb_id":603}` | Add to Radarr (movie) or Sonarr (series); the title also goes on the requester's watchlist |
+| `GET /api/calendar?scope=mine\|all&type=movie\|tv&from=2026-11-01&to=2026-12-31` | Release calendar with streaming services |
+| `GET /api/search?q=` and `GET /api/discover?kind=trending\|movies\|tv` | Search and discover via TMDB |
+| `GET /api/sources/{movie\|tv}/{tmdbId}?season=&episode=` | Where you can watch this: Plex, Jellyfin and streaming services, with the addresses to open. Without `season` and `episode` the next episode. Without `part` everything in one response; the website asks in pieces: `part=base` (title, episode, streaming services and in `parts` which sources are still to come) and then `plex`, `jellyfin`, `kodi`, `iptv` and `links` each separately. |
+| `GET /api/history` | Watch history per day |
+| `GET /api/session` | Whether there is a session, and how this server logs in (`accounts` or `header`). Open without logging in. |
+| `POST /api/login`, `POST /api/redeem` with `{"name","code","password"}`, `POST /api/logout` | Log in, exchange a code for your own password, log out |
+| `GET /api/me`, `PUT /api/me`, `PUT /api/me/password` with `{"current","password"}`, `POST /api/me/logout-others` | Your own account |
+| `GET /api/me/iptv`, `POST /api/me/iptv` with `{"kind":"xtream"\|"m3u","url","label","username","password"}`, `PUT /api/me/iptv/{id}`, `DELETE /api/me/iptv/{id}`, `POST /api/me/iptv/{id}/refresh` | Own IPTV sources. The API never returns addresses or logins, only name, kind, server, counts and status |
+| `POST /api/iptv/play` with `{"type","tmdb_id","ext_id","source_id","season","episode"}` | Start a movie or episode from an IPTV source on Kodi |
+| `GET /api/users`, `POST /api/users`, `PUT /api/users/{id}`, `DELETE /api/users/{id}`, `POST /api/users/{id}/code` | Manage users (admin only). A new account returns a one-time `code`. The Plex token and passwords are never returned. |
+| `POST /api/users/{id}/test` | Checks Plex and Jellyfin for that user |
+| `POST /api/sync` with optional `{"sources":["plex","sonarr","watch"]}` and `GET /api/sync` | Start and follow a sync. Sources: `plex`, `jellyfin`, `radarr`, `sonarr`, `watch` (watch status of all users) and `writeback` (queue to Plex and Jellyfin). |
+| `GET /api/lists` (with `?type=movie&tmdb_id=603` you also get `has` per list), `POST /api/lists` with `{"name":"Movie night","description":"…"}` | Fetch your own lists and those shared with you (with `role`: `owner`, `edit` or `view`, and `owner`) or create a list (name max. 60 characters, description max. 500, name unique per owner, ignoring capitals) |
+| `PUT /api/lists/{id}/shares` with `{"shares":[{"user_id":2,"can_edit":true}]}` and `POST /api/lists/{id}/leave` | Share a list (owner only; the whole list of people at once, at most 50) or let go of a list that was shared with you. `GET /api/people` gives the names to choose from. |
+| `GET /api/lists/{id}?type=&status=&q=&sort=listed\|title\|year\|rating&limit=&offset=`, `PUT /api/lists/{id}`, `DELETE /api/lists/{id}` | The titles in a list, rename a list or delete a list (the titles themselves remain) |
+| `POST /api/lists/{id}/items` with `{"type":"movie","tmdb_id":603,"on":true}` | Add a title to a list (`on: false` removes it) |
+| `GET /api/logos`, `PUT /api/logos/{imdb\|rottentomatoes\|metacritic\|kodi}` with `{"ext":"svg","data":"<base64>"}`, `DELETE /api/logos/{name}` | Manage services' logos; the file appears at `/logos/{name}.{svg\|png\|webp}` |
+| `GET /api/export` | What the user watched, the watchlist, their own lists (with whom you share them) and the resume points as JSON |
+
+Example:
+
+```
+curl -c jar -X POST http://IP:8686/api/login -H 'Content-Type: application/json' -d '{"name":"Anna","password":"YOUR-PASSWORD"}'
+curl -b jar -X POST http://IP:8686/api/progress -H 'Content-Type: application/json' \
+  -d '{"type":"movie","tmdb_id":27205,"position_seconds":1800}'
+```
+
+## Maintenance
+
+- **Updating**: fetch the latest version (`git pull`, or unpack the new files over the old ones; your `.env` and the `data` folder stay) and run `sudo docker compose up -d --build`.
+- **Backup**: copy the `data` folder (it contains `whatshit.db`). `GET /api/export` also gives a readable export. A backup also contains the addresses and keys of your connections, so keep it as carefully as your `.env`.
+- **Proxmox: daily backup of the container.** If the backup storage is on a network drive (NFS or SMB, for example a Synology), **first** set a local temporary folder in `/etc/vzdump.conf` on the Proxmox host. WhatshIT runs in an unprivileged container, and that backup is made as an ordinary user (number 100000) who usually may not write on a network drive. Without this line the backup fails with `tar: ….tmp: Cannot open: Permission denied` and `exit code 2`:
+  ```
+  grep -q '^tmpdir:' /etc/vzdump.conf && sed -i 's|^tmpdir:.*|tmpdir: /var/tmp|' /etc/vzdump.conf || echo 'tmpdir: /var/tmp' >> /etc/vzdump.conf
+  ```
+  The archive itself still goes on the backup storage; the temporary folder only holds a few small files. After that this creates a job for container CONTAINER-ID on storage `STORAGE` (every night at 03:00, keeping the last 7 days, 4 weeks and 3 months):
+  ```
+  pvesh create /cluster/backup --id whatshit-daily --vmid CONTAINER-ID --storage STORAGE --schedule 03:00 --mode snapshot --compress zstd --prune-backups keep-daily=7,keep-weekly=4,keep-monthly=3 --enabled 1
+  ```
+  Test it straight away with `vzdump CONTAINER-ID --storage STORAGE --mode snapshot --compress zstd`. The storage must have the content *VZDump backup file* under Datacenter, Storage.
+- **Memory and disk.** WhatshIT uses little: about 50 MB of working memory at rest and a good 120 MB with 5000 titles (measured), so 512 MB is enough. The database grows mainly through the TMDB cache (about 40 kB per title, so 200 MB at 5000 titles) and at every update the last 5 copies of the database are kept. With 8 GB of disk you have plenty of room; 4 GB may get tight. You enlarge an existing container with `pct resize CONTAINER-ID rootfs 8G` (possible while it is running).
+- **Lost the admin's password**: see Logging in and users, Forgot your password.
+- **Logs**: `sudo docker logs whatshit`. On Proxmox: `pct exec CONTAINER-ID -- journalctl -u whatshit -n 50 --no-pager`.
+- **Log in WhatshIT.** The admin finds under Settings, **Log** what WhatshIT did and what went wrong: syncing per source, reading your IPTV provider (with address, the provider's response, how long it took, how much came in and why WhatshIT stopped or continued per category), playing through WhatshIT, logging in and accounts, Kodi, changes under Connections and errors. You can filter by area and level (*Normal*, *Problems*, *Detail*), search, expand lines for the technical details, copy the lines or save them as a file (to show someone) and clear everything. **Verbose logging** also writes down every individual request to your provider and to WhatshIT itself; only turn it on to investigate something. The log is in the database, keeps the last 10,000 lines or 30 days and is cleaned up automatically. What never goes in: passwords, keys and codes (everything WhatshIT knows as secret is replaced, and in an address only the server remains), the name someone typed at a failed login attempt (it might contain a password), and what someone watches. A user's IPTV source only shows *that* and *how* it went, without address or counts, because it is theirs alone. Warnings and errors are also in the server log.
+- **Skipping an update is fine.** An update always fetches the latest complete version (never just the difference with the previous one), and an older database is converted at startup based on what is in it, not on which version it was last time. So if you skip one or more versions, you get them all. The Android app updates itself with the latest complete APK. If you want to see it yourself, `node test/upgrade.js 3.5.1=839e13e,3.4.0=3b73ca8` starts an old version from the git history, puts data in it, starts the current version on the same database and compares the result with a fresh database.
+
+## Troubleshooting
+
+Open **Sync** at the top right: it shows per source whether it worked and what went wrong. Under Settings, **Test connection** shows per person what does not work.
+
+On an error the reason is also in the message after the sync. For **TMDB** it says how many titles were not fetched, per reason (for example `HTTP 429` or `HTTP 500`) with an example title. A number that TMDB does not know (`404`, often a wrong number in Radarr, Sonarr or Kodi) is not a malfunction: it appears as a note on a successful sync, with the numbers. Look such a number up at themoviedb.org and fix it in Radarr, Sonarr or Kodi. The same text is also in the server log.
+
+| Message | Fix |
+| --- | --- |
+| `unreachable` or `fetch failed` | The address is wrong or the server cannot be reached from the container. Use the IP address, not `localhost`, and add the port: every service has its own address and port (usually Plex `32400`, Jellyfin `8096`, Radarr `7878`, Sonarr `8989`). If a service runs behind a VPN container, use the address and port on which that container exposes it. |
+| `access refused (401)` for Plex | That person's Plex token is wrong or has been revoked. Enter a new token under Settings. |
+| Streaming links: `access refused` | WhatshIT shows what RapidAPI itself says. "Invalid API key": the key was not copied correctly. A RapidAPI key usually has 50 characters and WhatshIT says how many characters yours has; under Edit it shows what it ends with. "You are not subscribed to this API": choose Subscribe on the free plan of Streaming Availability, with the same application as the key. |
+| Streaming links: `today's free number of requests is used up` | The free plan has 100 requests a day. Tomorrow it works again; until then the apps open on their home page. |
+| Proxmox backup: `tar: ….tmp: Cannot open: Permission denied` | The backup storage is on a network drive and the unprivileged container may not write there. Set `tmpdir: /var/tmp` in `/etc/vzdump.conf` on the Proxmox host (see Maintenance). |
+| Kodi: `unreachable` | Is Kodi on, and is **Allow remote control via HTTP** turned on under Settings, Services, Control? The address must be the IP address of the device with Kodi, with port 8080 (or the port you chose in Kodi). |
+| Kodi: `access refused (401)` | The username or password does not match what you chose in Kodi. |
+| Kodi sync: "wrong number fixed from Kodi" or "Skipped because the number from Kodi belongs to another title" | The number Kodi has for that title (usually a TVDB number stored as a TMDB number) belongs to another title at TMDB. WhatshIT fixed it itself or skipped the title. In Kodi choose the title, Information, Refresh with the right series, or fix the number in the NFO, and run Sync again. |
+| Kodi: "is not in your Kodi library" | Kodi does not know the title or has no TMDB, IMDb or TVDB number for it. Refresh the title in Kodi and choose Sync in WhatshIT. |
+| IPTV: `does not accept this username or password` | The login does not match what your provider gave. Watch for capitals and spaces, and that the address contains the port. |
+| IPTV: `This address points to your own network` | A user may only add providers on the public internet (see Users' own IPTV). If your provider really is on your own network, set `IPTV_USER_ALLOW_PRIVATE=1` in `.env`, or enter it as admin under Settings. |
+| IPTV: `This is not an m3u list` | The address does not give an m3u file (it does not start with `#EXTM3U`). Open the address in a browser: if there is a web page or an error message, it is the wrong link. |
+| IPTV: `This is not an Xtream server` | The address or port is wrong, or your provider does not use Xtream. Only put the address up to and including the port in the address field, without `/get.php` or whatever follows it. |
+| IPTV: under Sync it says *The provider refuses access* or *too many requests* (HTTP 403 or 429), while your login is right | Your provider is temporarily holding you back because it was asked too often (for example by an earlier, older version of WhatshIT or by testing over and over). Wait until the block is over (often a day; otherwise ask your provider) and leave WhatshIT alone in the meantime: it only tries again a day after the last attempt. After that you can read straight away with **Read list now** under Settings, Connections, IPTV. |
+| IPTV: playing gives `refuses this (HTTP 403)` or the video does not start | Your subscription has expired, or you are already at the number of connections you may have at the same time. Close other streams. If your provider refuses programs it does not know, set `IPTV_USER_AGENT` in `.env` to the name of a known player. |
+| IPTV: a title is there, but WhatshIT does not find it | The name at your provider differs too much from the title at TMDB (another language, or a year that is wrong). WhatshIT searches on the same title and the same year; a different translation is only found through the TMDB number the provider supplies. |
+| `access refused (401)` for Jellyfin | The API key is wrong. Fix it under Settings, Connections. |
+| "changes are still waiting for Plex or Jellyfin" | Writing failed. Usually the server is off or the token is invalid. As soon as that works again, it goes along at the next sync by itself. |
+| A user is not linked to Jellyfin | Under Settings, Users, Edit choose the Jellyfin user. If that user is called something else in `JELLYFIN_USER` than on Jellyfin, that is corrected at the first sync. |
+| Adding a series fails with "no TVDB id" | TMDB has no TVDB number for this series, so Sonarr cannot find it. Add it manually in Sonarr. |
+
+## Development
+
+WhatshIT needs no npm packages, only Node 22.13 or newer.
+
+```
+TMDB_API_KEY=... node server.js     # start
+node test/run.js                    # 115 steps against fake versions of TMDB, Plex, Jellyfin, Sonarr, Radarr, Kodi and an IPTV provider
+node test/perf.js                   # speed with 5000 titles, 3 users and 40,000 watch lines
+node test/upgrade.js 1.0.0=<commit>  # convert an old version from git to the current one (see Maintenance)
+```
+
+The fonts Bricolage Grotesque and Instrument Sans (SIL Open Font License) are in `public/fonts`, together with their licences.
+
+## Sources
+
+This product uses the TMDB API but is not endorsed or certified by TMDB. Information about streaming services comes from [JustWatch](https://www.justwatch.com), via TMDB.
