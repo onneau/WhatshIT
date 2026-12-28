@@ -77,7 +77,18 @@ export function createIptv({ db, conf, enabled, log }) {
   };
   const sec = (ms) => `${fmtNum(ms / 1000, 1)} s`;
   const size = (n) => (n >= 1048576 ? `${fmtNum(n / 1048576, 1)} MB` : `${n > 0 ? Math.max(1, Math.round(n / 1024)) : 0} kB`);
-  const live = new Set(); // streams that are running now: { res, kodi }
+  const live = new Set(); // streams that are running now: { res, kodi, src, key, since }
+  // One title that is playing is one playback, however many requests the player makes for it (seeking, reading the end of the file). Several
+  // playbacks at once are what a provider counts as connections. An entry that is still there after half a day was lost, not playing.
+  const STALE = 12 * HOUR;
+  const playingKeys = (srcId, exceptKey) => {
+    const keys = new Set();
+    for (const e of live) if (e.src === srcId && e.key !== exceptKey && Date.now() - e.since < STALE) keys.add(e.key);
+    return keys;
+  };
+  const streaming = (srcId) => [...live].some((e) => e.src === srcId && Date.now() - e.since < STALE);
+  // How many titles may play at the same time at this source (0 = not watched). Only the provider from Settings has this setting.
+  const limitOf = (src) => (src.id === 0 ? Number(conf.maxStreams) || 0 : 0);
   const episodesCache = new Map(); // "source:series" -> { list, until }
 
   /* ---- sources ---- */
@@ -577,6 +588,13 @@ export function createIptv({ db, conf, enabled, log }) {
   // attempt.
   async function refreshOne(src, progress, { force = false } = {}) {
     if (running.has(src.id)) return { ok: true, skipped: true, message: t('already being refreshed') };
+    // Reading the list while a title is playing is one more connection at the provider, and with a limit of one that breaks the playing
+    // stream. It does not count as an attempt: the next sync (or the button) tries again.
+    if (streaming(src.id)) {
+      const msg = t('A stream is playing, so the list is not read now. It follows later.');
+      trace(src, force ? 'info' : 'debug', msg, undefined, force ? msg : undefined);
+      return { ok: true, skipped: true, message: msg };
+    }
     const last = lastAttempt(src);
     if (last) {
       const wait = (force ? MIN_GAP : MAX_AGE) - (Date.now() - last.at);
@@ -931,7 +949,9 @@ export function createIptv({ db, conf, enabled, log }) {
     // Fetches the video from the provider and passes it on, with support for seeking (Range). Only for addresses that the app itself has
     // signed (see verify). The address with the login never ends up in any response.
     async stream({ src, kind, id, ext, method, range, res }) {
+      let entry = null; // this playback in `live`, as soon as it is registered
       const text = (status, msg) => {
+        if (entry) live.delete(entry); // not playing: do not keep the place taken until the connection closes
         if (!res.headersSent) res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(msg);
       };
@@ -948,6 +968,24 @@ export function createIptv({ db, conf, enabled, log }) {
       const t0 = Date.now();
       // The log says which kind (movie, series) and how it went, never which title or for whom.
       const what = `${kind === 'movie' ? t('movie') : t('episode')}${range ? t(' (seeking)') : ''}`;
+      // Does the subscription have room? Another title that is playing already takes the connection. Whoever has the same title open
+      // (a player that seeks or reads the end of the file) is the same playback. Probing with HEAD does not play anything.
+      const key = `${kind}:${id}`;
+      const limit = method === 'HEAD' ? 0 : limitOf(src);
+      if (limit > 0 && playingKeys(src.id, key).size >= limit) {
+        const msg = tn(limit, 'playing {what}: not started, {n} stream is already playing and the subscription allows only {n}', 'playing {what}: not started, {n} streams are already playing and the subscription allows only {n}', { what, n: limit });
+        trace(src, 'warn', msg, undefined, t('playing: not started, the number of streams at the same time has been reached'));
+        return text(409, tn(limit, 'IPTV is already in use: your subscription allows {n} stream at the same time. Stop the other one first.', 'IPTV is already in use: your subscription allows {n} streams at the same time. Stop one of them first.', { n: limit }));
+      }
+      // Registered before the connection to the provider is opened, so that a second request right after it already sees this one.
+      entry = { res, kodi: /kodi/i.test(String(res.req?.headers?.['user-agent'] || '')), src: src.id, key, since: Date.now() };
+      if (method !== 'HEAD') {
+        const mine = entry;
+        live.add(mine);
+        res.on('close', () => live.delete(mine));
+      } else {
+        entry = null;
+      }
       let r;
       try {
         r = await open(src, upstream, { method: method === 'HEAD' ? 'HEAD' : 'GET', headers: range ? { Range: range } : {}, timeoutMs: 20000, idleMs: 120000, signal: ctrl.signal });
@@ -978,20 +1016,38 @@ export function createIptv({ db, conf, enabled, log }) {
       r.stream.on('error', () => res.destroy());
       res.on('close', () => r.stream.destroy());
       // Which streams does Kodi have? After Stop in Kodi we close them ourselves, so that the provider releases the connection right away.
-      const entry = { res, kodi: /kodi/i.test(String(res.req?.headers?.['user-agent'] || '')) };
-      live.add(entry);
       const firstByte = Date.now() - t0;
       let sent = 0;
       let ended = false;
       r.stream.on('data', (c) => { sent += c.length; });
       r.stream.on('end', () => { ended = true; });
+      const kodi = !!entry?.kodi;
       res.on('close', () => {
-        live.delete(entry);
         // Playing is a stream of lines in an app with a lot of seeking: only with Verbose, except if it broke off.
         const how = ended ? t('forwarded to the end') : t('stopped by the player');
-        trace(src, 'debug', t('playing {what}: HTTP {status}, first data after {time}, {size} forwarded, {how}', { what, status: r.status, time: sec(firstByte), size: size(sent), how }) + (entry.kodi ? ' (Kodi)' : ''), undefined, t('playing: {size} forwarded, {how}', { size: size(sent), how }));
+        trace(src, 'debug', t('playing {what}: HTTP {status}, first data after {time}, {size} forwarded, {how}', { what, status: r.status, time: sec(firstByte), size: size(sent), how }) + (kodi ? ' (Kodi)' : ''), undefined, t('playing: {size} forwarded, {how}', { size: size(sent), how }));
       });
       r.stream.pipe(res);
+    },
+
+    // Is another title playing at this source, with no room left for this one (Settings: streams at the same time)?
+    busy(src, kind, id) {
+      const limit = limitOf(src);
+      return limit > 0 && playingKeys(src.id, `${kind}:${id}`).size >= limit;
+    },
+
+    // Closes what other titles have open at this source (and with them the connections to the provider), to make room. Returns the number.
+    async release(src, kind, id) {
+      let n = 0;
+      for (const e of [...live]) {
+        if (e.src !== src.id || e.key === `${kind}:${id}`) continue;
+        n++;
+        live.delete(e);
+        e.res.destroy();
+      }
+      // The provider needs a moment to see that the connection is gone. Starting the next title straight away would count as two.
+      if (n) await new Promise((done) => setTimeout(done, 1500));
+      return n;
     },
 
     // Closes the streams that Kodi has open (and with them the connection to the provider). Returns the number.

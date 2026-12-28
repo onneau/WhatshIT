@@ -114,7 +114,7 @@ export function createSettings({ db, onChange = () => {} }) {
       });
       applyOverrides(next);
       const after = snapshot();
-      const changed = new Set(FIELDS.filter((f) => before[f.name] !== after[f.name]).map((f) => f.group));
+      const changed = new Set(FIELDS.filter((f) => !f.soft && before[f.name] !== after[f.name]).map((f) => f.group));
       if (changed.size) onChange(changed);
       return view();
     },

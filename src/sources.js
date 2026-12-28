@@ -405,7 +405,7 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
 
     // Starts a movie or episode from the IPTV provider on Kodi. Kodi gets an address of the app (origin), not of the provider, so that the
     // login does not end up at Kodi. extId is the number at the provider, which must have been found for this title.
-    async playIptvOnKodi(user, type, id, extId, wanted, origin, sourceId = 0, kodiId) {
+    async playIptvOnKodi(user, type, id, extId, wanted, origin, sourceId = 0, kodiId, takeover = false) {
       kodiId = pickKodi(kodiId);
       if (!(user.role === 'admin' || user.can_kodi)) throw httpError(403, t('You may not watch via Kodi. Ask the admin.'));
       const src = iptv.resolve(user, sourceId); // only a source of your own (or, as administrator, the one from Settings)
@@ -415,8 +415,10 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
       if (!item) throw httpError(404, t("This title is no longer in your IPTV provider's list. Sync if you just refreshed the list."));
       let path;
       let label = d.title;
+      let playing; // [kind, number] of what the provider streams, to see whether another title is already playing
       if (type === 'movie') {
         path = iptv.streamPath(src, 'movie', item.ext_id, item.ext);
+        playing = ['movie', item.ext_id];
       } else {
         const state = queries.getState(user.id, type, id, d.total_episodes);
         const target = wanted?.season && wanted?.episode ? { ...wanted } : await nextUp(user, id, d, state);
@@ -429,7 +431,15 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
         }
         if (!hit) throw httpError(404, t('Episode {v1} is not at your IPTV provider.', { v1: ref(type, target.season, target.episode) }));
         path = iptv.streamPath(src, 'series', hit.id, hit.ext);
+        playing = ['series', hit.id];
         label = `${d.title} ${ref(type, target.season, target.episode)}`;
+      }
+      // Does the subscription have room? If not, the website asks whether the other stream may be stopped, and then comes back with takeover.
+      if (iptv.busy(src, ...playing)) {
+        if (!takeover) {
+          throw httpError(409, t('Another IPTV stream is already playing, and your subscription allows only that one. Stop it and play this one?'), { busy: true });
+        }
+        await iptv.release(src, ...playing);
       }
       try {
         await kodis[kodiId].playFile(`${origin}${path}`);

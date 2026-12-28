@@ -814,7 +814,7 @@ route('POST', /^\/api\/iptv\/play$/, async ({ body, user, req }) => {
   const season = optInt(body.season);
   const episode = optInt(body.episode);
   if (!!season !== !!episode) throw httpError(400, t('Give season and episode together'));
-  const out = await kodiPlay(t('IPTV playing via Kodi on the TV'), body, () => sources.playIptvOnKodi(user, type, id, extId, season ? { season, episode } : null, originOf(req), optInt(body.source_id) || 0, kodiOf(body)));
+  const out = await kodiPlay(t('IPTV playing via Kodi on the TV'), body, () => sources.playIptvOnKodi(user, type, id, extId, season ? { season, episode } : null, originOf(req), optInt(body.source_id) || 0, kodiOf(body), body.takeover === true));
   watchAfterStop(body);
   return out;
 });
@@ -1410,7 +1410,7 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     const status = e.status && e.status >= 400 && e.status < 600 ? e.status : 500;
     if (status >= 500) log.add('error', 'server', `${req.method} ${url.pathname.split('/').slice(0, 3).join('/')}: ${e.message}`, e.stack ? String(e.stack).split('\n').slice(0, 6).join('\n') : undefined);
-    send(res, status, { error: e.message || t('Unknown error') }, e.retryAfter ? { 'Retry-After': String(e.retryAfter) } : {});
+    send(res, status, { error: e.message || t('Unknown error'), ...(e.busy ? { busy: true } : {}) }, e.retryAfter ? { 'Retry-After': String(e.retryAfter) } : {});
   }
 });
 

@@ -68,6 +68,8 @@ export const FIELDS = [
   { name: 'IPTV_URL', group: 'iptv', label: t('Address of your IPTV provider'), kind: 'url' },
   { name: 'IPTV_USER', group: 'iptv', label: t('Username at your IPTV provider') },
   { name: 'IPTV_PASSWORD', group: 'iptv', label: t('Password at your IPTV provider'), secret: true },
+  // soft: changing it does not mean another provider, so the list is not cleared and not read again.
+  { name: 'IPTV_MAX_STREAMS', group: 'iptv', label: t('Streams at the same time that your IPTV subscription allows'), kind: 'int', soft: true },
   { name: 'STREAMLINKS_API_KEY', group: 'streamlinks', label: t('RapidAPI key for Streaming Availability'), secret: true },
   { name: 'OMDB_API_KEY', group: 'omdb', label: t('OMDb key for ratings'), secret: true },
   { name: 'SYNC_INTERVAL_MINUTES', group: 'sync', label: t('Sync automatically'), kind: 'int' },
@@ -122,6 +124,8 @@ function derive() {
       user: get('IPTV_USER'),
       password: get('IPTV_PASSWORD'),
       userAgent: trim(env.IPTV_USER_AGENT),
+      // How many titles may play at the provider from Settings at the same time (what the subscription allows). 0 = not watched.
+      maxStreams: Math.min(10, Math.max(0, int(get('IPTV_MAX_STREAMS'), 0))),
       // Users' own IPTV (3.2.0). In .env only: a wrong value lets users reach your own network.
       maxPerUser: Math.min(10, Math.max(0, int(env.IPTV_USER_SOURCES, 3))), // 0 = administrator only
       allowPrivate: /^(1|true|yes|ja|on)$/i.test(trim(env.IPTV_USER_ALLOW_PRIVATE)), // also allow providers on your own network

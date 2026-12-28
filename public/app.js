@@ -199,7 +199,12 @@
       loggedOut();
       throw new Error(t("You've been logged out. Please log in again."));
     }
-    if (!res.ok) throw new Error(data?.error || t('Something went wrong ({status})', { status: res.status }));
+    if (!res.ok) {
+      const err = new Error(data?.error || t('Something went wrong ({status})', { status: res.status }));
+      err.status = res.status;
+      err.data = data; // for the ones who want to know more than the text, such as { busy: true }
+      throw err;
+    }
     return data;
   }
 
@@ -1846,6 +1851,7 @@
         ['IPTV_URL', { ph: 'http://voorbeeld.nl:8080', hint: t("The address of your provider's server, including the port. Without a ? and whatever follows it: you enter your username and password separately below.") }],
         ['IPTV_USER', { ph: t("Your provider's username") }],
         ['IPTV_PASSWORD', { ph: t("Your provider's password"), hint: t("The password stays on {app}'s server. A player or Kodi only gets an address from {app}, never your provider's.") }],
+        ['IPTV_MAX_STREAMS', { ph: '1', soft: true, hint: t("How many titles your subscription lets you watch at the same time. {app} then refuses a title while that many are playing through it, offers to stop the other one, and does not read the list while something is playing. Empty or 0 = not watched. Only what plays through {app} is counted, not other apps.") }],
       ],
       help: [t('Your provider gives you an “Xtream” login: a server, a username and a password. If you only have an m3u link, they are in the link: the part after username= and password=.'),
         t('{app} reads the list of movies and series from your provider (no live TV) and shows on a title that it is available.'),
@@ -3096,7 +3102,10 @@
           ST.srvEditing = null;
           drawConns();
           toast(t('Saved'));
-          if (svc.test !== false && S.cfg[svc.id]) testService(svc.id);
+          // A setting that changes nothing at the service itself (soft) is no reason to knock on the provider's door.
+          const changed = [...Object.keys(values), ...clear];
+          const soft = changed.length > 0 && changed.every((n) => svc.fields.some(([fn, fo]) => fn === n && fo.soft));
+          if (svc.test !== false && S.cfg[svc.id] && !soft) testService(svc.id);
         } catch (x) {
           err.textContent = x.message;
           submit.disabled = false;
@@ -3814,7 +3823,16 @@
           play.disabled = true;
           try {
             const tt = x.target;
-            const r = await playOnKodi('/api/iptv/play', { kodi: kd.id, type: x.type, tmdb_id: x.tmdb_id, ext_id: it.ext_id, source_id: it.source_id, ...(x.type === 'tv' && tt ? { season: tt.season, episode: tt.episode } : {}) });
+            const body = { kodi: kd.id, type: x.type, tmdb_id: x.tmdb_id, ext_id: it.ext_id, source_id: it.source_id, ...(x.type === 'tv' && tt ? { season: tt.season, episode: tt.episode } : {}) };
+            let r;
+            try {
+              r = await playOnKodi('/api/iptv/play', body);
+            } catch (e) {
+              // The subscription allows one stream at a time and another title is playing: ask first whether that one may be stopped.
+              if (!e.data?.busy) throw e;
+              if (!(await askYesNo({ title: t('IPTV is already in use'), text: e.message, yes: t('Stop it and play this'), no: t('Cancel') }))) return;
+              r = await playOnKodi('/api/iptv/play', { ...body, takeover: true });
+            }
             toast(multi ? t('{label} is playing on {name} (Kodi)', { label: r.label, name: kd.name }) : t('{label} is playing on the TV (Kodi)', { label: r.label }));
           } catch (e) {
             toast(e.message, 'error');

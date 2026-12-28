@@ -333,10 +333,20 @@ If you have an IPTV subscription with an **Xtream** login (a server, a username 
 
 Good to know:
 
-- Many providers allow only **one or two connections at a time**. Close a stream before you start the next. Some players open a stream twice for a moment; then check in the test how many connections you have.
+- Many providers allow only **one or two connections at a time**. Close a stream before you start the next. Some players open a stream twice for a moment; then check in the test how many connections you have. WhatshIT can help with this: see *Not too many streams at once* below.
 - WhatshIT does **not track what you watched via IPTV**. Mark the movie or episode as Watched yourself.
 - The connection is built on the Xtream protocol and tested with a fake provider. If your provider does something odd, look under Sync at what it says and what the titles are called there.
 - The address `/iptv/...` is protected with a signature and works for **24 hours**, but anyone with such an address can see the video in that time (it is deliberately without login, so that Kodi and video players can open it). The address names the source, so an address from one source does not work with another. If you put a proxy with its own login in front of WhatshIT, let `/iptv/` through there without login.
+
+### Not too many streams at once
+
+If your subscription allows only one stream at a time, a second stream breaks the first or shows a black screen. So under Settings, Connections, IPTV, fill in at **Streams at the same time** how many titles your subscription allows at once (usually `1`). Empty or `0` means: do not watch, as before.
+
+- **A second title is refused.** If a title is already playing through WhatshIT and you start another, WhatshIT shows the message *IPTV is already in use* instead of opening the stream at your provider. The same title in two places, or seeking within a title, counts as one.
+- **Play on the TV asks what you want.** If IPTV is in use, the button asks whether the other stream may be stopped. If you say yes, WhatshIT closes that stream, waits a moment for your provider to release the connection and then starts the new one on Kodi.
+- **The list is not read while a stream is playing.** A manual Sync also leaves IPTV alone then (Sync says a stream is playing) and tries again later. This applies to every source, including users' own IPTV, and does not count as an attempt in the limit of once a day.
+- **The limit of WhatshIT.** WhatshIT only sees what plays through WhatshIT. If you watch in another app with the same login at the same time (IPTV Smarters, IBO Player and the like), WhatshIT does not notice. Use a separate login per app for that, or close the other app first. The limit only applies to the provider under Settings; you cannot set it for a user's own IPTV.
+- If a stream passes nothing on for two minutes (for example when paused), WhatshIT closes it itself and the place is free again. A stream that stays open for more than twelve hours no longer counts.
 
 ### Users' own IPTV
 
@@ -507,7 +517,7 @@ On an error the reason is also in the message after the sync. For **TMDB** it sa
 | IPTV: `This is not an m3u list` | The address does not give an m3u file (it does not start with `#EXTM3U`). Open the address in a browser: if there is a web page or an error message, it is the wrong link. |
 | IPTV: `This is not an Xtream server` | The address or port is wrong, or your provider does not use Xtream. Only put the address up to and including the port in the address field, without `/get.php` or whatever follows it. |
 | IPTV: under Sync it says *The provider refuses access* or *too many requests* (HTTP 403 or 429), while your login is right | Your provider is temporarily holding you back because it was asked too often (for example by an earlier, older version of WhatshIT or by testing over and over). Wait until the block is over (often a day; otherwise ask your provider) and leave WhatshIT alone in the meantime: it only tries again a day after the last attempt. After that you can read straight away with **Read list now** under Settings, Connections, IPTV. |
-| IPTV: playing gives `refuses this (HTTP 403)` or the video does not start | Your subscription has expired, or you are already at the number of connections you may have at the same time. Close other streams. If your provider refuses programs it does not know, set `IPTV_USER_AGENT` in `.env` to the name of a known player. |
+| IPTV: playing gives `refuses this (HTTP 403)` or the video does not start | Your subscription has expired, or you are already at the number of connections you may have at the same time. Close other streams, or fill in the number of streams at the same time under Settings, Connections, IPTV, and WhatshIT refuses a second stream itself. If your provider refuses programs it does not know, set `IPTV_USER_AGENT` in `.env` to the name of a known player. |
 | IPTV: a title is there, but WhatshIT does not find it | The name at your provider differs too much from the title at TMDB (another language, or a year that is wrong). WhatshIT searches on the same title and the same year; a different translation is only found through the TMDB number the provider supplies. |
 | `access refused (401)` for Jellyfin | The API key is wrong. Fix it under Settings, Connections. |
 | "changes are still waiting for Plex or Jellyfin" | Writing failed. Usually the server is off or the token is invalid. As soon as that works again, it goes along at the next sync by itself. |

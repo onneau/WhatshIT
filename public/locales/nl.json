@@ -1295,5 +1295,16 @@
   "{v1}: {n} title without a file is not counted in the library": "{v1}: {n} titel zonder bestand telt niet mee in de bibliotheek",
   "{v1}: {n} titles without a file are not counted in the library": "{v1}: {n} titels zonder bestand tellen niet mee in de bibliotheek",
   ". {n} title without a file is not counted: {list}": ". {n} titel zonder bestand telt niet mee: {list}",
-  ". {n} titles without a file are not counted: {list}": ". {n} titels zonder bestand tellen niet mee: {list}"
+  ". {n} titles without a file are not counted: {list}": ". {n} titels zonder bestand tellen niet mee: {list}",
+  "How many titles your subscription lets you watch at the same time. {app} then refuses a title while that many are playing through it, offers to stop the other one, and does not read the list while something is playing. Empty or 0 = not watched. Only what plays through {app} is counted, not other apps.": "Hoeveel titels je abonnement tegelijk laat kijken. {app} weigert dan een titel zolang er zoveel lopen, biedt aan de andere te stoppen en leest de lijst niet terwijl er iets speelt. Leeg of 0 = niet bewaken. Alleen wat via {app} speelt telt mee, niet andere apps.",
+  "IPTV is already in use": "IPTV is al in gebruik",
+  "Stop it and play this": "Stoppen en dit afspelen",
+  "Streams at the same time that your IPTV subscription allows": "Streams tegelijk die je IPTV-abonnement toestaat",
+  "A stream is playing, so the list is not read now. It follows later.": "Er speelt een stream, dus de lijst wordt nu niet gelezen. Dat volgt later.",
+  "playing {what}: not started, {n} stream is already playing and the subscription allows only {n}": "afspelen {what}: niet gestart, er speelt al {n} stream en het abonnement staat er maar {n} toe",
+  "playing {what}: not started, {n} streams are already playing and the subscription allows only {n}": "afspelen {what}: niet gestart, er spelen al {n} streams en het abonnement staat er maar {n} toe",
+  "playing: not started, the number of streams at the same time has been reached": "afspelen: niet gestart, het aantal streams tegelijk is bereikt",
+  "IPTV is already in use: your subscription allows {n} stream at the same time. Stop the other one first.": "IPTV is al in gebruik: je abonnement staat {n} stream tegelijk toe. Stop eerst de andere.",
+  "IPTV is already in use: your subscription allows {n} streams at the same time. Stop one of them first.": "IPTV is al in gebruik: je abonnement staat {n} streams tegelijk toe. Stop er eerst een.",
+  "Another IPTV stream is already playing, and your subscription allows only that one. Stop it and play this one?": "Er speelt al een andere IPTV-stream en je abonnement staat alleen die ene toe. Stoppen en deze afspelen?"
 }

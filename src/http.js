@@ -1,8 +1,10 @@
 import { t } from './i18n.js';
 // Small fetch wrapper with a timeout and proper error objects.
-export function httpError(status, message) {
+// extra: more properties for the error, which the server can pass on to the website (for example busy: true).
+export function httpError(status, message, extra) {
   const e = new Error(message);
   e.status = status;
+  if (extra) Object.assign(e, extra);
   return e;
 }
 

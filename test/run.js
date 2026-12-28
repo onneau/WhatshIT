@@ -2765,6 +2765,122 @@ try {
     }
   });
 
+  await step('IPTV: not too many streams at once, asking before stopping another one, and no reading of the list while a stream plays', async () => {
+    const b = await startApp({ ...IPTV_ENV, ...KODI_ENV, IPTV_MAX_STREAMS: '1' });
+    const wait = (ms) => new Promise((rr) => setTimeout(rr, ms));
+    const until = async (fn, what) => {
+      for (let i = 0; i < 100 && !fn(); i++) await wait(50);
+      assert.ok(fn(), what);
+    };
+    const open = [];
+    const play = async (url, init = {}) => {
+      const ctrl = new AbortController();
+      open.push(ctrl);
+      const res = await fetch(url, { ...init, signal: ctrl.signal });
+      return { res, ctrl };
+    };
+    const hits = () => X.calls.filter((c) => c.startsWith('/player_api.php?get_vod_streams')).length;
+    try {
+      await b.post('/api/sync', { sources: ['iptv'] });
+      await waitSync(b);
+      const me = b.as((await b.get('/api/users')).data.users[0].id);
+      const items = (await me.get('/api/sources/movie/603')).data.iptv.items;
+      const url1 = b.base + items.find((i) => i.ext_id === 501).stream;
+      const url2 = b.base + items.find((i) => i.ext_id === 504).stream;
+      const url3 = b.base + (await me.get('/api/sources/tv/1399')).data.iptv.items[0].stream;
+      X.endless = true;
+      X.endlessOpen = 0;
+
+      // The first title plays. Another title is refused at once, without asking the provider anything.
+      const first = await play(url1);
+      assert.equal(first.res.status, 200);
+      await until(() => X.endlessOpen === 1, 'the provider has the first stream');
+      const asked = X.streams.length;
+      const refused = await fetch(url2);
+      assert.equal(refused.status, 409);
+      assert.match(await refused.text(), /IPTV is already in use: your subscription allows 1 stream at the same time/);
+      assert.equal(X.streams.length, asked, 'the provider was not asked for the second title');
+
+      // The same title again (a player that seeks or reads the end of the file) is the same playback. A HEAD request does not play anything.
+      const seek = await play(url1, { headers: { Range: 'bytes=100-' } });
+      assert.equal(seek.res.status, 200);
+      seek.ctrl.abort();
+      X.endless = false; // the endless fake provider does not answer a HEAD request
+      assert.equal((await fetch(url2, { method: 'HEAD' })).status, 200, 'probing with HEAD is not a stream');
+      X.endless = true;
+      await until(() => X.endlessOpen === 1, 'only the first stream is still open');
+
+      // The log tells that it happened, and never which title.
+      const lines = (await b.get('/api/log?area=iptv&level=debug')).data.entries.map((e) => e.message).join('\n');
+      assert.match(lines, /not started, 1 stream is already playing and the subscription allows only 1/);
+      assert.ok(!lines.includes('603') && !lines.includes('Matrix'), 'no title in the log');
+
+      // Play on the TV: asks first. With takeover the other stream is closed and Kodi starts the new one.
+      K.opens.length = 0;
+      let r = await me.post('/api/iptv/play', { type: 'movie', tmdb_id: 603, ext_id: 504 });
+      assert.equal(r.status, 409, JSON.stringify(r.data));
+      assert.equal(r.data.busy, true);
+      assert.match(r.data.error, /Stop it and play this one\?/);
+      assert.equal(K.opens.length, 0, 'Kodi was not asked to play anything yet');
+      assert.equal(X.endlessOpen, 1, 'the stream that was playing is still playing');
+      r = await me.post('/api/iptv/play', { type: 'movie', tmdb_id: 603, ext_id: 504, takeover: true });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.match(K.opens.at(-1).item.file, /\/iptv\/0\/movie\/504\.mkv\?e=\d+&t=/);
+      await until(() => X.endlessOpen === 0, 'the old stream was closed at the provider');
+      const gone = await first.res.body.getReader().read().then((x) => x.done, () => true);
+      assert.ok(gone, 'the player of the old stream gets no more data');
+      // Without anything playing there is nothing to ask.
+      K.opens.length = 0;
+      r = await me.post('/api/iptv/play', { type: 'movie', tmdb_id: 603, ext_id: 501 });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal(K.opens.length, 1);
+
+      // No reading of the list while a stream plays (also when asked for on purpose), and no attempt noted: afterwards it simply follows.
+      const second = await play(url2);
+      assert.equal(second.res.status, 200);
+      await until(() => X.endlessOpen === 1, 'the second stream plays');
+      ageIptv(b, 2 * 3600e3);
+      const n = hits();
+      await b.post('/api/sync', { sources: ['iptv'] });
+      let s = await waitSync(b);
+      assert.equal(hits(), n, 'the list was not read');
+      assert.match(s.sources.iptv.message, /A stream is playing, so the list is not read now/);
+      second.ctrl.abort();
+      await until(() => X.endlessOpen === 0, 'the stream is closed');
+      await b.post('/api/sync', { sources: ['iptv'] });
+      s = await waitSync(b);
+      assert.equal(hits(), n + 1, 'after the stream the list is read');
+      assert.equal(s.sources.iptv.ok, true, JSON.stringify(s.sources.iptv));
+
+      // Changing the number does not count as another provider (the list stays) and takes effect at once: 2 at a time, then 0 = not watched.
+      const view = (await b.get('/api/server-settings')).data;
+      assert.equal(field(view, 'IPTV_MAX_STREAMS').value, '1');
+      assert.equal((await put(b, { IPTV_MAX_STREAMS: '2' })).status, 200);
+      assert.ok((await me.get('/api/sources/movie/603')).data.iptv.items.length > 0, 'the list is still there');
+      assert.equal(hits(), n + 1, 'and was not read again');
+      const a = await play(url1);
+      const c = await play(url2);
+      assert.deepEqual([a.res.status, c.res.status], [200, 200], 'two at a time are allowed');
+      const third = await fetch(url3);
+      assert.equal(third.status, 409);
+      assert.match(await third.text(), /allows 2 streams at the same time/);
+      a.ctrl.abort();
+      c.ctrl.abort();
+      await until(() => X.endlessOpen === 0, 'all closed');
+      assert.equal((await put(b, { IPTV_MAX_STREAMS: '0' })).status, 200);
+      const d = await play(url1);
+      const e = await play(url2);
+      const f = await play(url3);
+      assert.deepEqual([d.res.status, e.res.status, f.res.status], [200, 200, 200], '0 = not watched');
+      assert.equal((await put(b, { IPTV_MAX_STREAMS: 'veel' })).status, 400, 'only a number');
+    } finally {
+      X.endless = false;
+      for (const c of open) c.abort();
+      await wait(100);
+      await b.stop();
+    }
+  });
+
   await step('Kodi: the watcher looks often enough, gives up if nothing starts, and one at a time', async () => {
     const { createKodiWatch } = await import(`${root}/src/kodiwatch.js`);
     const mk = (players, extra = {}) => {
