@@ -259,7 +259,21 @@ export function createJellyfin(conf) {
         noFile.push(m.Name || m.Id);
         return false;
       };
-      return { movies: movies.filter(real).map(entry), shows: shows.filter(real).map(entry), noFile };
+      // A series folder that Sonarr made (with only a tvshow.nfo in it) is a series for Jellyfin, but not a real one: it has no episode as a
+      // file. Which series have at least one is read from the episodes that are not virtual. If that cannot be read (an error), every series
+      // counts, as before.
+      let withEpisodes = null;
+      try {
+        const ids = new Set();
+        for (const e of await items(uid, { IncludeItemTypes: 'Episode', IsVirtualItem: 'false', Fields: '' })) if (e.SeriesId) ids.add(e.SeriesId);
+        withEpisodes = ids;
+      } catch { /* every series counts */ }
+      const hasEpisode = (m) => {
+        if (!withEpisodes || withEpisodes.has(m.Id)) return true;
+        noFile.push(m.Name || m.Id);
+        return false;
+      };
+      return { movies: movies.filter(real).map(entry), shows: shows.filter(real).filter(hasEpisode).map(entry), noFile };
     },
 
     async fetchUser(userId, progress = () => {}) {

@@ -20,8 +20,22 @@ export function guess(pos, runtime) {
   return m >= 1 ? m : null;
 }
 
+// Was it played to the end? Only when the player was sent the file up to its end (pos.end) and the viewing lasted long enough for that to be
+// real: at least half of the running time from where it started (a download of the whole file in five minutes is no viewing). A player that
+// seeks to the end to read the index does not count either: pos.end then does not hold (see noteClose in iptv.js). Without a running time
+// it takes twenty minutes. unit is the length of a minute (only a test makes it shorter), minWatch the least that ever counts.
+export function finishedWatching(pos, runtime, ms, { unit = MIN, minWatch = 3 * MIN } = {}) {
+  if (!pos?.end || !(pos.total > 0)) return false;
+  const left = runtime > 0 ? runtime * (1 - (pos.start || 0) / pos.total) * unit : null;
+  const need = left == null ? 20 * unit : Math.max(minWatch, left * 0.5);
+  return ms >= need;
+}
+
 export function createIptvWatch({
   iptv,
+  finish = async () => {}, // (userId, item): mark it as watched; a stream that was played to the end needs no question
+  unit = MIN,
+  minWatch = 3 * MIN,
   now = Date.now,
   grace = 90e3, // a player that stops asks again right away when it seeks: wait a moment before calling it stopped
   cutGrace = 20 * MIN, // the provider cut the connection (paused for two minutes): the player may well come back
@@ -31,6 +45,72 @@ export function createIptvWatch({
 } = {}) {
   const byUser = new Map(); // user id -> [{ id, type, tmdb_id, season, episode, label, src, kind, num, at }]
   const same = (a, b) => a.type === b.type && a.tmdb_id === b.tmdb_id && a.season === b.season && a.episode === b.episode;
+
+  const marked = new Map(); // user id -> [{ type, tmdb_id, season, episode, label }] marked by itself, until the website has said it
+
+  // Looks at what is pending for one user: what stopped (to ask), what is played to the end (to mark), what is still going on (to wait for).
+  function scan(userId) {
+    const t = now();
+    const keep = [];
+    const ask = [];
+    let waiting = 0;
+    for (const s of byUser.get(userId) || []) {
+      if (t - s.at > ttl) continue;
+      if (s.finishing) { // being marked right now
+        waiting++;
+        keep.push(s);
+        continue;
+      }
+      const a = iptv.activity(s.src, s.kind, s.num);
+      // Not started yet: nothing seen, or only an earlier viewing (the player may be a moment faster than the note that it was started).
+      if (!a || a.lastOpen < s.at - 15e3 || (a.closed !== null && a.closed < s.at)) {
+        if (t - s.at > startWait) continue; // never started
+        waiting++;
+        keep.push(s);
+        continue;
+      }
+      if (a.live || a.closed === null) {
+        waiting++;
+        keep.push(s);
+        continue;
+      }
+      const ms = a.closed - Math.max(a.opened, s.at);
+      if (ms < minMs) continue; // nothing watched
+      // A provider that cuts the connection after the last byte is no reason to wait long: the file was done.
+      if (t - a.closed < (a.cut && !a.pos?.end ? cutGrace : grace)) {
+        waiting++;
+        keep.push(s);
+        continue;
+      }
+      if (!s.failed && finishedWatching(a.pos, s.runtime, ms, { unit, minWatch })) {
+        s.finishing = true;
+        waiting++;
+        keep.push(s);
+        Promise.resolve()
+          .then(() => finish(userId, { type: s.type, tmdb_id: s.tmdb_id, season: s.season, episode: s.episode, label: s.label }))
+          .then(
+            () => {
+              const list = (byUser.get(userId) || []).filter((x) => x !== s);
+              if (list.length) byUser.set(userId, list);
+              else byUser.delete(userId);
+              const notes = marked.get(userId) || [];
+              notes.push({ type: s.type, tmdb_id: s.tmdb_id, season: s.season, episode: s.episode, label: s.label });
+              marked.set(userId, notes.slice(-10));
+            },
+            () => { // it did not work (database, or the title cannot be found): then it is asked after all
+              s.finishing = false;
+              s.failed = true;
+            },
+          );
+        continue;
+      }
+      keep.push(s);
+      ask.push({ id: s.id, type: s.type, tmdb_id: s.tmdb_id, season: s.season, episode: s.episode, label: s.label, minutes: Math.max(1, Math.round(ms / MIN)), estimate: guess(a.pos, s.runtime) });
+    }
+    if (keep.length) byUser.set(userId, keep);
+    else byUser.delete(userId);
+    return { ask, waiting };
+  }
 
   return {
     // plan: what iptvPlan() in sources.js returns (source, type, id, season, episode, label, playing: [kind, number]).
@@ -54,41 +134,23 @@ export function createIptvWatch({
       return s.id;
     },
 
-    // { ask, waiting }: ask = streams that stopped and have not been answered; waiting = streams that are still running or may still
-    // start (the website keeps looking as long as this is more than 0).
+    // { ask, waiting, marked }: ask = streams that stopped and have not been answered; waiting = streams that are still running or may still
+    // start (the website keeps looking as long as this is more than 0); marked = what was marked as watched by itself, because the player
+    // played it to the end (only there when there is something; the website says so once).
     poll(userId) {
-      const t = now();
-      const keep = [];
-      const ask = [];
-      let waiting = 0;
-      for (const s of byUser.get(userId) || []) {
-        if (t - s.at > ttl) continue;
-        const a = iptv.activity(s.src, s.kind, s.num);
-        // Not started yet: nothing seen, or only an earlier viewing (the player may be a moment faster than the note that it was started).
-        if (!a || a.lastOpen < s.at - 15e3 || (a.closed !== null && a.closed < s.at)) {
-          if (t - s.at > startWait) continue; // never started
-          waiting++;
-          keep.push(s);
-          continue;
-        }
-        if (a.live || a.closed === null) {
-          waiting++;
-          keep.push(s);
-          continue;
-        }
-        const ms = a.closed - Math.max(a.opened, s.at);
-        if (ms < minMs) continue; // nothing watched
-        if (t - a.closed < (a.cut ? cutGrace : grace)) {
-          waiting++;
-          keep.push(s);
-          continue;
-        }
-        keep.push(s);
-        ask.push({ id: s.id, type: s.type, tmdb_id: s.tmdb_id, season: s.season, episode: s.episode, label: s.label, minutes: Math.max(1, Math.round(ms / MIN)), estimate: guess(a.pos, s.runtime) });
+      const r = scan(userId);
+      const out = { ask: r.ask, waiting: r.waiting };
+      const notes = marked.get(userId);
+      if (notes?.length) {
+        out.marked = notes.splice(0);
+        marked.delete(userId);
       }
-      if (keep.length) byUser.set(userId, keep);
-      else byUser.delete(userId);
-      return { ask, waiting };
+      return out;
+    },
+
+    // The same for everybody, now and then: a title that was played to the end is marked as watched also when nobody has the website open.
+    sweep() {
+      for (const userId of [...byUser.keys()]) scan(userId);
     },
 
     // The question was answered (or put aside): forget it.

@@ -134,6 +134,8 @@ const fullEnv = {
 let passed = 0;
 const failed = [];
 async function step(name, fn) {
+  // ONLY=text runs just the steps with that text in their name (handy while working on one thing; steps that build on an earlier one fail then).
+  if (process.env.ONLY && !name.toLowerCase().includes(process.env.ONLY.toLowerCase())) return;
   try {
     await fn();
     passed++;
@@ -1842,6 +1844,14 @@ try {
       assert.match(s.sources.jellyfin.message, /1 title without a file is not counted: "Game of Thrones"/);
       assert.deepEqual(await tvIn(jelly), [], 'a virtual Jellyfin series (only announced, no file) is not there');
 
+      // A series folder that Sonarr made (only a tvshow.nfo): Jellyfin has the series, but not one episode as a file.
+      S.jfVirtual = false;
+      S.jfEmptySeries = true;
+      s = await run(jelly);
+      assert.match(s.sources.jellyfin.message, /1 title without a file is not counted: "Game of Thrones"/);
+      assert.deepEqual(await tvIn(jelly), [], 'a Jellyfin series without a real episode is not there');
+      S.jfEmptySeries = false;
+
       S.plexLeafCount = 8;
       S.jfVirtual = false;
       await run(plex);
@@ -1851,6 +1861,7 @@ try {
     } finally {
       delete S.plexLeafCount;
       delete S.jfVirtual;
+      delete S.jfEmptySeries;
       await plex.stop();
       await jelly.stop();
     }
@@ -3026,6 +3037,134 @@ try {
       q = await look();
       assert.equal(q.ask.length, 1, JSON.stringify(q));
       assert.ok(q.ask[0].estimate >= 1 && q.ask[0].estimate <= 2, `capped by the time it was open, not 136: ${q.ask[0].estimate}`);
+    } finally {
+      X.hold = 0;
+      await b.stop();
+    }
+  });
+
+  await step('IPTV: a stream that is played to the end is marked as Watched by itself, and the old resume point of Kodi is gone', async () => {
+    const { createIptvWatch, finishedWatching } = await import('../src/iptvwatch.js');
+    // The decision itself: read to the end of the file and long enough (at least half of what was left of the running time).
+    const min = 60e3;
+    assert.equal(finishedWatching({ start: 0, total: 1000, end: true }, 136, 70 * min), true);
+    assert.equal(finishedWatching({ start: 0, total: 1000, end: true }, 136, 60 * min), false, 'less than half of 136 minutes');
+    assert.equal(finishedWatching({ start: 0, total: 1000, end: true }, 136, 5 * min), false, 'a whole file in five minutes was not watched');
+    assert.equal(finishedWatching({ start: 800, total: 1000, end: true }, 136, 15 * min), true, 'started at 80%: half of the 27 minutes that were left');
+    assert.equal(finishedWatching({ start: 0, total: 1000, end: false }, 136, 200 * min), false, 'not read to the end: ask');
+    assert.equal(finishedWatching(null, 136, 200 * min), false);
+    assert.equal(finishedWatching({ start: 0, total: 1000, end: true }, null, 19 * min), false, 'no running time known: twenty minutes');
+    assert.equal(finishedWatching({ start: 0, total: 1000, end: true }, null, 21 * min), true);
+
+    // With a fake provider side: who is marked, who is asked, and what if marking does not work.
+    let clock = 1_000_000;
+    const act = {};
+    const fake = { activity: (src, kind, num) => act[`${kind}:${num}`] || null };
+    const marks = [];
+    let broken = false;
+    const w = createIptvWatch({
+      iptv: fake,
+      now: () => clock,
+      finish: async (userId, it) => {
+        if (broken) throw new Error('database');
+        marks.push([userId, it.type, it.tmdb_id, it.label]);
+      },
+    });
+    const plan = (id, runtime) => ({ type: 'movie', id, label: `Film ${id}`, src: { id: 0 }, playing: ['movie', id], runtime });
+    const played = (id, pos, minutes, extra = {}) => {
+      act[`movie:${id}`] = { live: false, opened: clock + 1, lastOpen: clock + 1, closed: clock + 1 + minutes * min, cut: false, pos, ...extra };
+    };
+    for (const n of [10, 11, 12, 13, 15]) w.start(1, plan(n, 100));
+    clock += 5;
+    played(10, { offset: 1000, total: 1000, start: 0, end: true, plain: false, wall: 60 * min }, 60); // to the end, an hour of 100 minutes
+    played(11, { offset: 500, total: 1000, start: 0, end: false, plain: false, wall: 60 * min }, 60); // stopped halfway
+    played(12, { offset: 1000, total: 1000, start: 0, end: true, plain: true, wall: 60 * min }, 60, { cut: true }); // the provider cut it after the last byte
+    played(13, { offset: 1000, total: 1000, start: 0, end: true, plain: false, wall: 3 * min }, 3); // everything within three minutes
+    played(15, { offset: 500, total: 1000, start: 0, end: false, plain: false, wall: 60 * min }, 60, { cut: true }); // cut halfway: the player may come back
+    clock += 63 * min;
+    let r = w.poll(1);
+    assert.deepEqual(r.ask.map((x) => x.tmdb_id).sort(), [11, 13], 'what stopped halfway, or was too fast to be watched, is asked');
+    assert.equal(r.waiting, 3, 'the two that are being marked and the one that was cut halfway');
+    await new Promise((rr) => setTimeout(rr, 20));
+    assert.deepEqual(marks.map((x) => x[2]).sort(), [10, 12], 'to the end: marked; also when the provider cut it after the last byte');
+    r = w.poll(1);
+    assert.deepEqual(r.marked.map((x) => x.label).sort(), ['Film 10', 'Film 12'], 'the website hears it once');
+    assert.equal(w.poll(1).marked, undefined);
+    assert.deepEqual(w.poll(1).ask.map((x) => x.tmdb_id).sort(), [11, 13], 'they are no longer pending');
+    clock += 20 * min;
+    assert.deepEqual(w.poll(1).ask.map((x) => x.tmdb_id).sort(), [11, 13, 15], 'cut halfway: asked after the long wait');
+    // Nobody has the website open: the sweep marks it.
+    w.start(1, plan(16, 100));
+    clock += 5;
+    played(16, { offset: 1000, total: 1000, start: 0, end: true, plain: false, wall: 60 * min }, 60);
+    clock += 63 * min;
+    w.sweep();
+    await new Promise((rr) => setTimeout(rr, 20));
+    assert.deepEqual(marks.map((x) => x[2]).sort(), [10, 12, 16], 'the sweep marked it');
+    assert.deepEqual(w.poll(1).marked.map((x) => x.label), ['Film 16'], 'also what the sweep marked is told');
+
+    // Marking does not work (database): then it is asked, as before.
+    broken = true;
+    w.start(1, plan(14, 100));
+    clock += 5;
+    played(14, { offset: 1000, total: 1000, start: 0, end: true, plain: false, wall: 60 * min }, 60);
+    clock += 63 * min;
+    w.sweep();
+    await new Promise((rr) => setTimeout(rr, 20));
+    r = w.poll(1);
+    assert.ok(r.ask.some((x) => x.tmdb_id === 14), 'asked after all');
+    assert.equal(r.marked, undefined);
+
+    // And for real: the whole way through the app, with Kodi holding an old resume point that must not come back.
+    const b = await startApp({ ...IPTV_ENV, ...KODI_ENV, IPTV_WATCH_TEST_MS: '300' });
+    const wait = (ms) => new Promise((rr) => setTimeout(rr, ms));
+    const Kd = S.kodi;
+    try {
+      await b.post('/api/sync', {});
+      await waitSync(b);
+      const me = b.as((await b.get('/api/users')).data.users[0].id);
+      const items = (await me.get('/api/sources/movie/603')).data.iptv.items;
+      const url501 = b.base + items.find((i) => i.ext_id === 501).stream;
+      const url504 = b.base + items.find((i) => i.ext_id === 504).stream;
+      const look = async () => (await me.get('/api/iptv/watch')).data;
+      // Kodi has a resume point (42 minutes), as after watching it in Kodi earlier.
+      assert.equal((await me.post('/api/watched', { type: 'movie', tmdb_id: 603, watched: false })).status, 200);
+      assert.equal((await me.post('/api/progress', { type: 'movie', tmdb_id: 603, position_seconds: 42 * 60 })).status, 200);
+      assert.equal(Kd.movies[1].resume.position, 2520);
+      assert.equal(Kd.movies[1].playcount, 0);
+
+      // Played halfway and stopped: not marked, asked.
+      assert.equal((await me.post('/api/iptv/watch', { type: 'movie', tmdb_id: 603, ext_id: 504 })).status, 200);
+      X.hold = 450;
+      await (await fetch(url504, { headers: { Range: 'bytes=0-499' } })).arrayBuffer();
+      await wait(700);
+      let q = await look();
+      assert.equal(q.ask.length, 1, JSON.stringify(q));
+      assert.equal(q.marked, undefined);
+      assert.equal((await me.get('/api/title/movie/603')).data.state.status, 'partial', 'still not watched');
+      await me.post('/api/iptv/watch/done', { id: q.ask[0].id });
+
+      // Played to the end, long enough: Watched, the resume point is gone at Kodi and in the app, and no question.
+      assert.equal((await me.post('/api/iptv/watch', { type: 'movie', tmdb_id: 603, ext_id: 501 })).status, 200);
+      X.hold = 800; // a viewing that lasts: in this test a minute is 10 ms, so half of 136 minutes is 680 ms
+      await (await fetch(url501, { headers: { Range: 'bytes=0-' } })).arrayBuffer();
+      await wait(900);
+      q = await look();
+      assert.deepEqual(q.ask, [], 'no question');
+      assert.deepEqual((q.marked || []).map((x) => x.label), ['The Matrix'], JSON.stringify(q));
+      assert.equal((await look()).marked, undefined, 'said once');
+      const st = (await me.get('/api/title/movie/603')).data.state;
+      assert.equal(st.status, 'seen');
+      assert.equal(st.resume, null);
+      assert.equal(Kd.movies[1].playcount, 1, 'Kodi has it as watched');
+      assert.deepEqual(Kd.movies[1].resume, { position: 0, total: 0 }, 'and the old resume point of Kodi is gone');
+      // A sync does not bring the old point back.
+      await b.post('/api/sync', {});
+      await waitSync(b);
+      const st2 = (await me.get('/api/title/movie/603')).data.state;
+      assert.equal(st2.status, 'seen');
+      assert.equal(st2.resume, null);
+      assert.deepEqual(Kd.movies[1].resume, { position: 0, total: 0 });
     } finally {
       X.hold = 0;
       await b.stop();

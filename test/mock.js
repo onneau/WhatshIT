@@ -434,6 +434,8 @@ export async function startMocks() {
       } else {
         const type = q('IncludeItemTypes');
         items = type === 'Movie' ? JF_MOVIES.map((d) => movie(d, uid)) : type === 'Series' ? [series(uid)] : type === 'Episode' ? JF_EPS.map((d) => ep(d, uid)) : [];
+        // A series folder without a single episode as a file (only a tvshow.nfo): the series is there, the real episodes are not.
+        if (type === 'Episode' && q('IsVirtualItem') === 'false' && state.jfEmptySeries) items = [];
         const f = q('Filters');
         if (f === 'IsPlayed') items = items.filter((x) => x.UserData.Played);
         if (f === 'IsResumable') items = items.filter((x) => !x.UserData.Played && x.UserData.PlaybackPositionTicks > 0);

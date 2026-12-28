@@ -75,10 +75,13 @@ const jellyfin = createJellyfin(cfg.jellyfin);
 const kodis = Object.fromEntries(KODI_IDS.map((id) => [id, createKodi(cfg[id])]));
 const iptv = createIptv({ db, conf: cfg.iptv, enabled, log });
 // Afterwards: was it watched to the end? (Only for testing: waiting times in milliseconds.)
+const WATCH_TEST_MS = Number(process.env.IPTV_WATCH_TEST_MS) || 0;
 const iptvWatch = createIptvWatch({
   iptv,
-  ...(process.env.IPTV_WATCH_TEST_MS
-    ? { grace: Number(process.env.IPTV_WATCH_TEST_MS), cutGrace: Number(process.env.IPTV_WATCH_TEST_MS) * 4, minMs: Number(process.env.IPTV_WATCH_TEST_MS), startWait: 60e3 }
+  // Played to the end: it is Watched, no question needed (watch is made a little further on; this runs long after that).
+  finish: (userId, it) => watch.set({ userId, type: it.type, id: it.tmdb_id, season: it.season ?? null, episode: it.episode ?? null, watched: true }),
+  ...(WATCH_TEST_MS
+    ? { grace: WATCH_TEST_MS, cutGrace: WATCH_TEST_MS * 4, minMs: WATCH_TEST_MS, startWait: 60e3, unit: WATCH_TEST_MS / 30, minWatch: WATCH_TEST_MS }
     : {}),
 });
 const appDist = createAppDist({ dir: cfg.appDistDir || path.join(ROOT, 'dist') });
@@ -1451,6 +1454,8 @@ server.listen(cfg.port, () => {
   // Changes that did not reach Plex or Jellyfin last time, try again now.
   writeback.flush().catch(() => {});
   sync.start();
+  // A stream that was played to the end is marked as Watched also when nobody has the website open.
+  setInterval(() => { try { iptvWatch.sweep(); } catch { /* the next round tries again */ } }, WATCH_TEST_MS ? 200 : 20e3).unref();
   // Lists that follow a link of someone else: look now and then whether something changed (not when automatic syncing is switched off).
   if (cfg.syncMinutes > 0) {
     setTimeout(() => shareLinks.refreshAll().catch(() => {}), 90e3).unref();

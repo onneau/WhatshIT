@@ -4737,6 +4737,11 @@
       IW.timer = setTimeout(iptvWatchCheck, 30000); // no connection: try again later
       return;
     }
+    // Played to the end: the server has marked it as Watched itself, no question needed.
+    if (r.marked?.length) {
+      for (const m of r.marked) toast(t('{label} is marked as watched', { label: m.label }));
+      refreshCounts?.();
+    }
     if (r.ask?.length) {
       IW.busy = true;
       try {
