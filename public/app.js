@@ -4715,7 +4715,7 @@
     }
   }
   // The app calls this when VLC has been closed (and the page is there to hear it); otherwise the page asks itself on starting and on returning.
-  window.kijklijstVlcResult = () => { vlcResultCheck(); };
+  window.whatshitVlcResult = () => { vlcResultCheck(); };
 
   /* ------------------ IPTV: afterwards ask whether it was watched to the end ------------------ */
 
