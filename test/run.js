@@ -45,7 +45,7 @@ async function startApp(env, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-te
   const child = spawn(process.execPath, ['server.js'], {
     cwd: root,
     env: {
-      ...process.env, NODE_NO_WARNINGS: '1', PORT: String(port), DATA_DIR: dir, SYNC_INTERVAL_MINUTES: '0', ...TEST_BRAND,
+      ...process.env, NODE_NO_WARNINGS: '1', PORT: String(port), DATA_DIR: dir, SYNC_INTERVAL_MINUTES: '0', IPTV_SCHEDULE_TICK_MS: '3600000', ...TEST_BRAND,
       REGIONS: 'NL,GB,US', TMDB_LANGUAGE: 'nl-NL', // the fake TMDB answers in two languages: titles in Dutch, English as the fallback
       TMDB_BASE_URL: mocks.urls.tmdb, DEFAULT_USER: 'Onno', ...env,
     },
@@ -2718,8 +2718,8 @@ try {
       src = (await me.get('/api/sources/tv/1399?season=3&episode=1')).data;
       assert.deepEqual([src.iptv.items[0].exact, src.iptv.items[0].stream], [false, null], 'the provider does not have that episode');
 
-      // Syncing again within six hours does not read anything again. Pressing Sync yourself does, but only if the list was not just fetched
-      // (otherwise you wait a few minutes for nothing every time).
+      // The Sync button never reads the list: not just after reading, and not a day later either. The list is read once a day at a fixed time
+      // (see the step about the daily update) and by whoever asks for IPTV on purpose (the Update button in Settings).
       const hits = () => X.calls.filter((c) => c.startsWith('/player_api.php?get_vod_streams')).length;
       let n = hits();
       await b.post('/api/sync', { sources: ['watch'] });
@@ -2727,21 +2727,17 @@ try {
       assert.equal(hits(), n, 'synchronising another source does not touch the IPTV list');
       await b.post('/api/sync', {});
       s = await waitSync(b);
-      assert.equal(hits(), n, 'a manual sync leaves a list that is a few minutes old');
-      assert.match(s.sources.iptv.message, /checked at most once a day/);
-      assert.equal(s.sources.iptv.ok, true);
-      // A list that is a few hours old also stays: every provider is read at most once a day, by a scheduled sync and by Sync now alike.
-      ageIptv(b, 20 * 3600e3);
+      assert.equal(hits(), n, 'Sync now does not read the IPTV list');
+      ageIptv(b, 25 * 3600e3);
       await b.post('/api/sync', {});
       s = await waitSync(b);
-      assert.equal(hits(), n, 'twenty hours after the previous attempt an ordinary sync does not look again yet');
-      ageIptv(b, 5 * 3600e3);
-      await b.post('/api/sync', {});
+      assert.equal(hits(), n, 'a day later Sync now still leaves IPTV alone');
+      // Whoever asks only for IPTV on purpose (the button in Settings) reads it, but then not again within half an hour.
+      await b.post('/api/sync', { sources: ['iptv'] });
       s = await waitSync(b);
-      assert.ok(hits() > n, 'after a day a sync reads the list again');
+      assert.ok(hits() > n, 'the Update button reads the list');
       assert.equal(s.sources.iptv.ok, true);
       n = hits();
-      // Whoever asks only for IPTV on purpose (the button in Settings) reads sooner, but not within half an hour of the previous attempt.
       await b.post('/api/sync', { sources: ['iptv'] });
       s = await waitSync(b);
       assert.equal(hits(), n, 'just read: asking on purpose does not read again either');
@@ -3208,6 +3204,8 @@ try {
     try {
       await b.post('/api/sync', {});
       await waitSync(b);
+      await b.post('/api/sync', { sources: ['iptv'] });
+      await waitSync(b);
       const me = b.as((await b.get('/api/users')).data.users[0].id);
       const items = (await me.get('/api/sources/movie/603')).data.iptv.items;
       const url501 = b.base + items.find((i) => i.ext_id === 501).stream;
@@ -3632,7 +3630,7 @@ try {
     }
   });
 
-  await step('IPTV: a provider is read at most once a day, also after a refusal, and that stays so after a restart of the sync bookkeeping', async () => {
+  await step('IPTV: a refusal is one attempt without fallback, Sync leaves the provider alone, and asking on purpose waits half an hour, also after a restart of the bookkeeping', async () => {
     const b = await startApp(IPTV_ENV);
     const peek = new DatabaseSync(path.join(b.dir, DB_FILE));
     const attempt = () => peek.prepare('SELECT attempted_at, ok, message FROM iptv_attempts WHERE source_id = 0').get();
@@ -3654,23 +3652,23 @@ try {
       }
       assert.equal(X.calls.length, n, 'three syncs after a refusal: not a single new request at the provider');
       assert.equal(s.sources.iptv.ok, false, 'the message keeps saying that it did not succeed');
-      assert.match(s.sources.iptv.message, /Last attempt on .* failed: .*refuses access.*only after /);
+      assert.match(s.sources.iptv.message, /refuses access/);
       // Asking only for IPTV on purpose, right after, also does nothing.
       await b.post('/api/sync', { sources: ['iptv'] });
       s = await waitSync(b);
       assert.equal(X.calls.length, n);
       assert.match(s.sources.iptv.message, /not before/);
 
-      // 23 hours later: still not. After more than a day: one new attempt.
-      ageIptv(b, 23 * 3600e3);
+      // Sync never reads IPTV, however old the last attempt is.
+      ageIptv(b, 25 * 3600e3);
       await b.post('/api/sync', {});
       await waitSync(b);
-      assert.equal(X.calls.length, n, 'after 23 hours not yet');
-      ageIptv(b, 2 * 3600e3);
+      assert.equal(X.calls.length, n, 'a day later Sync still leaves the provider alone');
+      // On purpose (the Update button) it does, now that the provider answers again.
       X.whole = 'ok';
-      await b.post('/api/sync', {});
+      await b.post('/api/sync', { sources: ['iptv'] });
       s = await waitSync(b);
-      assert.ok(X.calls.length > n, 'after a day a sync tries again');
+      assert.ok(X.calls.length > n, 'asking on purpose reads again');
       assert.equal(s.sources.iptv.ok, true, JSON.stringify(s.sources.iptv));
       assert.equal(attempt().ok, 1);
 
@@ -3678,10 +3676,10 @@ try {
       // start with a new round at the provider.
       peek.prepare('DELETE FROM iptv_attempts').run();
       const m = X.calls.length;
-      await b.post('/api/sync', {});
+      await b.post('/api/sync', { sources: ['iptv'] });
       s = await waitSync(b);
       assert.equal(X.calls.length, m, 'without bookkeeping the last sync counts as an attempt');
-      assert.match(s.sources.iptv.message, /at most once a day/);
+      assert.match(s.sources.iptv.message, /Just read: wait until/);
 
       // Another login is a new provider: it is read once right away, even right after an attempt with the previous one.
       let r = await put(b, { IPTV_PASSWORD: 'wrong-password' });
@@ -3696,6 +3694,210 @@ try {
     } finally {
       peek.close();
       X.whole = 'ok';
+      await b.stop();
+    }
+  });
+
+  await step('IPTV: the list is read once a day at the set time, a missed time is made up, and a list read since then is left alone', async () => {
+    const hhmm = (offMin) => {
+      const d = new Date(Date.now() + offMin * 60e3);
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    };
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    const hits = () => X.calls.filter((c) => c.startsWith('/player_api.php?get_vod_streams')).length;
+    const until = async (fn, ms = 6000) => {
+      for (let i = 0; i < ms / 100; i++) {
+        if (fn()) return true;
+        await pause(100);
+      }
+      return false;
+    };
+    // The time of the daily update is in the future today, so what counts is the one of yesterday.
+    const envAt = hhmm(120);
+    const b = await startApp({ ...IPTV_ENV, IPTV_SCHEDULE_TICK_MS: '150', IPTV_REFRESH_AT: envAt });
+    try {
+      X.whole = 'ok';
+      X.calls.length = 0;
+      // Never read: the first read follows by itself (nobody has to press anything), and only once.
+      assert.ok(await until(() => hits() === 1), 'a provider that was never read is read by the daily update');
+      await pause(1200);
+      assert.equal(hits(), 1, 'once, not on every tick');
+      const sync = (await b.get('/api/sync')).data;
+      assert.equal(sync.iptv_schedule.at, envAt, 'the time is in the status for the administrator');
+      assert.ok(sync.iptv_schedule.next > Date.now() && sync.iptv_schedule.next < Date.now() + 25 * 3600e3);
+      assert.equal(sync.sources.iptv.ok, true);
+
+      // The Sync button never reads IPTV, however long ago the last attempt was; the daily update does, as soon as a time has gone by.
+      ageIptv(b, 25 * 3600e3);
+      assert.ok(await until(() => hits() === 2), 'a day later (the time of yesterday was missed since then) it is read again');
+      await pause(1200);
+      assert.equal(hits(), 2, 'again only once');
+
+      // A new time that has already passed today: a list that was read after it is left alone.
+      let r = await put(b, { IPTV_REFRESH_AT: hhmm(-1) });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      await pause(1200);
+      assert.equal(hits(), 2, 'read after the time: not again');
+      // The same time, but the last attempt was two hours ago (before that time): now it is read.
+      ageIptv(b, 2 * 3600e3);
+      assert.ok(await until(() => hits() === 3), 'a list from before the time is read');
+      await pause(800);
+      assert.equal(hits(), 3);
+
+      // A failed attempt counts as an attempt: not repeated every minute, only the next day.
+      X.whole = 'refused';
+      ageIptv(b, 25 * 3600e3);
+      assert.ok(await until(() => hits() === 4), 'one attempt at the refusing provider');
+      await pause(1500);
+      assert.equal(hits(), 4, 'a refusal is not tried again on the next tick');
+      assert.equal((await b.get('/api/sync')).data.sources.iptv.ok, false);
+      X.whole = 'ok';
+
+      // Not within half an hour of the previous attempt (for instance after pressing the button): the daily update waits for that.
+      ageIptv(b, 25 * 3600e3);
+      await b.post('/api/sync', { sources: ['iptv'] });
+      await waitSync(b);
+      const afterButton = hits();
+      assert.equal(afterButton, 5, 'the button reads');
+      await pause(1200);
+      assert.equal(hits(), afterButton, 'the daily update does not follow it up');
+
+      // The time itself: 9:05 becomes 09:05; nonsense is refused.
+      r = await put(b, { IPTV_REFRESH_AT: '9:05' });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal((await b.get('/api/server-settings')).data.fields.find((f) => f.name === 'IPTV_REFRESH_AT').value, '09:05');
+      assert.equal((await b.get('/api/sync')).data.iptv_schedule.at, '09:05');
+      for (const bad of ['25:00', '16:60', 'noon', '16']) assert.equal((await put(b, { IPTV_REFRESH_AT: bad })).status, 400, bad);
+      // Emptying it: back to what .env says.
+      r = await put(b, {}, ['IPTV_REFRESH_AT']);
+      assert.equal(r.status, 200);
+      assert.equal((await b.get('/api/sync')).data.iptv_schedule.at, envAt);
+      // Only the administrator sees the schedule.
+      const usr = (await b.post('/api/users', { name: 'Anna' })).data;
+      assert.equal('iptv_schedule' in (await b.as(usr.id).get('/api/sync')).data, false);
+    } finally {
+      X.whole = 'ok';
+      await b.stop();
+    }
+  });
+
+  await step('Own watch link: someone adds the page where a title can be watched, everybody sees it, only the one who added it (or the admin) removes it', async () => {
+    const b = await startApp(fullEnv);
+    try {
+      const annaId = (await b.post('/api/users', { name: 'Anna' })).data.id;
+      const anna = b.as(annaId);
+      const add = (who, url, label) => who.post('/api/title-links', { type: 'movie', tmdb_id: 603, url, label });
+      // Without an address, the type 'movie' or 'tv' and a real number nothing is stored.
+      assert.equal((await b.anon.post('/api/title-links', { type: 'movie', tmdb_id: 603, url: 'npo.nl/start/x' })).status, 401);
+      assert.equal((await b.post('/api/title-links', { type: 'book', tmdb_id: 603, url: 'npo.nl/start/x' })).status, 400);
+      assert.equal((await b.post('/api/title-links', { type: 'movie', tmdb_id: 'abc', url: 'npo.nl/start/x' })).status, 400);
+
+      // An address without https:// is completed; NPO Start gets its own name; the same address twice is one link.
+      let r = await add(b, ' npo.nl/start/serie/de-nieuwe-wildernis/afleveringen/seizoen-1 ');
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.deepEqual(r.data.links.map((l) => [l.url, l.label, l.mine]), [['https://npo.nl/start/serie/de-nieuwe-wildernis/afleveringen/seizoen-1', 'NPO Start', true]]);
+      r = await add(b, 'https://npo.nl/start/serie/de-nieuwe-wildernis/afleveringen/seizoen-1');
+      assert.equal(r.data.links.length, 1, 'the same address twice is one link');
+      r = await add(b, 'https://www.videoland.com/nl/x', '');
+      assert.equal(r.data.links[1].label, 'videoland.com', 'without a name: the name of the site, without www');
+
+      // Nonsense is refused, and not stored.
+      for (const bad of ['', '   ', 'javascript:alert(1)', 'data:text/html,hi', 'ftp://npo.nl/x', 'https://user:secret@npo.nl/x', 'npo', 'https://npo.nl/a b', 'https://localhost', `https://npo.nl/${'a'.repeat(600)}`]) {
+        const x = await add(b, bad);
+        assert.equal(x.status, 400, `refused: ${bad.slice(0, 40)}`);
+      }
+      assert.equal((await add(b, 'https://npo.nl/x', 'n'.repeat(41))).status, 400, 'a name of more than 40 characters');
+      assert.equal((await b.get('/api/title/movie/603')).data.own_links.length, 2);
+
+      // Everyone sees the links (answer of the title and of the Watch panel), but "mine" differs.
+      const seen = (await anna.get('/api/title/movie/603')).data.own_links;
+      assert.deepEqual(seen.map((l) => l.mine), [false, false]);
+      const base = (await anna.get('/api/sources/movie/603?part=base')).data;
+      assert.equal(base.own_links.length, 2);
+      assert.equal((await anna.get('/api/sources/movie/603')).data.own_links.length, 2, 'the whole answer has them too');
+      assert.equal('own_links' in (await anna.get('/api/sources/movie/603?part=links')).data, false, 'the later parts do not repeat them');
+      assert.equal((await b.get('/api/title/movie/155')).data.own_links.length, 0, 'another title has none');
+
+      // Anna may not remove the links of the admin, and the other way round the admin may remove hers.
+      const first = seen[0].id;
+      assert.equal((await anna.del(`/api/title-links/${first}`)).status, 403);
+      r = await add(anna, 'https://www.netflix.com/title/123', 'Netflix, via Anna');
+      assert.deepEqual(r.data.links.map((l) => l.mine), [false, false, true]);
+      const mineOfAdmin = (await b.get('/api/title/movie/603')).data.own_links;
+      assert.deepEqual(mineOfAdmin.map((l) => l.mine), [true, true, true], 'the admin may remove all of them');
+      assert.equal((await anna.del(`/api/title-links/${mineOfAdmin[2].id}`)).status, 200);
+      assert.equal((await anna.del(`/api/title-links/${mineOfAdmin[2].id}`)).status, 404, 'already gone');
+      assert.equal((await b.del(`/api/title-links/${first}`)).status, 200);
+      assert.equal((await b.get('/api/title/movie/603')).data.own_links.length, 1);
+
+      // At most eight per title.
+      for (let i = 0; i < 7; i++) assert.equal((await add(b, `https://example.org/watch/${i}`)).status, 200);
+      assert.equal((await add(b, 'https://example.org/watch/too-many')).status, 400);
+
+      // Removing a user does not remove his or her links.
+      r = await add(anna, 'https://example.org/annas-own');
+      assert.equal(r.status, 400, 'the title is full');
+      assert.equal((await b.del(`/api/title-links/${(await b.get('/api/title/movie/603')).data.own_links.at(-1).id}`)).status, 200);
+      assert.equal((await add(anna, 'https://example.org/annas-own')).status, 200);
+      assert.equal((await b.del(`/api/users/${annaId}`)).status, 200);
+      const after = (await b.get('/api/title/movie/603')).data.own_links;
+      assert.ok(after.some((l) => l.url === 'https://example.org/annas-own'), "a removed user's link stays");
+
+      // Nothing of the addresses in the log.
+      assert.ok(!b.log.join('').includes('de-nieuwe-wildernis') && !b.log.join('').includes('example.org'), 'the addresses are not in the log');
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('Profile picture from a poster: trending, films, series and cartoons to choose from, the server fetches the poster once and keeps it', async () => {
+    const b = await startApp({ ...fullEnv, TMDB_IMAGE_BASE: `${mocks.urls.tmdb}/t/p` });
+    try {
+      const me = (await b.get('/api/me')).data;
+      const anna = (await b.post('/api/users', { name: 'Anna' })).data;
+      const annaApi = b.as(anna.id);
+      // The groups, with only titles that have a poster; "cartoons" mixes films and series.
+      const pick = async (g) => (await b.get(`/api/avatar-picks?group=${g}`)).data.items;
+      assert.deepEqual((await pick('trending')).map((x) => x.tmdb_id), [603, 1399]);
+      assert.deepEqual((await pick('films')).map((x) => x.tmdb_id), [603], 'the film without a poster is left out');
+      assert.deepEqual((await pick('series')).map((x) => x.tmdb_id), [1399, 1396]);
+      assert.deepEqual((await pick('cartoons')).map((x) => `${x.type}${x.tmdb_id}`), ['movie603', 'tv1399', 'tv1396']);
+      assert.ok(mocks.state.discoverCalls.includes('/discover/movie?16|vote_count.desc'), 'cartoons = genre 16, the most voted');
+      assert.ok(mocks.state.discoverCalls.includes('/discover/tv?|vote_count.desc'), 'series = the most voted');
+      assert.equal((await b.get('/api/avatar-picks?group=nonsense')).status, 400);
+      assert.equal((await b.anon.get('/api/avatar-picks?group=trending')).status, 401);
+      assert.deepEqual(Object.keys((await pick('trending'))[0]).sort(), ['poster', 'title', 'tmdb_id', 'type', 'year']);
+
+      // Choosing: the server fetches the poster once and from then on serves it itself, like an upload.
+      const before = mocks.state.posterHits || 0;
+      let r = await annaApi.put(`/api/users/${anna.id}/avatar`, { kind: 'poster', poster: '/p603.jpg' });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.match(r.data.avatar, /^img:\d+$/);
+      assert.equal((mocks.state.posterHits || 0) - before, 1, 'one request at the picture server');
+      for (let i = 0; i < 3; i++) {
+        const img = await annaApi.get(`/api/avatar/${anna.id}`);
+        assert.equal(img.status, 200);
+        assert.equal(img.headers.get('content-type'), 'image/png');
+        assert.match(String(img.data), /^.PNG/, 'it is the png of the picture server');
+      }
+      assert.equal((mocks.state.posterHits || 0) - before, 1, 'looking at it does not ask the picture server again');
+      assert.equal((await annaApi.get('/api/me')).data.avatar, r.data.avatar);
+
+      // Nobody can fetch other things this way: only a plain poster name; a bad answer is an error, not a picture.
+      for (const bad of ['', '../etc/passwd', '/a/b.jpg', '//evil.example/x.jpg', '/p603.svg', '/x.jpg?x=1', 'https://evil.example/p.jpg', '/p603.jpg\n', '/ab.jpg', 123, null]) {
+        const x = await annaApi.put(`/api/users/${anna.id}/avatar`, { kind: 'poster', poster: bad });
+        assert.equal(x.status, 400, `refused: ${JSON.stringify(bad)}`);
+      }
+      assert.equal((await annaApi.put(`/api/users/${anna.id}/avatar`, { kind: 'poster', poster: '/gone.jpg' })).status, 502, 'the picture server has no such poster');
+      assert.equal((await annaApi.put(`/api/users/${anna.id}/avatar`, { kind: 'poster', poster: '/huge.png' })).status, 502, 'a far too big picture is not accepted');
+      assert.equal((await annaApi.get('/api/me')).data.avatar, r.data.avatar, 'after a failed attempt the picture stays what it was');
+      // Only your own picture (or as the admin everyone's), like before.
+      assert.equal((await annaApi.put(`/api/users/${me.id}/avatar`, { kind: 'poster', poster: '/p603.jpg' })).status, 403);
+      assert.equal((await b.put(`/api/users/${anna.id}/avatar`, { kind: 'poster', poster: '/p1399.jpg' })).status, 200);
+      // Back to the standard picture removes the stored poster.
+      assert.equal((await annaApi.put(`/api/users/${anna.id}/avatar`, { kind: 'default' })).status, 200);
+      assert.equal((await annaApi.get(`/api/avatar/${anna.id}`)).status, 404);
+    } finally {
       await b.stop();
     }
   });
@@ -5091,6 +5293,8 @@ try {
       assert.equal((await b.put('/api/server-settings', { values: { OMDB_API_KEY: 'omdb-new-secret-key' } })).status, 200);
       await b.post('/api/sync', {});
       await waitSync(b);
+      await b.post('/api/sync', { sources: ['iptv'] }); // IPTV is not part of "everything"
+      await waitSync(b);
       for (const who of [onno, anna]) {
         const src = (await who.get('/api/sources/movie/603')).data;
         assert.ok(src.iptv, `${who === onno ? 'administrator' : 'user'} finds the movie at their provider: ${JSON.stringify(src).slice(0, 300)}`);
@@ -5221,6 +5425,8 @@ try {
     const b = await startApp({ ...fullEnv, ...IPTV_ENV, KODI_URL: mocks.urls.kodi, KODI_USER: KEYS.kodiUser, KODI_PASSWORD: KEYS.kodiPassword, STREAMLINKS_BASE_URL: mocks.urls.streamlinks, STREAMLINKS_API_KEY: KEYS.streamlinks, WATCH_DEADLINE_MS: '1200' });
     try {
       await b.post('/api/sync', {});
+      await waitSync(b);
+      await b.post('/api/sync', { sources: ['iptv'] });
       await waitSync(b);
       const onno = b.as((await b.get('/api/users')).data.users[0].id);
       const dropParts = ({ parts, pending, ...rest }) => rest;

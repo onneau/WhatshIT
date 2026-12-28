@@ -151,6 +151,18 @@ CREATE TABLE IF NOT EXISTS user_avatars (
   data BLOB NOT NULL
 );
 
+-- A watch link that someone added to a title themselves (see src/titlelinks.js). For everybody who uses this installation.
+CREATE TABLE IF NOT EXISTS title_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  url TEXT NOT NULL,
+  label TEXT NOT NULL,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (type, tmdb_id, url)
+);
+
 CREATE TABLE IF NOT EXISTS titles (
   type TEXT NOT NULL,
   tmdb_id INTEGER NOT NULL,

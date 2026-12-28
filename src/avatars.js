@@ -4,7 +4,8 @@ import { t } from './i18n.js';
 // Profile pictures. Three kinds, kept in users.avatar:
 //   (empty)            a coloured circle with the first letter of the name, the colour comes from the name (the website draws it)
 //   icon:<name>:<0-5>  one of our own icons (the website draws them, see ICONS in public/app.js) on one of six colours
-//   img:<number>       a picture that someone uploaded; the bytes are in user_avatars, the number changes with every upload
+//   img:<number>       a picture that someone uploaded (or a poster that they chose, see fetchPoster); the bytes are in user_avatars, the number
+//                      changes with every change
 // An upload is only a png, jpeg or webp of at most 200 kB and 1024 x 1024 pixels (the website shrinks it to 256 x 256 first). We do not
 // recode it, so we check carefully that it is what it says it is, and it is always served as an image with its own content type.
 
@@ -56,6 +57,38 @@ export function imageInfo(buf) {
     if (kind === 'VP8X') return { mime: 'image/webp', w: 1 + buf.readUIntLE(24, 3), h: 1 + buf.readUIntLE(27, 3) };
   }
   return null;
+}
+
+// A poster of a film or series as a profile picture. The person chooses a poster in the website (from trending, popular titles or a search);
+// the server fetches that one picture from the TMDB picture server, once, and keeps it like an upload (so it also shows on the login screen
+// and on a TV, and no visitor's browser has to ask a third party for it). Only the file name of the poster comes from the person: the address
+// is the picture server from the settings plus a fixed size and that name, and the name may only be letters, digits, - and _.
+const POSTER_NAME = /^\/[A-Za-z0-9_-]{4,64}\.(?:jpg|png|webp)$/;
+export const POSTER_SIZE = 'w185';
+
+export async function fetchPoster(imageBase, name) {
+  const file = String(name || '');
+  if (!POSTER_NAME.test(file)) throw httpError(400, t('That is not a poster of TMDB'));
+  let res;
+  try {
+    res = await fetch(`${String(imageBase).replace(/\/+$/, '')}/${POSTER_SIZE}${file}`, { redirect: 'error', signal: AbortSignal.timeout(10_000) });
+  } catch {
+    throw httpError(502, t('The poster could not be fetched. Try again later.'));
+  }
+  if (!res.ok) throw httpError(502, t('The poster could not be fetched. Try again later.'));
+  // Read at most the maximum (a picture server that answers with something huge is not followed to the end).
+  const chunks = [];
+  let size = 0;
+  try {
+    for await (const chunk of res.body) {
+      size += chunk.length;
+      if (size > AVATAR_MAX_BYTES) throw httpError(502, t('The poster could not be fetched. Try again later.'));
+      chunks.push(chunk);
+    }
+  } catch (e) {
+    throw e.status ? e : httpError(502, t('The poster could not be fetched. Try again later.'));
+  }
+  return Buffer.concat(chunks);
 }
 
 // What someone sends to change their picture -> { avatar, image } (image = { mime, data } for an upload, null otherwise).

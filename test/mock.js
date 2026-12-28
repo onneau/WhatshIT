@@ -245,6 +245,14 @@ export async function startMocks() {
     state.lastAuth = req.headers.authorization || null;
     const bearer = (req.headers.authorization || '').replace(/^Bearer /, '');
     const key = url.searchParams.get('api_key');
+    // The picture server (without a key): a poster is a tiny but valid png; /t/p/w185/huge.png is far too big, /t/p/w185/gone.jpg does not exist.
+    if (url.pathname.startsWith('/t/p/')) {
+      state.posterHits = (state.posterHits || 0) + 1;
+      if (url.pathname.endsWith('/gone.jpg')) { res.writeHead(404); return res.end(); }
+      if (url.pathname.endsWith('/huge.png')) { res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(Buffer.alloc(300 * 1024, 1)); }
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64'));
+    }
     if (key !== KEYS.tmdb && bearer !== KEYS.tmdbBearer) return json(res, { status_message: 'Invalid API key' }, 401);
     const p = url.pathname;
     if (p === '/configuration') return json(res, { images: { secure_base_url: 'https://image.tmdb.org/t/p/' } });
@@ -262,6 +270,15 @@ export async function startMocks() {
       return json(res, { page: 1, total_pages: 1, results });
     }
     if (p === '/trending/all/week') return json(res, { page: 1, results: [movieItem(603), tvItem(1399)] });
+    // Posters to choose from: the most voted films and series; with genre 16 (animation) one of each, plus an entry without a poster.
+    if (p === '/discover/movie') {
+      state.discoverCalls = [...(state.discoverCalls || []), `${p}?${url.searchParams.get('with_genres') || ''}|${url.searchParams.get('sort_by')}`];
+      return json(res, { page: 1, results: [movieItem(603), { ...movieItem(155), poster_path: null }].map(({ media_type, ...r }) => r) });
+    }
+    if (p === '/discover/tv') {
+      state.discoverCalls = [...(state.discoverCalls || []), `${p}?${url.searchParams.get('with_genres') || ''}|${url.searchParams.get('sort_by')}`];
+      return json(res, { page: 1, results: [tvItem(1399), tvItem(1396)].map(({ media_type, ...r }) => r) });
+    }
     if (p === '/movie/popular') {
       // With popularPaged TMDB gives real pages: first only titles that the app hides, and only then a new one.
       if (state.popularPaged) {

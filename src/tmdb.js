@@ -242,6 +242,24 @@ export function createTmdb({ cfg, db }) {
       if (kind === 'tv') return { results: list(await api('/tv/popular', { page }, 6 * H), 'tv') };
       return { results: list(await api('/trending/all/week', { page }, 6 * H)) };
     },
+    // Posters to choose from as a profile picture: what is trending, and what has the most votes ever (films, series, cartoons).
+    async picks(group) {
+      const withPoster = (items) => items.filter((x) => x.poster);
+      if (group === 'trending') return withPoster(list(await api('/trending/all/week', {}, 6 * H)));
+      if (group === 'films') return withPoster(list(await api('/discover/movie', { sort_by: 'vote_count.desc' }, D), 'movie'));
+      if (group === 'series') return withPoster(list(await api('/discover/tv', { sort_by: 'vote_count.desc' }, D), 'tv'));
+      if (group === 'cartoons') {
+        // Genre 16 is animation. Films and series take turns, the best known first.
+        const [m, s] = await Promise.all([
+          api('/discover/movie', { with_genres: 16, sort_by: 'vote_count.desc' }, D),
+          api('/discover/tv', { with_genres: 16, sort_by: 'vote_count.desc' }, D),
+        ]);
+        const a = withPoster(list(m, 'movie'));
+        const b = withPoster(list(s, 'tv'));
+        return Array.from({ length: Math.max(a.length, b.length) }, (_, i) => [a[i], b[i]]).flat().filter(Boolean);
+      }
+      return [];
+    },
     details,
     async seasonEpisodes(id, n) {
       const r = await api(`/tv/${id}/season/${n}`, {}, 12 * H);

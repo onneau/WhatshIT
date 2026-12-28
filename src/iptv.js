@@ -617,7 +617,7 @@ export function createIptv({ db, conf, enabled, log }) {
   // error: the outcome is { ok, message, skipped?, error? }. Without force we read a source at most once a day (MAX_AGE after the last
   // attempt, succeeded or not). With force (a button, or a sync with only iptv) it may be sooner, but not within MIN_GAP after the previous
   // attempt.
-  async function refreshOne(src, progress, { force = false } = {}) {
+  async function refreshOne(src, progress, { force = false, since = null } = {}) {
     if (running.has(src.id)) return { ok: true, skipped: true, message: t('already being refreshed') };
     // Reading the list while a title is playing is one more connection at the provider, and with a limit of one that breaks the playing
     // stream. It does not count as an attempt: the next sync (or the button) tries again.
@@ -628,7 +628,11 @@ export function createIptv({ db, conf, enabled, log }) {
     }
     const last = lastAttempt(src);
     if (last) {
-      const wait = (force ? MIN_GAP : MAX_AGE) - (Date.now() - last.at);
+      // The daily update passes `since` (the time of day at which it should have happened): due as soon as there has been no attempt since
+      // then, and still not within half an hour of the previous attempt.
+      const wait = since != null
+        ? (last.at >= since ? since + MAX_AGE - Date.now() : MIN_GAP - (Date.now() - last.at))
+        : (force ? MIN_GAP : MAX_AGE) - (Date.now() - last.at);
       if (wait > 0) {
         if (src.id !== 0) return { ok: true, skipped: true, message: t('still recent') };
         const before = summary(0);
@@ -826,13 +830,13 @@ export function createIptv({ db, conf, enabled, log }) {
     // from Settings can get "force" (and even then not within half an hour of the previous attempt): users' sources follow their own pace,
     // otherwise anyone with a button can put someone else's provider to work. The outcome only gives counts for users: what someone watches
     // and at whom they watch is none of the administrator's business.
-    async refresh(progress = () => {}, { force = false } = {}) {
+    async refresh(progress = () => {}, { force = false, since = null } = {}) {
       const s0 = settingsSource();
-      const own = s0 ? await refreshOne(s0, progress, { force }) : null;
+      const own = s0 ? await refreshOne(s0, progress, { force, since }) : null;
       let ok = 0;
       let failed = 0;
       for (const r of rowsDue.all()) {
-        const out = await refreshOne(fromRow(r), progress, { force: false });
+        const out = await refreshOne(fromRow(r), progress, { force: false, since });
         if (out.skipped) continue;
         if (out.ok) ok++;
         else failed++;
@@ -844,6 +848,20 @@ export function createIptv({ db, conf, enabled, log }) {
       const okAll = (!own || own.ok) && !failed;
       if (okAll && own?.skipped && !others) return { ok: true, skipped: true, message: parts.join(' · ') }; // there was nothing to do
       return okAll ? parts.join(' · ') : { ok: false, message: parts.join(' · ') };
+    },
+
+    // Is a daily update due? slot = the most recent time of day (ms) at which it should have happened. True if some source has had no attempt
+    // since then (or never), is not being read or played from right now, and was not tried within the last half hour.
+    due(slot) {
+      const now = Date.now();
+      const needs = (src) => {
+        if (running.has(src.id) || streaming(src.id)) return false;
+        const last = lastAttempt(src);
+        return !last || (last.at < slot && now - last.at >= MIN_GAP);
+      };
+      const s0 = settingsSource();
+      if (s0 && needs(s0)) return true;
+      return rowsDue.all().some((r) => needs(fromRow(r)));
     },
 
     // Test connection of the provider from Settings.

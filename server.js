@@ -26,6 +26,8 @@ import { createAuth } from './src/auth.js';
 import { createIptv } from './src/iptv.js';
 import { createIptvWatch } from './src/iptvwatch.js';
 import { createLists } from './src/lists.js';
+import { createTitleLinks } from './src/titlelinks.js';
+import { fetchPoster } from './src/avatars.js';
 import { createAppDist } from './src/appdist.js';
 import { createKodiWatch } from './src/kodiwatch.js';
 import { createTvLogin } from './src/tvlogin.js';
@@ -96,6 +98,7 @@ const kodiWatch = createKodiWatch({
   log: (m) => log.add('warn', 'kodi', m), // also goes to the server log
 });
 const users = createUsers({ db, cfg });
+const titleLinks = createTitleLinks({ db });
 const auth = createAuth({ db, cfg });
 const tvLogin = createTvLogin({ db, auth, users, cfg });
 const queries = createQueries(db);
@@ -116,7 +119,7 @@ const pullTitle = async (user, type, id) => {
   writeback.flush({ userId: user.id }).catch(() => {});
 };
 const sources = createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, iptvWatch, users, streamlinks, pull: pullTitle, log, deadlines: process.env.WATCH_DEADLINE_MS ? Object.fromEntries(PARTS.map((n) => [n, Number(process.env.WATCH_DEADLINE_MS)])) : undefined }); // (the variable is only for the tests)
-const sync = createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, log });
+const sync = createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, log, scheduleTickMs: Number(process.env.IPTV_SCHEDULE_TICK_MS) || 60e3 });
 
 // Kodi has one watch status. If no user is linked to it yet, it becomes the first user.
 function adoptKodi() {
@@ -560,9 +563,19 @@ route('DELETE', /^\/api\/users\/(\d+)$/, async ({ params, user }) => {
 route('PUT', /^\/api\/users\/(\d+)\/avatar$/, async ({ params, body, user }) => {
   const id = Number(params[0]);
   if (id !== Number(user.id) && user.role !== 'admin') throw httpError(403, t('Only the admin may do this.'));
-  const avatar = users.setAvatar(id, body);
+  // A poster that was chosen: the server fetches it once and keeps it like an upload.
+  const change = body?.kind === 'poster' ? { kind: 'image', data: (await fetchPoster(cfg.tmdb.images, body.poster)).toString('base64') } : body;
+  const avatar = users.setAvatar(id, change);
   log.add('info', 'login', t('Profile picture changed: {name}', { name: users.get(id).name }));
   return { ok: true, avatar };
+});
+
+// Posters to choose from as a profile picture (see tmdb.picks): trending, films, series or cartoons.
+route('GET', /^\/api\/avatar-picks$/, async ({ query }) => {
+  const group = query.get('group') || 'trending';
+  if (!['trending', 'films', 'series', 'cartoons'].includes(group)) throw httpError(400, t('Unknown group'));
+  const items = await tmdb.picks(group);
+  return { items: items.slice(0, 24).map((x) => ({ type: x.type, tmdb_id: x.tmdb_id, title: x.title, year: x.year, poster: x.poster })) };
 });
 
 route('GET', /^\/api\/avatar\/(\d+)$/, async ({ params, user, req, res }) => {
@@ -712,7 +725,7 @@ route('GET', /^\/api\/title\/(\w+)\/(\d+)$/, async ({ params, user }) => {
     seasons = d.seasons.filter((s) => s.number > 0).map((s) => ({ ...s, watched: progress.get(s.number) || 0 }));
   }
   // The IPTV provider is not a library, but we do show whether it has the title (the "In IPTV" label).
-  return { ...d, seasons, state, in_iptv: iptv.find(iptv.sourcesFor(user), type, id, d).length > 0 };
+  return { ...d, seasons, state, in_iptv: iptv.find(iptv.sourcesFor(user), type, id, d).length > 0, own_links: titleLinks.forTitle(user, type, id) };
 });
 
 // Additional sources for the detail page: ratings (OMDb), broadcast time (TVmaze) and streaming services that TMDB does not know
@@ -860,7 +873,24 @@ route('GET', /^\/api\/sources\/(\w+)\/(\d+)$/, async ({ params, query, user }) =
   const episode = optInt(query.get('episode'));
   if (!!season !== !!episode) throw httpError(400, t('Give season and episode together'));
   const part = query.get('part');
-  return sources.forTitle(user, type, id, season ? { season, episode } : null, part && part !== 'all' ? part : 'all');
+  const found = await sources.forTitle(user, type, id, season ? { season, episode } : null, part && part !== 'all' ? part : 'all');
+  // The links that someone added themselves belong to the first answer (they are only data from the database).
+  return !part || part === 'base' || part === 'all' ? { ...found, own_links: titleLinks.forTitle(user, type, id) } : found;
+});
+
+// Your own watch link for a title: for when no list knows where to watch it. For everybody who uses this installation; the one who added
+// it and the administrator can remove it. The server never opens the address.
+route('POST', /^\/api\/title-links$/, async ({ body, user }) => {
+  const { type, id } = ref(body.type, body.tmdb_id);
+  const links = titleLinks.add(user, type, id, body.url, body.label);
+  log.add('info', 'app', t('Own watch link added to a title'));
+  return { links };
+});
+
+route('DELETE', /^\/api\/title-links\/(\d+)$/, async ({ params, user }) => {
+  const r = titleLinks.remove(user, Number(params[0]));
+  log.add('info', 'app', t('Own watch link removed from a title'));
+  return r;
 });
 
 /* ---- watch status ---- */

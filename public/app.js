@@ -1860,6 +1860,7 @@
         ['IPTV_URL', { ph: 'http://voorbeeld.nl:8080', hint: t("The address of your provider's server, including the port. Without a ? and whatever follows it: you enter your username and password separately below.") }],
         ['IPTV_USER', { ph: t("Your provider's username") }],
         ['IPTV_PASSWORD', { ph: t("Your provider's password"), hint: t("The password stays on {app}'s server. A player or Kodi only gets an address from {app}, never your provider's.") }],
+        ['IPTV_REFRESH_AT', { ph: '16:00', soft: true, hint: t('The time of day (server time) at which {app} updates the list, once a day. Empty = 16:00. The Sync button does not update IPTV: use the Update button here for that.') }],
         ['IPTV_MAX_STREAMS', { ph: '1', soft: true, hint: t("How many titles your subscription lets you watch at the same time. {app} then refuses a title while that many are playing through it, offers to stop the other one, and does not read the list while something is playing. Empty or 0 = not watched. Only what plays through {app} is counted, not other apps.") }],
       ],
       help: [t('Your provider gives you an “Xtream” login: a server, a username and a password. If you only have an m3u link, they are in the link: the part after username= and password=.'),
@@ -2055,10 +2056,70 @@
       upload = [h('button', { class: 'btn', type: 'button', onclick: () => file.click() }, t('Upload a picture')), file];
     }
 
+    // Posters of trending, much-watched and animated titles, or a title that you look for: the server fetches the chosen poster once and keeps
+    // it as your picture. Works on a TV too (nothing to type, only to choose).
+    const posters = h('div', { class: 'avposters', role: 'group', 'aria-label': t('Posters') });
+    const pgrid = h('div', { class: 'avpgrid' });
+    const GROUPS = [['trending', t('Trending')], ['films', t('Films')], ['series', t('Series')], ['cartoons', t('Cartoons')]];
+    let seq = 0;
+    const showPicks = (items) => {
+      pgrid.replaceChildren(...(items.length
+        ? items.map((x) => {
+          const b = h('button', { class: 'avpick-poster', type: 'button', title: x.title, 'aria-label': t('Use the poster of {title} as your picture', { title: x.title }) },
+            h('img', { src: imgUrl(x.poster, 'w154'), alt: '', loading: 'lazy', decoding: 'async', draggable: 'false' }));
+          b.addEventListener('click', async () => {
+            b.disabled = true;
+            await save({ kind: 'poster', poster: x.poster });
+            b.disabled = false;
+          });
+          return b;
+        })
+        : [h('p', { class: 'note' }, t('Nothing found.'))]));
+    };
+    const load = async (what, mine) => {
+      err.textContent = '';
+      pgrid.replaceChildren(h('p', { class: 'note' }, t('Loading…')));
+      try {
+        const r = what.group ? await api(`/api/avatar-picks?group=${what.group}`) : await api(`/api/search?q=${encodeURIComponent(what.q)}`);
+        if (mine !== seq) return;
+        showPicks((r.items || r.results || []).filter((x) => x.poster).slice(0, 24));
+      } catch (e) {
+        if (mine !== seq) return;
+        pgrid.replaceChildren(h('p', { class: 'formerr', role: 'alert' }, e.message));
+      }
+    };
+    const chips = h('div', { class: 'avgroups' });
+    const setGroup = (g) => {
+      for (const c of chips.children) c.setAttribute('aria-pressed', String(c.dataset.g === g));
+      load({ group: g }, ++seq);
+    };
+    for (const [g, label] of GROUPS) chips.append(h('button', { class: 'chip', type: 'button', 'data-g': g, 'aria-pressed': 'false', onclick: () => setGroup(g) }, label));
+    const find = h('input', { class: 'field', type: 'search', maxlength: '80', autocomplete: 'off', placeholder: t('Look for a title…'), 'aria-label': t('Look for a title for your picture') });
+    const findForm = h('form', { class: 'avfind', novalidate: true }, find, h('button', { class: 'btn small', type: 'submit' }, t('Search')));
+    findForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const q = find.value.trim();
+      if (!q) return;
+      for (const c of chips.children) c.setAttribute('aria-pressed', 'false');
+      load({ q }, ++seq);
+    });
+    // The posters are only fetched when someone opens this part (not for everyone who opens the picture picker).
+    const more = h('details', { class: 'avmore' },
+      h('summary', {}, t('Choose a poster of a film, series or cartoon')),
+      posters);
+    posters.append(chips, findForm, pgrid);
+    let first = true;
+    more.addEventListener('toggle', () => {
+      if (more.open && first) {
+        first = false;
+        setGroup('trending');
+      }
+    });
+
     repaint();
     return h('div', { class: 'avpick' },
       h('div', { class: 'avcur' }, preview, h('div', { class: 'avact' }, standard, upload)),
-      grid, swatches, err);
+      grid, swatches, more, err);
   }
 
   function renderUser() {
@@ -3145,7 +3206,7 @@
             h('small', {}, isSync ? syncText() : svc.what)),
           h('div', { class: 'uact' },
             on ? h('button', { class: 'btn', type: 'button', onclick: () => testService(svc.id) }, t('Test connection')) : null,
-            on && svc.id === 'iptv' ? h('button', { class: 'btn', type: 'button', title: t('{app} reads the list by itself at most once a day; this reads it now, at most once every half hour'), onclick: () => startSync(['iptv']) }, t('Read list now')) : null,
+            on && svc.id === 'iptv' ? h('button', { class: 'btn', type: 'button', title: t('{app} updates the list by itself every day at {time}; this updates it now, at most once every half hour', { time: sfield('IPTV_REFRESH_AT')?.value || S.sync?.iptv_schedule?.at || '16:00' }), onclick: () => startSync(['iptv']) }, t('Update IPTV now')) : null,
             h('button', { class: 'btn', type: 'button', onclick: () => { ST.srvEditing = editing ? null : svc.id; drawConns(); } },
               editing ? t('Close') : on === false ? t('Set up') : t('Edit')))),
         out,
@@ -3918,6 +3979,66 @@
     });
   }
 
+  // Why the Watch panel has nothing to offer, so that "nothing" is not a riddle: which lists were asked and what is missing.
+  function whyNothing(x) {
+    if (!x.links?.enabled) {
+      return t('Only TMDB was asked about streaming services, and it knows none for this title. A key for Streaming links (Settings, Connections) also finds services that TMDB lacks, such as NPO Start.');
+    }
+    if (x.links.note) return x.links.note;
+    return t('TMDB and Streaming Availability were both asked and know no service for this title. Is it a film and also a series (or the other way round)? Then look at the other one too: the service may know it under that one.');
+  }
+
+  // Your own watch links for this title: for when no list knows where to watch it (a documentary at NPO Start, say). Everybody who uses
+  // this installation sees them; the one who added a link and the administrator can remove it. `where` says which answer holds the list,
+  // so that the Watch panel and Where to watch both show the change right away.
+  function ownLinks(list, { collapsed = false } = {}) {
+    const links = list || [];
+    const set = (next) => {
+      if (T.data) T.data.own_links = next;
+      if (T.src?.data) T.src.data.own_links = next;
+      renderDrawer();
+    };
+    const open = (l) => {
+      const label = t('Open {name}', { name: l.label });
+      if (APP) return h('button', { class: 'svc svcbtn ownlink', type: 'button', title: l.url, onclick: () => openNative({ url: l.url }, '') }, h('span', { class: 'ownname' }, label));
+      return h('a', { class: 'svc svclink ownlink', href: l.url, target: '_blank', rel: 'noopener noreferrer', title: l.url }, h('span', { class: 'ownname' }, label));
+    };
+    const rows = links.map((l) => h('div', { class: 'ownrow' }, open(l),
+      l.mine ? h('button', {
+        class: 'btn small ghost', type: 'button', title: t('Remove this link'), 'aria-label': t('Remove the link {name}', { name: l.label }),
+        onclick: async () => {
+          const token = T.token;
+          try {
+            await api(`/api/title-links/${l.id}`, undefined, 'DELETE');
+            if (token === T.token) set(links.filter((x) => x.id !== l.id));
+          } catch (e) {
+            toast(e.message, 'error');
+          }
+        },
+      }, '×') : null));
+    const url = h('input', { class: 'field', type: 'text', inputmode: 'url', maxlength: '500', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: t('Address of the page, for example npo.nl/start/…'), 'aria-label': t('Address of the page where you can watch it') });
+    const name = h('input', { class: 'field', maxlength: '40', autocomplete: 'off', placeholder: t('Name (optional)'), 'aria-label': t('Name of the link (optional)') });
+    const err = h('p', { class: 'formerr', role: 'alert' });
+    const form = h('form', { class: 'lnew ownform', novalidate: true }, url, name, h('button', { class: 'btn small primary', type: 'submit' }, t('Add link')));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      err.textContent = '';
+      if (!url.value.trim()) return void (err.textContent = t('Give the address of the page where you can watch it.'));
+      const token = T.token;
+      try {
+        const r = await api('/api/title-links', { type: T.type, tmdb_id: T.id, url: url.value, label: name.value });
+        if (token === T.token) set(r.links);
+      } catch (e2) {
+        err.textContent = e2.message;
+      }
+    });
+    const add = h('details', { class: 'ownadd', open: !links.length && !collapsed },
+      h('summary', {}, links.length ? t('Add another link') : t('Add your own link')),
+      h('p', { class: 'note' }, t('Know where to watch it? Paste the page here, and it opens from here with one tap. Everybody who uses {app} sees it.')),
+      form, err);
+    return h('div', { class: 'ownlinks' }, links.length ? h('div', { class: 'ownrows' }, rows) : null, add);
+  }
+
   // Explanation under the streaming services: what opens where, and how you get the address of the title yourself.
   function streamNote(x, any) {
     if (!any) return x.links?.note ? h('p', { class: 'note warn' }, x.links.note) : null;
@@ -3964,11 +4085,13 @@
       rows,
       stream,
       streamNote(x, stream.length > 0),
-      !rows.length && !stream.length
+      !rows.length && !stream.length && !x.own_links?.length
         ? h('p', { class: 'note' }, x.pending?.has('links')
           ? t('Looking for sources…')
           : t('This title is not in Plex, Jellyfin or Kodi and no streaming service is known ({countries}).', { countries: (S.cfg.regions || []).map(regionName).join(', ') }))
-        : null);
+        : null,
+      !x.pending?.has('links') && !rows.length && !stream.length ? h('p', { class: 'note' }, whyNothing(x)) : null,
+      ownLinks(x.own_links, { collapsed: rows.length > 0 || stream.length > 0 }));
   }
 
   // Streaming services per country, release dates and the original channel.
@@ -4024,6 +4147,7 @@
       h('h3', {}, t('Where to watch')),
       notes.map((n) => h('p', { class: 'relnote' }, n)),
       blocks.length ? blocks : h('p', { class: 'note' }, t('No streaming service known yet ({countries}).', { countries: regions.map(regionName).join(', ') })),
+      d.own_links?.length ? ownLinks(d.own_links, { collapsed: true }) : null,
       T.extras?.streaming?.length ? h('p', { class: 'credit' }, t('Extra streaming services: '), h('a', { href: 'https://www.movieofthenight.com/', target: '_blank', rel: 'noopener noreferrer' }, 'Streaming Availability'), '.') : null,
       T.extras?.airtime ? h('p', { class: 'credit' }, t('Broadcast times: '), h('a', { href: 'https://www.tvmaze.com', target: '_blank', rel: 'noopener noreferrer' }, 'TVmaze'), '.') : null,
       T.extras?.ratings ? h('p', { class: 'credit' }, t('Scores: '), h('a', { href: 'https://www.omdbapi.com', target: '_blank', rel: 'noopener noreferrer' }, 'OMDb'), t(' (IMDb, Rotten Tomatoes, Metacritic).')) : null);
@@ -4477,6 +4601,12 @@
         ? h('p', { class: 'note warn' }, tn(wb.pending, '{n} change is still waiting for Plex or Jellyfin', '{n} changes are still waiting for Plex or Jellyfin'), wb.errors?.length ? `: ${wb.errors.join(' · ')}` : '')
         : null,
       !s.configured.length ? h('p', { class: 'note' }, t('No source has been set up. Fill in Plex, Jellyfin, Sonarr or Radarr under Settings, Connections.')) : null,
+      s.iptv_schedule
+        ? h('p', { class: 'note' }, t('IPTV is not part of Sync. It is updated every day at {time}, the next time {when}. You can also update it under Settings, Connections, IPTV.', {
+          time: s.iptv_schedule.at,
+          when: new Date(s.iptv_schedule.next).toLocaleString(i18n.locale, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }),
+        }))
+        : null,
       s.configured.length && !rows.length && !running ? h('p', { class: 'note' }, t('Not synced yet.')) : null,
       rows,
       s.configured.length ? syncBtn() : null);

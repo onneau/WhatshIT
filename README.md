@@ -104,6 +104,7 @@ The full list with explanations is in [`.env.example`](.env.example). You can on
 | `TV_PROFILES` | "Who's watching?" on the TV (1 = on, 0 = off) |
 | `IPTV_USER_SOURCES` | Number of own IPTV sources per user (default 3; 0 = admin only) |
 | `IPTV_MAX_STREAMS` | How many IPTV titles your subscription allows at the same time (0 or empty = not watched); can also be filled in under Settings |
+| `IPTV_REFRESH_AT` | Time of day (server time) of the daily IPTV update (default 16:00); can also be filled in under Settings |
 
 ### Users
 

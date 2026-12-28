@@ -12,8 +12,9 @@ const LABELS = { plex: 'Plex', jellyfin: 'Jellyfin', radarr: 'Radarr', sonarr: '
 // The name of a source as the person gave it (a Kodi can be called Living room).
 const nameOf = (k) => (isKodi(k) ? kodiName(k) : LABELS[k]);
 
-export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, log = NO_LOG }) {
+export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, log = NO_LOG, scheduleTickMs = 60e3 }) {
   const status = { running: false, progress: '', started_at: null, sources: {} };
+  let sinceSlot = null; // set while the daily IPTV update runs
   // With getters, so that a connection that is switched on or off in Settings counts right away.
   const available = {
     get plex() { return enabled.plex; },
@@ -245,12 +246,12 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
       return t('{n} series', { n: list.length - skipped }) + (skipped ? t(', {skipped} without TMDB link skipped', { skipped }) : '');
     },
 
-    // The movie and series list of the IPTV provider. That list is big and changes slowly, and a provider blocks whoever asks too often: an
-    // ordinary sync, even if someone presses Sync now themselves, checks at most once a day whether anything has changed (also after a
-    // failed attempt). Only whoever asks for "iptv" on purpose (the button in Settings, the API) reads sooner, and then never within half
-    // an hour of the previous attempt.
+    // The movie and series list of the IPTV provider. That list is big and changes slowly, and a provider blocks whoever asks too often:
+    // an ordinary sync (the Sync button, the hourly timer) does not read it at all. It is read once a day at a fixed time (see
+    // `dailyIptv`), or when someone asks for "iptv" on purpose (the button in Settings, the API), and then never within half an hour of
+    // the previous attempt.
     async iptv() {
-      return iptv.refresh(progress, { force: forced.has('iptv') });
+      return iptv.refresh(progress, sinceSlot != null ? { since: sinceSlot } : { force: forced.has('iptv') });
     },
 
     // Watch status and resume point of each user, merged from Plex and Jellyfin.
@@ -347,10 +348,12 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
     log.add(ok ? (quiet ? 'debug' : 'info') : 'warn', 'sync', (ok ? t('{name}: done after {seconds} s: {message}', { name: nameOf(name) || name, seconds: fmtNum((finished - started) / 1000, 1), message }) : t('{name}: failed after {seconds} s: {message}', { name: nameOf(name) || name, seconds: fmtNum((finished - started) / 1000, 1), message })));
   }
 
-  async function job(only) {
+  async function job(only, since = null) {
     forced = new Set(only || []);
+    sinceSlot = since;
     try {
-      const wanted = (n) => !only || only.includes(n) || (n === 'writeback' && only.includes('watch'));
+      // IPTV is only read when it is asked for by name (the update button, the daily time), never as part of "everything".
+      const wanted = (n) => (n === 'iptv' ? !!only?.includes('iptv') : !only || only.includes(n) || (n === 'writeback' && only.includes('watch')));
       for (const name of ORDER.filter((n) => available[n] && wanted(n))) {
         const started = Date.now();
         if (!enabled.tmdb) {
@@ -388,19 +391,51 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
     }
   }
 
-  function run(only) {
+  function run(only, { since = null } = {}) {
     if (status.running) return { started: false };
     status.running = true;
     status.started_at = Date.now();
     status.progress = t('Starting');
     log.add('info', 'sync', t('Sync started ({what})', { what: only ? only.join(', ') : t('everything') }));
-    job(only).then(() => log.add('debug', 'sync', t('Synchronisation finished')));
+    job(only, since).then(() => log.add('debug', 'sync', t('Synchronisation finished')));
     return { started: true };
+  }
+
+  // The most recent moment at or before `now` at which the daily IPTV update should have happened (server time).
+  function slotAt(now = Date.now()) {
+    const [h, m] = String(cfg.iptv.refreshAt || '16:00').split(':').map(Number);
+    const d = new Date(now);
+    d.setHours(h, m, 0, 0);
+    if (d.getTime() > now) d.setDate(d.getDate() - 1);
+    return d.getTime();
+  }
+  // The next one after `now`.
+  function nextSlot(now = Date.now()) {
+    const d = new Date(slotAt(now));
+    d.setDate(d.getDate() + 1);
+    return d.getTime();
+  }
+
+  // Once a day, at the set time (and if the server was off then: as soon as it runs again), every IPTV list is read once. A list that was
+  // read since then (also by hand) is not read again; a failed attempt counts as an attempt, so it is not repeated until the next day.
+  function dailyIptv() {
+    if (status.running || !available.iptv || !enabled.tmdb) return;
+    const slot = slotAt();
+    if (!iptv.due(slot)) return;
+    log.add('info', 'sync', t('Daily IPTV update'));
+    run(['iptv'], { since: slot });
+  }
+  let daily = null;
+  function startDaily() {
+    if (daily) return;
+    daily = setInterval(dailyIptv, scheduleTickMs);
+    daily.unref();
   }
 
   // Schedules the automatic sync. Can be called again after a change of the interval or the connections.
   let timer = null;
   function start() {
+    startDaily();
     clearTimeout(timer);
     timer = null;
     if (!ORDER.some((n) => available[n])) return;
@@ -426,6 +461,7 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
       started_at: status.started_at,
       sources: status.sources,
       configured: ORDER.filter((n) => available[n]),
+      iptv_schedule: available.iptv ? { at: cfg.iptv.refreshAt, next: nextSlot() } : null,
       writeback: writeback.status(),
     }),
   };

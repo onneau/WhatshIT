@@ -188,11 +188,11 @@ select.who { padding: 0 10px; line-height: normal; cursor: pointer; }
   font: 600 15px/1.2 var(--display);
 }
 .tabs a:hover { color: var(--text); background: var(--panel-2); }
+/* The chosen tab, on every screen: entirely in the base colour (coral) with dark letters. */
 .tabs a[aria-current="page"] {
-  color: var(--text); background: var(--ink); border-color: var(--line);
-  box-shadow: inset 0 3px 0 var(--coral); font-weight: 800;
+  color: var(--on-coral); background: var(--coral); border-color: var(--coral);
+  box-shadow: none; font-weight: 800;
 }
-.tabwrap.has-sub .tabs a[aria-current="page"]:not(:focus) { background: var(--panel-2); }
 /* A page with a second row of tabs: the main tabs scroll away with the page, only the row with the sections stays at the top. That is why
    the wrapper disappears from the layout (display: contents) and the two bars become siblings in the page. */
 .tabwrap.has-sub { position: static; display: contents; }
@@ -605,6 +605,19 @@ a.svc:hover { border-color: var(--mint); }
 .lnew .field { flex: 1 1 180px; width: 0; min-width: 0; height: 40px; font-size: 16px; }
 .lnew .btn { flex: none; white-space: nowrap; }
 
+/* ---- own watch links under the streaming services ---- */
+.ownlinks { display: grid; gap: 8px; }
+.ownrows { display: grid; gap: 6px; }
+.ownrow { display: flex; gap: 8px; align-items: center; }
+.ownlink { min-height: 40px; padding: 4px 14px; text-decoration: none; cursor: pointer; flex: 0 1 auto; min-width: 0; }
+.ownname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.ownrow .btn.ghost { flex: none; min-height: 34px; min-width: 34px; padding: 0; background: none; border-color: transparent; color: var(--muted); font-size: 20px; line-height: 1; }
+.ownrow .btn.ghost:hover:not(:disabled) { color: var(--text); border-color: var(--line); }
+.ownadd { display: grid; gap: 8px; }
+.ownadd > summary { cursor: pointer; color: var(--soft); font: 600 13px/1.4 var(--body); min-height: 28px; }
+.ownadd[open] > summary { margin-bottom: 8px; }
+.ownform .field { flex: 1 1 200px; }
+
 /* ---- buttons in the detail screen: equal in size and calmly aligned ---- */
 .actions.main { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .actions.main .btn { min-height: 46px; min-width: 0; padding: 0 12px; white-space: nowrap; }
@@ -666,16 +679,12 @@ html.tv :focus { outline: 3px solid var(--coral); outline-offset: 3px; }
 html.tv .card:focus { outline: none; }
 html.tv .card .frame { transition: transform 0.12s ease; }
 html.tv .card:focus .frame { outline: 4px solid var(--coral); outline-offset: 3px; transform: scale(1.04); }
-/* On the TV: the tab with the focus is filled coral (that is how you tell it from the chosen tab, which stands up). */
+/* On the TV the chosen tab is coral, like everywhere. The tab with the focus is told apart from it by a coral frame on a light fill, and
+   the chosen tab that has the focus gets a white frame. So there is always one coral tab (chosen) and one frame (focus). */
 /* The size comes from tv.js (fitTabs): as big as fits, so that all tabs are side by side. */
 html.tv .tabs a { padding: 12px var(--tabpad, 14px) 11px; font-size: var(--tabfs, 15px); }
-html.tv .tabs a:focus { outline: none; color: var(--on-coral); background: var(--coral); border-color: var(--coral); box-shadow: none; }
-html.tv .tabs a[aria-current="page"]:focus { box-shadow: none; }
-/* The chosen tab that does not have the focus: no coloured edge and no black. On the TV the coral is only for the focus, so that there is
-   always exactly one coral tab; the chosen one is told apart by white bold letters and a white line under it. */
-html.tv .tabwrap .tabs a[aria-current="page"]:not(:focus), html.tv .subnav a[aria-current="page"]:not(:focus) {
-  background: transparent; border-color: transparent; color: var(--text); box-shadow: inset 0 -3px 0 var(--text);
-}
+html.tv .tabs a:focus, html.tv .subnav a:focus { outline: none; color: var(--text); background: var(--panel-2); border-color: var(--coral); box-shadow: inset 0 0 0 3px var(--coral); }
+html.tv .tabs a[aria-current="page"]:focus, html.tv .subnav a[aria-current="page"]:focus { color: var(--on-coral); background: var(--coral); border-color: var(--text); box-shadow: inset 0 0 0 3px var(--text); }
 /* Filled white means "chosen" (filters); the focus is therefore a coral border, also around the button with the coral colour itself white. */
 html.tv .btn:focus, html.tv .chip:focus { border-color: var(--coral); }
 html.tv .btn.primary:focus { outline-color: var(--text); background: #ff8e7c; }
@@ -771,13 +780,11 @@ html.tv .ptile:focus { border-color: var(--coral); outline-offset: 3px; transfor
   color: var(--muted); text-decoration: none; font: 600 var(--subfs, 14px)/1.2 var(--display); white-space: nowrap;
 }
 .subnav a:hover { color: var(--text); background: var(--panel); }
-.subnav a[aria-current="page"] { background: var(--ink); border-color: var(--line); color: var(--text); font-weight: 800; box-shadow: inset 0 2px 0 var(--coral); }
+.subnav a[aria-current="page"] { background: var(--coral); border-color: var(--coral); color: var(--on-coral); font-weight: 800; box-shadow: none; }
 .subnav a small { margin-left: 7px; font-size: .78em; font-weight: 600; opacity: .7; font-variant-numeric: tabular-nums; }
 .subnav a[aria-current="page"] small { opacity: .8; }
 /* A line of explanation under the sections of Personal: what is in this list. */
 .listhint { margin: 0 0 18px; color: var(--muted); font-size: 14px; max-width: 70ch; }
-html.tv .subnav a:focus { outline: none; color: var(--on-coral); background: var(--coral); border-color: var(--coral); box-shadow: none; }
-html.tv .subnav a[aria-current="page"]:focus { box-shadow: none; }
 
 /* ---------- mijn IPTV ---------- */
 .iptvbox { display: grid; gap: 12px; }
@@ -915,7 +922,7 @@ html.tv .qclose:focus { outline: 3px solid var(--coral); outline-offset: 2px; }
   display: inline-grid; place-items: center; flex: none; width: var(--s, 40px); height: var(--s, 40px); border-radius: 50%; overflow: hidden;
   background: var(--avbg); color: var(--ink); font: 800 calc(var(--s, 40px) * 0.43) / 1 var(--display); user-select: none;
 }
-.av img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.av img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 50% 30%; }
 .av svg, .avopt svg { width: 64%; height: 64%; fill: currentColor; }
 :is(.av, .avopt) svg .ln { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 :is(.av, .avopt) svg .ln.thin { stroke-width: 1.7; }
@@ -935,6 +942,22 @@ html.tv .qclose:focus { outline: 3px solid var(--coral); outline-offset: 2px; }
 .avcolors { display: flex; flex-wrap: wrap; gap: 10px; }
 .avsw { width: 34px; height: 34px; padding: 0; border-radius: 50%; cursor: pointer; border: 2px solid transparent; background: var(--avbg); }
 .avopt:focus-visible, .avsw:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+/* Choosing a poster of a film, series or cartoon as a picture. */
+.avmore { display: grid; gap: 10px; }
+.avmore > summary { cursor: pointer; color: var(--soft); font: 600 14px/1.4 var(--body); min-height: 32px; }
+.avposters { display: grid; gap: 10px; margin-top: 8px; }
+.avgroups { display: flex; flex-wrap: wrap; gap: 6px; }
+.avfind { display: flex; gap: 8px; align-items: center; }
+.avfind .field { flex: 1 1 160px; width: 0; min-width: 0; height: 40px; font-size: 16px; }
+.avfind .btn { flex: none; }
+.avpgrid { display: grid; grid-template-columns: repeat(auto-fill, 64px); justify-content: start; gap: 8px; max-width: 100%; }
+.avpgrid > .note, .avpgrid > .formerr { grid-column: 1 / -1; }
+.avpick-poster { width: 64px; height: 64px; padding: 0; border-radius: 50%; overflow: hidden; border: 2px solid var(--line); background: var(--panel-2); cursor: pointer; }
+.avpick-poster img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 50% 30%; }
+.avpick-poster:hover:not(:disabled) { border-color: var(--muted); }
+.avpick-poster:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+.avpick-poster:disabled { opacity: .5; cursor: default; }
+html.tv .avpick-poster:focus { outline: 3px solid var(--coral); outline-offset: 3px; }
 html.tv .avopt:focus, html.tv .avsw:focus { outline: 3px solid var(--coral); outline-offset: 2px; }
 html.tv .ptile .av { --s: 60px !important; }
 

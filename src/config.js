@@ -12,6 +12,12 @@ const int = (v, d) => {
   return Number.isFinite(n) ? n : d;
 };
 
+// A time of day "16:00" (or "9:05") -> "16:00" / "09:05", otherwise ''.
+export function timeOfDay(v) {
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(trim(v));
+  return m ? `${m[1].padStart(2, '0')}:${m[2]}` : '';
+}
+
 // "http://host:8080/get.php?username=..&password=.." of ".../player_api.php" -> "http://host:8080"
 export function iptvBase(v) {
   const s = trim(v);
@@ -70,6 +76,8 @@ export const FIELDS = [
   { name: 'IPTV_PASSWORD', group: 'iptv', label: t('Password at your IPTV provider'), secret: true },
   // soft: changing it does not mean another provider, so the list is not cleared and not read again.
   { name: 'IPTV_MAX_STREAMS', group: 'iptv', label: t('Streams at the same time that your IPTV subscription allows'), kind: 'int', soft: true },
+  // soft: only the time of the daily update changes, not the provider.
+  { name: 'IPTV_REFRESH_AT', group: 'iptv', label: t('Update the IPTV list every day at (hh:mm)'), kind: 'time', soft: true },
   { name: 'STREAMLINKS_API_KEY', group: 'streamlinks', label: t('RapidAPI key for Streaming Availability'), secret: true },
   { name: 'OMDB_API_KEY', group: 'omdb', label: t('OMDb key for ratings'), secret: true },
   { name: 'SYNC_INTERVAL_MINUTES', group: 'sync', label: t('Sync automatically'), kind: 'int' },
@@ -126,6 +134,8 @@ function derive() {
       userAgent: trim(env.IPTV_USER_AGENT),
       // How many titles may play at the provider from Settings at the same time (what the subscription allows). 0 = not watched.
       maxStreams: Math.min(10, Math.max(0, int(get('IPTV_MAX_STREAMS'), 0))),
+      // The time of day (server time) at which every IPTV list is read, once a day. The Sync button does not read IPTV.
+      refreshAt: timeOfDay(get('IPTV_REFRESH_AT')) || '16:00',
       // Users' own IPTV (3.2.0). In .env only: a wrong value lets users reach your own network.
       maxPerUser: Math.min(10, Math.max(0, int(env.IPTV_USER_SOURCES, 3))), // 0 = administrator only
       allowPrivate: /^(1|true|yes|ja|on)$/i.test(trim(env.IPTV_USER_ALLOW_PRIVATE)), // also allow providers on your own network
