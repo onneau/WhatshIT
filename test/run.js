@@ -2881,6 +2881,105 @@ try {
     }
   });
 
+  await step('IPTV: after a stream stops it asks whether it was watched to the end, once, and only for what was really watched', async () => {
+    const b = await startApp({ ...IPTV_ENV, ...KODI_ENV, IPTV_WATCH_TEST_MS: '300' });
+    const wait = (ms) => new Promise((rr) => setTimeout(rr, ms));
+    const open = [];
+    const play = async (url, init = {}) => {
+      const ctrl = new AbortController();
+      open.push(ctrl);
+      const res = await fetch(url, { ...init, signal: ctrl.signal });
+      return { res, ctrl };
+    };
+    try {
+      await b.post('/api/sync', { sources: ['iptv'] });
+      await waitSync(b);
+      const me = b.as((await b.get('/api/users')).data.users[0].id);
+      const anna = (await b.post('/api/users', { name: 'Anna' })).data;
+      const other = b.as(anna.id);
+      const items = (await me.get('/api/sources/movie/603')).data.iptv.items;
+      const url501 = b.base + items.find((i) => i.ext_id === 501).stream;
+      const url504 = b.base + items.find((i) => i.ext_id === 504).stream;
+      const urlTv = b.base + (await me.get('/api/sources/tv/1399')).data.iptv.items[0].stream;
+      X.endless = true;
+      X.endlessOpen = 0;
+      const look = async (who = me) => (await who.get('/api/iptv/watch')).data;
+
+      // Nothing started on purpose: nothing to ask and nothing to wait for.
+      assert.deepEqual(await look(), { ask: [], waiting: 0 });
+
+      // Play on the TV (Kodi): until the stream runs, it waits; while it runs, too; after it stops there is a moment of grace, then the question.
+      let r = await me.post('/api/iptv/play', { type: 'movie', tmdb_id: 603, ext_id: 501 });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.deepEqual(await look(), { ask: [], waiting: 1 }, 'started, no stream yet');
+      const first = await play(url501, { headers: { 'User-Agent': 'Kodi/21.1' } });
+      await first.res.body.getReader().read();
+      await wait(450);
+      assert.deepEqual(await look(), { ask: [], waiting: 1 }, 'the stream is running');
+      assert.deepEqual(await look(other), { ask: [], waiting: 0 }, 'someone else does not see it');
+      first.ctrl.abort();
+      await wait(100);
+      assert.deepEqual(await look(), { ask: [], waiting: 1 }, 'just stopped: wait a moment, the player may seek');
+      await wait(450);
+      const q = await look();
+      assert.equal(q.waiting, 0);
+      assert.equal(q.ask.length, 1);
+      assert.deepEqual({ ...q.ask[0], id: undefined }, { id: undefined, type: 'movie', tmdb_id: 603, season: null, episode: null, label: 'The Matrix', minutes: 1 });
+      assert.ok(!JSON.stringify(q).includes(KEYS.iptvPassword) && !JSON.stringify(q).includes('501'), 'nothing of the provider in the answer');
+      assert.equal((await look()).ask.length, 1, 'it stays until it is answered');
+      assert.equal((await me.post('/api/iptv/watch/done', { id: q.ask[0].id })).status, 200);
+      assert.deepEqual(await look(), { ask: [], waiting: 0 }, 'answered: gone');
+      // What the website does with the answer: Yes is Watched, No with minutes is the point where you stopped.
+      assert.equal((await me.post('/api/progress', { type: 'movie', tmdb_id: 603, position_seconds: 42 * 60 })).status, 200);
+      assert.equal((await me.post('/api/watched', { type: 'movie', tmdb_id: 603, watched: true })).status, 200);
+
+      // Playing it yourself on this device: note it first, the same question follows. A stream of a moment is nothing watched.
+      r = await me.post('/api/iptv/watch', { type: 'movie', tmdb_id: 603, ext_id: 504 });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal(r.data.label, 'The Matrix');
+      const brief = await play(url504);
+      await brief.res.body.getReader().read();
+      brief.ctrl.abort();
+      await wait(700);
+      assert.deepEqual(await look(), { ask: [], waiting: 0 }, 'a stream of less than the minimum is not a viewing');
+
+      // An episode: the question names season and episode. Several requests for the same episode (seeking) are one viewing.
+      r = await me.post('/api/iptv/watch', { type: 'tv', tmdb_id: 1399, ext_id: 701 });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal(r.data.label, 'Game of Thrones S01E01');
+      const one = await play(urlTv);
+      await one.res.body.getReader().read();
+      const two = await play(urlTv, { headers: { Range: 'bytes=100-' } });
+      await two.res.body.getReader().read();
+      await wait(450);
+      one.ctrl.abort();
+      await wait(600);
+      assert.deepEqual(await look(), { ask: [], waiting: 1 }, 'the other request of the same episode is still running');
+      two.ctrl.abort();
+      await wait(600);
+      const tv = await look();
+      assert.equal(tv.ask.length, 1);
+      assert.deepEqual([tv.ask[0].type, tv.ask[0].tmdb_id, tv.ask[0].season, tv.ask[0].episode, tv.ask[0].label], ['tv', 1399, 1, 1, 'Game of Thrones S01E01']);
+      await me.post('/api/iptv/watch/done', { id: tv.ask[0].id });
+
+      // A start that never gets a stream stays "waiting", and is quietly dropped when its user is gone.
+      await me.post('/api/iptv/watch', { type: 'movie', tmdb_id: 603, ext_id: 501 });
+      assert.deepEqual(await look(), { ask: [], waiting: 1 });
+      assert.equal((await b.del(`/api/users/${anna.id}`)).status, 200);
+      // Only your own source, valid numbers and everything together.
+      assert.equal((await me.post('/api/iptv/watch', { type: 'movie', tmdb_id: 603, ext_id: 999999 })).status, 404);
+      assert.equal((await me.post('/api/iptv/watch', { type: 'movie', tmdb_id: 603 })).status, 400);
+      assert.equal((await me.post('/api/iptv/watch', { type: 'tv', tmdb_id: 1399, ext_id: 701, season: 1 })).status, 400);
+      assert.equal((await me.post('/api/iptv/watch', { type: 'movie', tmdb_id: 603, ext_id: 501, source_id: 77 })).status, 404, 'not a source of someone else');
+      assert.equal((await b.anon.get('/api/iptv/watch')).status, 401, 'only when logged in');
+    } finally {
+      X.endless = false;
+      for (const c of open) c.abort();
+      await wait(100);
+      await b.stop();
+    }
+  });
+
   await step('Kodi: the watcher looks often enough, gives up if nothing starts, and one at a time', async () => {
     const { createKodiWatch } = await import(`${root}/src/kodiwatch.js`);
     const mk = (players, extra = {}) => {

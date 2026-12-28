@@ -3813,6 +3813,9 @@
     return playable.map((it) => {
       const hint = [it.source, many ? it.name : null, many ? it.category : null].filter(Boolean).join(' · ') || null;
       const absolute = new URL(it.stream, location.origin).href;
+      const watchBody = { type: x.type, tmdb_id: x.tmdb_id, ext_id: it.ext_id, source_id: it.source_id, ...(x.type === 'tv' && x.target ? { season: x.target.season, episode: x.target.episode } : {}) };
+      // Playing it ourselves (in a player on this device): note that it is about to start, so that afterwards we can ask whether it was finished.
+      const noteWatch = () => { api('/api/iptv/watch', watchBody).then(() => iptvWatchCheck()).catch(() => {}); };
       const buttons = [];
       // One button per Kodi (with one Kodi it is just "Play on the TV").
       for (const kd of p.kodis || []) {
@@ -3822,8 +3825,7 @@
         play.addEventListener('click', async () => {
           play.disabled = true;
           try {
-            const tt = x.target;
-            const body = { kodi: kd.id, type: x.type, tmdb_id: x.tmdb_id, ext_id: it.ext_id, source_id: it.source_id, ...(x.type === 'tv' && tt ? { season: tt.season, episode: tt.episode } : {}) };
+            const body = { kodi: kd.id, ...watchBody };
             let r;
             try {
               r = await playOnKodi('/api/iptv/play', body);
@@ -3834,6 +3836,7 @@
               r = await playOnKodi('/api/iptv/play', { ...body, takeover: true });
             }
             toast(multi ? t('{label} is playing on {name} (Kodi)', { label: r.label, name: kd.name }) : t('{label} is playing on the TV (Kodi)', { label: r.label }));
+            iptvWatchCheck(); // from now on we look at when it stops
           } catch (e) {
             toast(e.message, 'error');
           } finally {
@@ -3846,15 +3849,16 @@
       if (APP) here.push(h('button', { class: 'btn', type: 'button', title: t('Choose a player on this device (Kodi, VLC, ...); the stream comes from {app}'), onclick: () => {
         if (!dataOk(t('the stream'))) return;
         const res = openNative({ video_url: absolute, chooser_title: t('Play with') }, '');
+        if (res === 'ok') noteWatch();
         // On the TV Kodi can be chosen from the list: then too we pay attention to Stop (see playOnKodi).
         const mine = kodiHere();
         if (res === 'ok' && mine && kodiOnThisTv(mine)) api('/api/kodi/watch', { kodi: mine }).catch(() => {});
       } }, t('Play on this device')));
-      else here.push(h('a', { class: 'btn', href: absolute, target: '_blank', rel: 'noopener noreferrer', title: t('Open the stream on this device or in a player you have there') }, t('Open stream here')));
+      else here.push(h('a', { class: 'btn', href: absolute, target: '_blank', rel: 'noopener noreferrer', onclick: noteWatch, title: t('Open the stream on this device or in a player you have there') }, t('Open stream here')));
       // An iPhone or iPad cannot play every format in the browser (no MKV): there VLC and Infuse take over.
       if (!APP && window.Players?.isIos()) {
         for (const p of window.Players.links(absolute)) {
-          here.push(h('a', { class: 'btn', href: p.href, title: t('Opens the stream in {name}. You need that app on your iPhone or iPad.', { name: p.name }) }, t('Open in {name}', { name: p.name })));
+          here.push(h('a', { class: 'btn', href: p.href, onclick: noteWatch, title: t('Opens the stream in {name}. You need that app on your iPhone or iPad.', { name: p.name }) }, t('Open in {name}', { name: p.name })));
         }
       }
       return sourceRow('IPTV', hint, playGroup('tv', manyKodis() ? null : (p.kodis || [])[0]?.id, ...buttons), playGroup('here', null, ...here));
@@ -3876,7 +3880,7 @@
         const where = direct ? t(" Opens the title's page right away.") : '';
         if (!APP) {
           if (direct) {
-            return h('a', { class: 'svc svclink', href: direct, target: '_blank', rel: 'noopener noreferrer', title: `${it.name}: ${how}.${where}` },
+            return h('a', { class: 'svc svclink', href: direct, target: '_blank', rel: 'noopener noreferrer', onclick: () => noteAway(x), title: `${it.name}: ${how}.${where}` },
               ...chip.childNodes, h('small', {}, how));
           }
           chip.title = `${it.name}: ${how}`;
@@ -3886,11 +3890,14 @@
         const b = h('button', {
           class: `svc svcbtn${it.found ? ' has' : ''}`, type: 'button',
           title: (it.found ? t('{name} is on this phone ({how})', { name: it.name, how }) : t('{name} ({how}), not found on this phone', { name: it.name, how })) + where,
-          onclick: () => openNative({
-            name: it.name, packages: it.packages,
-            deep_link: target ? { uri: target, extras: {} } : null,
-            fallback_url: direct || webUrl(reg.link),
-          }, looking(x)),
+          onclick: () => {
+            const res = openNative({
+              name: it.name, packages: it.packages,
+              deep_link: target ? { uri: target, extras: {} } : null,
+              fallback_url: direct || webUrl(reg.link),
+            }, looking(x));
+            if (res === 'ok' || res === 'launched' || res === 'web') noteAway(x);
+          },
         }, ...chip.childNodes, h('small', {}, how));
         return b;
       });
@@ -4552,16 +4559,17 @@
   // A question with two buttons that stays until it is answered. Resolves to true for "yes". Escape and Back mean "no". Focus starts on
   // "yes" (an OK on the remote control is the natural second press), but a press that is still on its way (key repeat) is ignored for a
   // moment so that it can never answer by accident.
-  function askYesNo({ title, text, yes, no }) {
+  // later: when given, closing with Escape or beside the window is not "no" but null ("not now"; nothing was answered).
+  function askYesNo({ title, text, yes, no, later }) {
     return new Promise((resolve) => {
-      if ($('#dlg')) return resolve(false);
+      if ($('#dlg')) return resolve(later ? null : false);
       const opener = document.activeElement;
       const since = Date.now();
       const onKey = (e) => {
         if (e.key !== 'Escape') return;
         e.preventDefault();
         e.stopPropagation();
-        close(false);
+        close(later ? null : false);
       };
       function close(answer) {
         document.removeEventListener('keydown', onKey, true);
@@ -4573,7 +4581,7 @@
       const yesBtn = h('button', { class: 'btn primary', type: 'button', onclick: () => { if (Date.now() - since > 450) close(true); } }, yes);
       const noBtn = h('button', { class: 'btn', type: 'button', onclick: () => close(false) }, no);
       const wrap = h('div', { id: 'dlg', class: 'qwrap' },
-        h('div', { class: 'qscrim', onclick: () => close(false) }),
+        h('div', { class: 'qscrim', onclick: () => close(later ? null : false) }),
         h('div', { class: 'qmenu dlgbox', role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'dlgt', 'aria-describedby': text ? 'dlgd' : null },
           h('h2', { id: 'dlgt', class: 'qt' }, title),
           text ? h('p', { id: 'dlgd', class: 'qs' }, text) : null,
@@ -4584,6 +4592,174 @@
       yesBtn.focus({ preventScroll: true });
     });
   }
+
+  // A window with one number to enter (minutes). Gives the number, or null for Skip, Escape or an empty field.
+  function askMinutes({ title, text, label, placeholder, ok, skip }) {
+    return new Promise((resolve) => {
+      if ($('#dlg')) return resolve(null);
+      const opener = document.activeElement;
+      const since = Date.now();
+      const onKey = (e) => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        close(null);
+      };
+      function close(answer) {
+        document.removeEventListener('keydown', onKey, true);
+        wrap.remove();
+        $('#shell').inert = false;
+        try { opener?.focus?.({ preventScroll: true }); } catch { /* the button is gone */ }
+        resolve(answer);
+      }
+      const err = h('p', { class: 'formerr', role: 'alert' });
+      const input = h('input', { class: 'field', id: 'dlgn', type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: placeholder || '', 'aria-label': label });
+      const submit = () => {
+        const v = input.value.trim();
+        if (!v) return close(null);
+        const n = Number(v);
+        if (!/^\d{1,4}$/.test(v) || n < 1) {
+          err.textContent = t('Enter a number of minutes, for example 45.');
+          return;
+        }
+        close(n);
+      };
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (Date.now() - since > 450) submit();
+        }
+      });
+      const wrap = h('div', { id: 'dlg', class: 'qwrap' },
+        h('div', { class: 'qscrim', onclick: () => close(null) }),
+        h('div', { class: 'qmenu dlgbox', role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'dlgt', 'aria-describedby': text ? 'dlgd' : null },
+          h('h2', { id: 'dlgt', class: 'qt' }, title),
+          text ? h('p', { id: 'dlgd', class: 'qs' }, text) : null,
+          h('div', { class: 'lbl' }, h('label', { for: 'dlgn' }, label), input, err),
+          h('div', { class: 'dlgbtns' },
+            h('button', { class: 'btn', type: 'button', onclick: () => close(null) }, skip),
+            h('button', { class: 'btn primary', type: 'button', onclick: () => { if (Date.now() - since > 450) submit(); } }, ok))));
+      document.body.append(wrap);
+      $('#shell').inert = true;
+      document.addEventListener('keydown', onKey, true);
+      input.focus({ preventScroll: true });
+    });
+  }
+
+  /* ------------------ IPTV: afterwards ask whether it was watched to the end ------------------ */
+
+  // {app} does not know what you watched of an IPTV stream, only that it started and stopped. So after a stream has stopped it asks one
+  // thing: finished watching? Yes: watched. No: you can enter how many minutes you got, or skip. The server keeps what is pending (also
+  // when this page was closed in between), and this page only asks while something is pending or running.
+  const IW = { timer: null, busy: false };
+  async function iptvWatchCheck() {
+    clearTimeout(IW.timer);
+    if (IW.busy || S.loggedOut || !S.me) return;
+    if ($('#dlg')) { // another window is open: not now
+      IW.timer = setTimeout(iptvWatchCheck, 5000);
+      return;
+    }
+    let r;
+    try {
+      r = await api('/api/iptv/watch');
+    } catch {
+      IW.timer = setTimeout(iptvWatchCheck, 30000); // no connection: try again later
+      return;
+    }
+    if (r.ask?.length) {
+      IW.busy = true;
+      try {
+        for (const it of r.ask) await askWatched(it);
+      } finally {
+        IW.busy = false;
+      }
+      IW.timer = setTimeout(iptvWatchCheck, 1000); // then look again: there may be more
+      return;
+    }
+    if (r.waiting) IW.timer = setTimeout(iptvWatchCheck, document.hidden ? 60000 : 15000);
+  }
+  async function askWatched(it) {
+    const body = { type: it.type, tmdb_id: it.tmdb_id, ...(it.season ? { season: it.season, episode: it.episode } : {}) };
+    try {
+      const done = await askYesNo({
+        title: t('Finished watching?'),
+        text: it.label,
+        yes: t('Yes, finished'),
+        no: t('No'),
+        later: true,
+      });
+      if (done === true) {
+        await api('/api/watched', { ...body, watched: true });
+        toast(t('{label} is marked as watched', { label: it.label }));
+      } else if (done === false) {
+        const min = await askMinutes({
+          title: t('How far did you get?'),
+          text: it.label,
+          label: t('Minutes watched'),
+          placeholder: it.minutes ? String(it.minutes) : '',
+          ok: t('Save'),
+          skip: t('Skip'),
+        });
+        if (min) {
+          await api('/api/progress', { ...body, position_seconds: min * 60 });
+          toast(t('Saved: {label} stopped at minute {n}', { label: it.label, n: min }));
+        }
+      }
+      if (done !== null) refreshCounts?.();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      if (it.id) await api('/api/iptv/watch/done', { id: it.id }).catch(() => {});
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') iptvWatchCheck();
+  });
+
+  // Streaming apps (HBO Max, Videoland, Netflix, ...) do not go through {app} at all: it cannot see when you stop. All it knows is that you
+  // opened such an app from the Watch list and, later, came back. So it notes what you opened and, once you have been away for a few
+  // minutes, asks the same thing: finished watching? (Kept in this browser or app, so it survives the app being closed in between.)
+  const AWAY_KEY = `${i18n.slug}.away`;
+  const AWAY = { hiddenAt: null, timer: null };
+  const AWAY_MIN = 3 * 60e3; // away for less than this: you probably did not watch anything
+  const AWAY_MAX = 12 * 3600e3;
+  function noteAway(x) {
+    if (x.type === 'tv' && !x.target) return; // a series without an episode: nothing to mark
+    const note = { type: x.type, tmdb_id: x.tmdb_id, label: x.target ? `${x.title} ${x.target.code}` : x.title, at: Date.now(), ...(x.type === 'tv' ? { season: x.target.season, episode: x.target.episode } : {}) };
+    store.set(AWAY_KEY, JSON.stringify(note));
+    AWAY.hiddenAt = null;
+  }
+  async function awayCheck() {
+    clearTimeout(AWAY.timer);
+    let note = null;
+    try {
+      note = JSON.parse(store.get(AWAY_KEY) || 'null');
+    } catch { /* unreadable: forget it */ }
+    if (!note || !note.tmdb_id || Date.now() - note.at > AWAY_MAX) {
+      if (note) store.del(AWAY_KEY);
+      return;
+    }
+    if (S.loggedOut || !S.me) return;
+    // Away since the page went out of sight (or, if the app was closed in the meantime, since the app was opened).
+    const since = AWAY.hiddenAt && AWAY.hiddenAt >= note.at ? AWAY.hiddenAt : note.at;
+    const away = Date.now() - since;
+    if (away < AWAY_MIN) return;
+    if ($('#dlg') || IW.busy) {
+      AWAY.timer = setTimeout(awayCheck, 5000);
+      return;
+    }
+    store.del(AWAY_KEY); // once
+    IW.busy = true;
+    try {
+      await askWatched({ type: note.type, tmdb_id: note.tmdb_id, season: note.season || null, episode: note.episode || null, label: note.label, minutes: AWAY.hiddenAt ? Math.round(away / 60e3) : 0 });
+    } finally {
+      IW.busy = false;
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') AWAY.hiddenAt = Date.now();
+    else awayCheck();
+  });
 
   function wireSearchAndExit() {
     $('#searchico').replaceChildren(icon('search', 20));
@@ -4748,6 +4924,8 @@
     renderSync();
     onRoute();
     if (S.me?.admin && S.session.tv_profiles && !onTv()) startTvRequests();
+    iptvWatchCheck(); // something that stopped while the page was closed
+    awayCheck(); // and a streaming app that was opened before the app was closed
   }
 
   /* ------------------ a TV asks to log in (on the administrator's phone) ------------------ */

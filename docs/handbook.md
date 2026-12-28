@@ -219,6 +219,20 @@ Under Settings, Connections there is **Streaming links**. With it WhatshIT fetch
 - For a series WhatshIT uses the episode's page, otherwise the season's, otherwise the series'. The service gives no numbers, only an order. If the number of seasons or episodes does not match TMDB, WhatshIT does not guess and opens the series.
 - Whether an app opens a particular address itself is up to the app. If that fails, WhatshIT opens the app on its home page.
 
+### Finished watching?
+
+WhatshIT does not know what you watched in an IPTV stream or in a streaming app (HBO Max, Videoland, Netflix and the like). So it asks afterwards, and only this: **Finished watching?**
+
+- **Yes, finished** puts the movie or episode on Watched.
+- **No** lets you enter how many minutes you got (**Minutes watched**). That minute is then the point where you stopped, and the title shows under In progress. If you leave the field empty or choose **Skip**, nothing is recorded. A title that is already on Watched gets no minute: mark it as unwatched first.
+- If you close the window with Escape (or Back), nothing is recorded and WhatshIT does not ask again.
+
+When the question comes:
+
+- **IPTV** (Play on the TV, or a stream in a player on this device): the video passes through WhatshIT, so WhatshIT sees it stop. A minute and a half later (a player asks again for a moment when you seek) the question comes, as soon as you have WhatshIT open or go back to it. If the stream lasted less than a minute, nothing was watched and no question follows. If the provider cuts the connection because you paused, WhatshIT waits twenty minutes before asking. What WhatshIT remembers lives only in the memory of the server: after a restart it no longer asks.
+- **Streaming apps:** these do not go through WhatshIT, so it cannot see you stop. WhatshIT remembers on the device itself that you opened the app from Watch and asks as soon as you come back **at least three minutes later**. For a series it is about the episode that Watch was showing.
+- **Plex, Jellyfin and Kodi** from your library are outside this: WhatshIT reads the watch status there itself.
+
 ### On an iPhone or iPad
 
 Open the address of your WhatshIT in Safari (or another browser). Everything WhatshIT does itself works there: lists, calendar, synchronisation, write-back, requests, accounts, the log and the API. If you want it as an app on your home screen, choose Share, **Add to Home Screen**: it gets its own icon and opens without an address bar. Outside your own network you need https (see [Safely over the internet](#safely-over-the-internet)). This is how Watch works in a browser:
@@ -334,7 +348,7 @@ If you have an IPTV subscription with an **Xtream** login (a server, a username 
 Good to know:
 
 - Many providers allow only **one or two connections at a time**. Close a stream before you start the next. Some players open a stream twice for a moment; then check in the test how many connections you have. WhatshIT can help with this: see *Not too many streams at once* below.
-- WhatshIT does **not track what you watched via IPTV**. Mark the movie or episode as Watched yourself.
+- WhatshIT does **not keep track of what you watched via IPTV**, but asks afterwards: see *Finished watching?* under Watching and the Android app.
 - The connection is built on the Xtream protocol and tested with a fake provider. If your provider does something odd, look under Sync at what it says and what the titles are called there.
 - The address `/iptv/...` is protected with a signature and works for **24 hours**, but anyone with such an address can see the video in that time (it is deliberately without login, so that Kodi and video players can open it). The address names the source, so an address from one source does not work with another. If you put a proxy with its own login in front of WhatshIT, let `/iptv/` through there without login.
 

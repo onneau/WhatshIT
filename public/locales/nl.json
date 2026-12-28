@@ -1306,5 +1306,14 @@
   "playing: not started, the number of streams at the same time has been reached": "afspelen: niet gestart, het aantal streams tegelijk is bereikt",
   "IPTV is already in use: your subscription allows {n} stream at the same time. Stop the other one first.": "IPTV is al in gebruik: je abonnement staat {n} stream tegelijk toe. Stop eerst de andere.",
   "IPTV is already in use: your subscription allows {n} streams at the same time. Stop one of them first.": "IPTV is al in gebruik: je abonnement staat {n} streams tegelijk toe. Stop er eerst een.",
-  "Another IPTV stream is already playing, and your subscription allows only that one. Stop it and play this one?": "Er speelt al een andere IPTV-stream en je abonnement staat alleen die ene toe. Stoppen en deze afspelen?"
+  "Another IPTV stream is already playing, and your subscription allows only that one. Stop it and play this one?": "Er speelt al een andere IPTV-stream en je abonnement staat alleen die ene toe. Stoppen en deze afspelen?",
+  "Enter a number of minutes, for example 45.": "Vul een aantal minuten in, bijvoorbeeld 45.",
+  "Finished watching?": "Afgekeken?",
+  "Yes, finished": "Ja, afgekeken",
+  "No": "Nee",
+  "{label} is marked as watched": "{label} staat nu bij Gezien",
+  "How far did you get?": "Hoever ben je gekomen?",
+  "Minutes watched": "Aantal minuten gekeken",
+  "Skip": "Overslaan",
+  "Saved: {label} stopped at minute {n}": "Opgeslagen: {label} gestopt bij minuut {n}"
 }

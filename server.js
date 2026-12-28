@@ -24,6 +24,7 @@ import { createExtras } from './src/extras.js';
 import { createKodi } from './src/kodi.js';
 import { createAuth } from './src/auth.js';
 import { createIptv } from './src/iptv.js';
+import { createIptvWatch } from './src/iptvwatch.js';
 import { createLists } from './src/lists.js';
 import { createAppDist } from './src/appdist.js';
 import { createKodiWatch } from './src/kodiwatch.js';
@@ -73,6 +74,13 @@ const jellyfin = createJellyfin(cfg.jellyfin);
 // Every Kodi has its own connection ('kodi', 'kodi2', ...); an unused one has no address and is never called.
 const kodis = Object.fromEntries(KODI_IDS.map((id) => [id, createKodi(cfg[id])]));
 const iptv = createIptv({ db, conf: cfg.iptv, enabled, log });
+// Afterwards: was it watched to the end? (Only for testing: waiting times in milliseconds.)
+const iptvWatch = createIptvWatch({
+  iptv,
+  ...(process.env.IPTV_WATCH_TEST_MS
+    ? { grace: Number(process.env.IPTV_WATCH_TEST_MS), cutGrace: Number(process.env.IPTV_WATCH_TEST_MS) * 4, minMs: Number(process.env.IPTV_WATCH_TEST_MS), startWait: 60e3 }
+    : {}),
+});
 const appDist = createAppDist({ dir: cfg.appDistDir || path.join(ROOT, 'dist') });
 const kodiWatch = createKodiWatch({
   kodis,
@@ -104,7 +112,7 @@ const pullTitle = async (user, type, id) => {
   await userSync.run(user, undefined, { title: { type, id } });
   writeback.flush({ userId: user.id }).catch(() => {});
 };
-const sources = createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, users, streamlinks, pull: pullTitle, log, deadlines: process.env.WATCH_DEADLINE_MS ? Object.fromEntries(PARTS.map((n) => [n, Number(process.env.WATCH_DEADLINE_MS)])) : undefined }); // (the variable is only for the tests)
+const sources = createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, iptvWatch, users, streamlinks, pull: pullTitle, log, deadlines: process.env.WATCH_DEADLINE_MS ? Object.fromEntries(PARTS.map((n) => [n, Number(process.env.WATCH_DEADLINE_MS)])) : undefined }); // (the variable is only for the tests)
 const sync = createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, log });
 
 // Kodi has one watch status. If no user is linked to it yet, it becomes the first user.
@@ -539,6 +547,7 @@ route('DELETE', /^\/api\/users\/(\d+)$/, async ({ params, user }) => {
   if (Number(params[0]) === Number(user.id)) throw httpError(409, t('You cannot delete your own account. Ask another admin to do it.'));
   const gone = users.get(Number(params[0]));
   users.remove(Number(params[0]));
+  iptvWatch.forget(Number(params[0]));
   log.add('info', 'login', t('Account deleted: {name}', { name: gone?.name || t('number {id}', { id: params[0] }) }));
   return { ok: true };
 }, { access: 'admin' });
@@ -817,6 +826,24 @@ route('POST', /^\/api\/iptv\/play$/, async ({ body, user, req }) => {
   const out = await kodiPlay(t('IPTV playing via Kodi on the TV'), body, () => sources.playIptvOnKodi(user, type, id, extId, season ? { season, episode } : null, originOf(req), optInt(body.source_id) || 0, kodiOf(body), body.takeover === true));
   watchAfterStop(body);
   return out;
+});
+
+// IPTV is not tracked: WhatshIT only sees that a stream starts and stops. These routes let the website ask afterwards whether it was
+// watched to the end. watch (POST): "I am about to play this myself in a player on this device"; (GET): what has stopped and what is
+// still running; done: the question was answered or put aside. Nothing leaves the server but the title the user started themselves.
+route('POST', /^\/api\/iptv\/watch$/, async ({ body, user }) => {
+  const { type, id } = ref(body.type, body.tmdb_id);
+  const extId = optInt(body.ext_id);
+  if (!extId) throw httpError(400, t('Give the number at the provider (ext_id)'));
+  const season = optInt(body.season);
+  const episode = optInt(body.episode);
+  if (!!season !== !!episode) throw httpError(400, t('Give season and episode together'));
+  return sources.watchIptv(user, type, id, extId, season ? { season, episode } : null, optInt(body.source_id) || 0);
+});
+route('GET', /^\/api\/iptv\/watch$/, ({ user }) => iptvWatch.poll(user.id));
+route('POST', /^\/api\/iptv\/watch\/done$/, ({ body, user }) => {
+  iptvWatch.done(user.id, String(body?.id || ''));
+  return { ok: true };
 });
 
 route('GET', /^\/api\/sources\/(\w+)\/(\d+)$/, async ({ params, query, user }) => {

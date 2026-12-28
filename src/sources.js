@@ -61,7 +61,7 @@ export const PARTS = ['plex', 'jellyfin', ...KODI_IDS, 'iptv', 'links'];
 // How long we wait for the other Kodi's to tell where they are before playing on one of them.
 const PULL_MS = 4000;
 
-export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, users, streamlinks, pull = async () => {}, log = NO_LOG, deadlines = DEADLINE }) {
+export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, iptvWatch = { start() {}, done() {} }, users, streamlinks, pull = async () => {}, log = NO_LOG, deadlines = DEADLINE }) {
   const extOf = db.prepare('SELECT ext_id FROM library WHERE type = ? AND tmdb_id = ? AND source = ?');
   const lastSeen = db.prepare(
     `SELECT season, episode FROM watched WHERE user_id = ? AND type = 'tv' AND tmdb_id = ? AND season > 0
@@ -75,6 +75,33 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
   const realSeasons = (d) => (d.seasons || []).filter((s) => s.number > 0).sort((a, b) => a.number - b.number);
 
   // "Next up": where you left off, otherwise the episode after the last one you watched, otherwise episode 1.
+  // What a title at the IPTV provider comes down to: the source, the address of the stream in the app, which stream that is at the
+  // provider (kind and number, to see whether it is already playing) and what to call it.
+  async function iptvPlan(user, type, id, extId, wanted, sourceId) {
+    const src = iptv.resolve(user, sourceId); // only a source of your own (or, as administrator, the one from Settings)
+    if (!src) throw httpError(404, t('This IPTV source does not exist (any more).'));
+    const d = await tmdb.details(type, id);
+    const item = iptv.find([src], type, id, d).find((x) => x.ext_id === extId);
+    if (!item) throw httpError(404, t("This title is no longer in your IPTV provider's list. Sync if you just refreshed the list."));
+    if (type === 'movie') {
+      return { src, type, id, season: null, episode: null, label: d.title, path: iptv.streamPath(src, 'movie', item.ext_id, item.ext), playing: ['movie', item.ext_id] };
+    }
+    const state = queries.getState(user.id, type, id, d.total_episodes);
+    const target = wanted?.season && wanted?.episode ? { ...wanted } : await nextUp(user, id, d, state);
+    if (!target) throw httpError(409, t('You have watched all episodes.'));
+    let hit;
+    try {
+      hit = (await iptv.episodes(src, item.ext_id)).find((e) => e.season === target.season && e.episode === target.episode);
+    } catch (e) {
+      throw httpError(502, t('The IPTV provider is unreachable ({v1})', { v1: e.status ? e.message : t('no response') }));
+    }
+    if (!hit) throw httpError(404, t('Episode {v1} is not at your IPTV provider.', { v1: ref(type, target.season, target.episode) }));
+    return {
+      src, type, id, season: target.season, episode: target.episode, label: `${d.title} ${ref(type, target.season, target.episode)}`,
+      path: iptv.streamPath(src, 'series', hit.id, hit.ext), playing: ['series', hit.id],
+    };
+  }
+
   async function nextUp(user, id, d, state) {
     const seasons = realSeasons(d);
     if (!seasons.length) return null;
@@ -408,32 +435,8 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
     async playIptvOnKodi(user, type, id, extId, wanted, origin, sourceId = 0, kodiId, takeover = false) {
       kodiId = pickKodi(kodiId);
       if (!(user.role === 'admin' || user.can_kodi)) throw httpError(403, t('You may not watch via Kodi. Ask the admin.'));
-      const src = iptv.resolve(user, sourceId); // only a source of your own (or, as administrator, the one from Settings)
-      if (!src) throw httpError(404, t('This IPTV source does not exist (any more).'));
-      const d = await tmdb.details(type, id);
-      const item = iptv.find([src], type, id, d).find((x) => x.ext_id === extId);
-      if (!item) throw httpError(404, t("This title is no longer in your IPTV provider's list. Sync if you just refreshed the list."));
-      let path;
-      let label = d.title;
-      let playing; // [kind, number] of what the provider streams, to see whether another title is already playing
-      if (type === 'movie') {
-        path = iptv.streamPath(src, 'movie', item.ext_id, item.ext);
-        playing = ['movie', item.ext_id];
-      } else {
-        const state = queries.getState(user.id, type, id, d.total_episodes);
-        const target = wanted?.season && wanted?.episode ? { ...wanted } : await nextUp(user, id, d, state);
-        if (!target) throw httpError(409, t('You have watched all episodes.'));
-        let hit;
-        try {
-          hit = (await iptv.episodes(src, item.ext_id)).find((e) => e.season === target.season && e.episode === target.episode);
-        } catch (e) {
-          throw httpError(502, t('The IPTV provider is unreachable ({v1})', { v1: e.status ? e.message : t('no response') }));
-        }
-        if (!hit) throw httpError(404, t('Episode {v1} is not at your IPTV provider.', { v1: ref(type, target.season, target.episode) }));
-        path = iptv.streamPath(src, 'series', hit.id, hit.ext);
-        playing = ['series', hit.id];
-        label = `${d.title} ${ref(type, target.season, target.episode)}`;
-      }
+      const plan = await iptvPlan(user, type, id, extId, wanted, sourceId);
+      const { src, path, playing, label } = plan;
       // Does the subscription have room? If not, the website asks whether the other stream may be stopped, and then comes back with takeover.
       if (iptv.busy(src, ...playing)) {
         if (!takeover) {
@@ -441,12 +444,22 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
         }
         await iptv.release(src, ...playing);
       }
+      const watching = iptvWatch.start(user.id, plan); // before Kodi asks for the stream, so that nothing is missed
       try {
         await kodis[kodiId].playFile(`${origin}${path}`);
       } catch (e) {
+        iptvWatch.done(user.id, watching);
         throw kodiError(e, kodiId);
       }
       return { ok: true, label, kodi: kodiName(kodiId) };
+    },
+
+    // The website is about to play an IPTV stream itself (in a player on this device): note what is being watched, so that afterwards
+    // it can ask whether it was watched to the end.
+    async watchIptv(user, type, id, extId, wanted, sourceId = 0) {
+      const plan = await iptvPlan(user, type, id, extId, wanted, sourceId);
+      iptvWatch.start(user.id, plan);
+      return { ok: true, label: plan.label };
     },
 
     // wanted = { season, episode } of a chosen episode, or null for the next one.
