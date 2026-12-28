@@ -13,7 +13,7 @@ import { t } from './i18n.js';
 const MIN = 60e3;
 const HOUR = 60 * MIN;
 
-const norm = (s) => String(s || '').toLowerCase().replace(/\+/g, 'plus').replace(/[^a-z0-9]/g, '');
+const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\+/g, 'plus').replace(/[^a-z0-9]/g, '');
 const streamerFor = (name) => STREAMERS.find((s) => s.re.test(name)) || null;
 
 // Same service? "Disney Plus" (TMDB) and "Disney+" (here), "Amazon Prime Video" and "Prime Video".
@@ -26,6 +26,10 @@ export function sameService(a, b) {
 
 // Subscription comes before renting and buying: that is what you can watch at no extra cost.
 const TYPE_RANK = { subscription: 0, free: 1, addon: 2, rent: 3, buy: 4 };
+
+// Services that TMDB does not know for a title (NPO Start, for instance) are only added when you can watch there without paying extra for
+// this one title. Renting and buying are what TMDB already has, and "addon" is a channel inside another service.
+const EXTRA_KIND = { subscription: 'flatrate', free: 'free' };
 
 // Only https, without spaces: this address is passed on to an app or the browser.
 const safe = (u) => typeof u === 'string' && /^https:\/\/[^\s]+$/.test(u);
@@ -103,8 +107,28 @@ export function createStreamLinks({ cfg, enabled }) {
     return res.json();
   }
 
+  // A title that the service does not know under the TMDB number (a documentary that NPO Start has as a series, say) can still be known
+  // under its name. We only accept the same name (or original name) and, when both sides know it, the same year (one year of difference
+  // is fine). Anything else is no match: better no address than the wrong one.
+  async function byTitle({ title, original, year }, country) {
+    const names = [title, original].map(norm).filter(Boolean);
+    if (!title || !names.length) return null;
+    let list;
+    try {
+      list = await request(`/shows/search/title?title=${encodeURIComponent(title)}&country=${country}&show_type=all`);
+    } catch (e) {
+      if (e.status === 429) throw e;
+      return null; // a search that does not work is only a pity
+    }
+    return (Array.isArray(list) ? list : []).find((s) => {
+      if (!names.includes(norm(s?.title)) && !names.includes(norm(s?.originalTitle))) return false;
+      const y = Number(s?.releaseYear ?? s?.firstAirYear);
+      return !year || !y || Math.abs(y - year) <= 1;
+    }) || null;
+  }
+
   // The whole response for a title in one country, remembered for a day (a failed request shorter).
-  async function show(type, id, country) {
+  async function show(type, id, country, meta) {
     const key = `${type}/${id}/${country}`;
     const hit = cache.get(key);
     if (hit && hit.until > Date.now()) {
@@ -126,6 +150,7 @@ export function createStreamLinks({ cfg, enabled }) {
       } else {
         raw = await request(path);
       }
+      if (!raw && meta) raw = await byTitle(meta, country);
       const value = slim(raw, country);
       cache.set(key, { value, until: Date.now() + 24 * HOUR });
       if (cache.size > 300) cache.delete(cache.keys().next().value);
@@ -160,10 +185,10 @@ export function createStreamLinks({ cfg, enabled }) {
   return {
     // For one country. Returns a function (name of the service) => { url, level } or null, or null if there is nothing. level: 'episode',
     // 'season' or 'show' (how precise the address is).
-    async links({ type, id, region, season, episode, seasonNumbers, episodes }) {
+    async links({ type, id, region, season, episode, seasonNumbers, episodes, meta }) {
       if (!enabled.streamlinks) return null;
       const country = region.toLowerCase();
-      const data = await show(type, id, country);
+      const data = await show(type, id, country, meta);
       if (!data) return null;
       const levels = [];
       if (type === 'tv' && season) {
@@ -172,13 +197,30 @@ export function createStreamLinks({ cfg, enabled }) {
         if (p.season) levels.push(['season', p.season.streamingOptions?.[country]]);
       }
       levels.push(['show', data.streamingOptions?.[country]]);
-      return (providerName) => {
+      const find = (providerName) => {
         for (const [level, options] of levels) {
           const o = best(options, providerName);
           if (o) return { url: o.link, level };
         }
         return null;
       };
+      // The services that carry the title here (the title itself, not an episode) and that are not among `known` (the names that TMDB gave):
+      // [{ id, name, kinds: ['free', 'flatrate'], url }]. One per service; the address of subscription comes before that of free.
+      find.others = (known) => {
+        const out = new Map();
+        const ranked = (data.streamingOptions?.[country] || [])
+          .filter((o) => safe(o?.link) && EXTRA_KIND[o.type] && o.service?.name)
+          .sort((a, b) => TYPE_RANK[a.type] - TYPE_RANK[b.type]);
+        for (const o of ranked) {
+          if ((known || []).some((k) => sameService(k, o.service.name))) continue;
+          const key = norm(o.service.name);
+          const hit = out.get(key) || { id: String(o.service.id || key), name: o.service.name, kinds: [], url: o.link };
+          if (!hit.kinds.includes(EXTRA_KIND[o.type])) hit.kinds.push(EXTRA_KIND[o.type]);
+          out.set(key, hit);
+        }
+        return [...out.values()];
+      };
+      return find;
     },
 
     // A trial request for the "Test connection" button.

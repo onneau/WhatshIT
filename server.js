@@ -715,11 +715,16 @@ route('GET', /^\/api\/title\/(\w+)\/(\d+)$/, async ({ params, user }) => {
   return { ...d, seasons, state, in_iptv: iptv.find(iptv.sourcesFor(user), type, id, d).length > 0 };
 });
 
-// Additional sources for the detail page: ratings (OMDb) and broadcast time (TVmaze). Never fails: what does not work is simply missing.
+// Additional sources for the detail page: ratings (OMDb), broadcast time (TVmaze) and streaming services that TMDB does not know
+// (Streaming Availability, when there is a key). Never fails: what does not work is simply missing.
 route('GET', /^\/api\/extras\/(\w+)\/(\d+)$/, async ({ params }) => {
   const { type, id } = ref(params[0], params[1]);
   const d = await tmdb.details(type, id);
-  return extras.forTitle(type, { ...d, tmdb_id: id });
+  const [more, streaming] = await Promise.all([
+    extras.forTitle(type, { ...d, tmdb_id: id }),
+    sources.moreStreaming(type, id).catch(() => []),
+  ]);
+  return { ...more, streaming };
 });
 
 // Recap: the descriptions of the last episodes you watched, plus a search for a recap video.

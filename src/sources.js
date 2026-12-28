@@ -307,34 +307,87 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
     return out;
   }
 
+  // Services that Streaming Availability knows and TMDB does not (NPO Start for a title that TMDB has no provider for, for example), as rows
+  // like those of TMDB, with the address of the title right away. `known` = the names that TMDB gave in this country.
+  const extraItems = (find, known, searchText) => {
+    const q = encodeURIComponent(searchText);
+    return find.others(known).map((o) => ({
+      id: `sa-${o.id}`,
+      name: o.name,
+      logo: null,
+      priority: 900,
+      kinds: o.kinds,
+      packages: streamerFor(o.name)?.packages || [],
+      search_url: streamerFor(o.name)?.search?.replace('{q}', q) || null,
+      open_url: o.url,
+      open_level: 'show',
+      extra: true,
+    }));
+  };
+
+  // What Streaming Availability needs to find a title under its name if the number is unknown to it.
+  const metaOf = (d) => ({ title: d.title, original: d.original_title, year: d.year });
+
   // For each service, puts the address of the title or episode in the app of that service (open_url), if the key for Streaming Availability
-  // is filled in. If anything goes wrong, open_url stays empty and the app opens on its start page. Returns { enabled, note }, so that the
-  // website can explain why it did not work.
-  async function attachLinks(rows, { type, id, target, seasons, episodes }) {
+  // is filled in, and adds the services that TMDB does not know (also in countries where TMDB has no service at all). If anything goes
+  // wrong, open_url stays empty and the app opens on its start page. Returns { enabled, note }, so that the website can explain why it
+  // did not work.
+  async function attachLinks(rows, { type, id, target, seasons, episodes, d }) {
     if (!enabled.streamlinks) return { enabled: false, note: null };
-    if (!rows.length) return { enabled: true, note: null };
     if (type === 'tv' && !target) return { enabled: true, note: null };
     let note = null;
-    await Promise.all(rows.map(async (row) => {
+    await Promise.all(REGIONS.map(async (region) => {
       try {
         const find = await streamlinks.links({
-          type, id, region: row.region, season: target?.season, episode: target?.episode, seasonNumbers: seasons, episodes,
+          type, id, region, season: target?.season, episode: target?.episode, seasonNumbers: seasons, episodes, meta: metaOf(d),
         });
         if (!find) return;
-        for (const it of row.items) {
+        let row = rows.find((r) => r.region === region);
+        for (const it of row?.items || []) {
           const hit = find(it.name);
           if (hit) Object.assign(it, { open_url: hit.url, open_level: hit.level });
         }
+        const more = extraItems(find, (row?.items || []).map((i) => i.name), d.title);
+        if (!more.length) return;
+        if (!row) {
+          row = { region, link: null, items: [] };
+          rows.push(row);
+        }
+        row.items.push(...more);
       } catch (e) {
         note ||= t('Streaming Availability: {message}. The streaming apps open on their home page.', { message: e.message });
       }
     }));
+    rows.sort((a, b) => REGIONS.indexOf(a.region) - REGIONS.indexOf(b.region));
     return { enabled: true, note };
+  }
+
+  // For the detail page: only the extra services (per country), without the rest of the Watch panel.
+  async function moreStreaming(type, id) {
+    if (!enabled.streamlinks) return [];
+    const d = await tmdb.details(type, id);
+    const rows = streaming(d, d.title);
+    const known = new Map(rows.map((r) => [r.region, r.items.map((i) => i.name)]));
+    const out = [];
+    let failure = null;
+    await Promise.all(REGIONS.map(async (region) => {
+      try {
+        const find = await streamlinks.links({ type, id, region, meta: metaOf(d) });
+        const items = find ? extraItems(find, known.get(region) || [], d.title) : [];
+        if (items.length) out.push({ region, items });
+      } catch (e) {
+        failure ||= e;
+      }
+    }));
+    if (failure && !out.length) throw failure;
+    return out.sort((a, b) => REGIONS.indexOf(a.region) - REGIONS.indexOf(b.region));
   }
 
   /* ---- all together ---- */
 
   return {
+    moreStreaming,
+
     // Forget what we remembered about Plex and Jellyfin, after a change of an address or key.
     reset() {
       ids.clear();
@@ -555,7 +608,7 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
         }])),
         iptv: async () => ({ iptv: await run('iptv', () => iptvSource({ user, type, id, d, target, resumeMs }), tooSlow.iptv) }),
         links: async () => {
-          const links = await run('links', () => attachLinks(rows, { type, id, target, seasons: realSeasons(d).map((x) => x.number), episodes: epList }), () => ({
+          const links = await run('links', () => attachLinks(rows, { type, id, target, seasons: realSeasons(d).map((x) => x.number), episodes: epList, d }), () => ({
             enabled: true,
             note: t('Streaming Availability is responding slowly. The streaming apps open on their home page.'),
           }));
@@ -573,7 +626,7 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
           const srcs = iptv.sourcesFor(user);
           return srcs.length > 0 && iptv.find(srcs, type, id, d).length > 0;
         })(),
-        links: enabled.streamlinks && rows.length > 0 && (type === 'movie' || !!target),
+        links: enabled.streamlinks && (type === 'movie' || !!target),
       };
 
       if (part === 'base') {

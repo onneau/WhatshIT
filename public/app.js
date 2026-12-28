@@ -3920,7 +3920,7 @@
 
   // Explanation under the streaming services: what opens where, and how you get the address of the title yourself.
   function streamNote(x, any) {
-    if (!any) return null;
+    if (!any) return x.links?.note ? h('p', { class: 'note warn' }, x.links.note) : null;
     const items = x.streaming.flatMap((r) => r.items);
     const direct = items.filter((i) => i.open_url).length;
     const lines = [];
@@ -3929,6 +3929,9 @@
     if (APP && !x.pending?.has('links')) {
       if (!direct) lines.push(h('p', { class: 'note' }, t('A streaming app opens on its home page. Search in it for {v1}.', { v1: looking(x) })));
       else if (direct < items.length) lines.push(h('p', { class: 'note' }, t('Where the address is known, the app opens right on the title. The other services open on their home page: search in it for {v1}.', { v1: looking(x) })));
+    }
+    if (items.some((i) => i.extra)) {
+      lines.push(h('p', { class: 'credit' }, t('Extra streaming services: '), h('a', { href: 'https://www.movieofthenight.com/', target: '_blank', rel: 'noopener noreferrer' }, 'Streaming Availability'), '.'));
     }
     if (x.links && !x.links.enabled && !x.pending?.has('links')) {
       lines.push(h('p', { class: 'note' }, t('Want a streaming app to open right on the movie or episode? Enter a key for Streaming links under Settings, Connections.')));
@@ -3961,7 +3964,11 @@
       rows,
       stream,
       streamNote(x, stream.length > 0),
-      !rows.length && !stream.length ? h('p', { class: 'note' }, t('This title is not in Plex, Jellyfin or Kodi and no streaming service is known ({countries}).', { countries: (S.cfg.regions || []).map(regionName).join(', ') })) : null);
+      !rows.length && !stream.length
+        ? h('p', { class: 'note' }, x.pending?.has('links')
+          ? t('Looking for sources…')
+          : t('This title is not in Plex, Jellyfin or Kodi and no streaming service is known ({countries}).', { countries: (S.cfg.regions || []).map(regionName).join(', ') }))
+        : null);
   }
 
   // Streaming services per country, release dates and the original channel.
@@ -3986,27 +3993,38 @@
     if (d.networks?.length) notes.push(t('Originally on {v1}', { v1: d.networks.join(', ') }));
 
     const blocks = [];
+    // Services that TMDB does not know but Streaming Availability does (NPO Start, for example): they join the right kind per country.
+    const more = (rg, kind) => (T.extras?.streaming || []).find((r) => r.region === rg)?.items.filter((i) => i.kinds.includes(kind)) || [];
+    // A chip that opens the title itself at that service (a link, as the address comes from the service).
+    const moreChip = (it) => {
+      const chip = serviceChip(it, false);
+      const href = webUrl(it.open_url);
+      return href
+        ? h('a', { class: 'svc svclink', href, target: '_blank', rel: 'noopener noreferrer', title: `${it.name}. ${t(" Opens the title's page right away.").trim()}` }, ...chip.childNodes)
+        : chip;
+    };
     for (const rg of regions) {
-      const p = d.providers?.[rg];
-      if (!p) continue;
+      const p = d.providers?.[rg] || {};
       const rentBuy = [];
       for (const x of [...(p.rent || []), ...(p.buy || [])]) if (!rentBuy.some((y) => y.id === x.id)) rentBuy.push(x);
       const rows = [
         ['flatrate', p.flatrate], ['free', p.free], ['ads', p.ads], ['rentbuy', rentBuy],
-      ].filter(([, list]) => list?.length);
+      ].map(([kind, list]) => [kind, [...(list || []).map((s) => serviceChip(s, false)), ...more(rg, kind).map(moreChip)]])
+        .filter(([, list]) => list.length);
       if (!rows.length) continue;
       const safe = typeof p.link === 'string' && p.link.startsWith('https://');
       blocks.push(h('div', { class: 'region' },
         h('h4', {}, regionName(rg), safe ? h('a', { href: p.link, target: '_blank', rel: 'noopener noreferrer' }, t('All options')) : null),
         rows.map(([kind, list]) => h('div', { class: 'kindrow' },
           h('span', {}, KIND_LABEL[kind]),
-          h('span', { class: 'svcs' }, list.map((s) => serviceChip(s, false)))))));
+          h('span', { class: 'svcs' }, list)))));
     }
 
     return h('div', { class: 'watch' },
       h('h3', {}, t('Where to watch')),
       notes.map((n) => h('p', { class: 'relnote' }, n)),
       blocks.length ? blocks : h('p', { class: 'note' }, t('No streaming service known yet ({countries}).', { countries: regions.map(regionName).join(', ') })),
+      T.extras?.streaming?.length ? h('p', { class: 'credit' }, t('Extra streaming services: '), h('a', { href: 'https://www.movieofthenight.com/', target: '_blank', rel: 'noopener noreferrer' }, 'Streaming Availability'), '.') : null,
       T.extras?.airtime ? h('p', { class: 'credit' }, t('Broadcast times: '), h('a', { href: 'https://www.tvmaze.com', target: '_blank', rel: 'noopener noreferrer' }, 'TVmaze'), '.') : null,
       T.extras?.ratings ? h('p', { class: 'credit' }, t('Scores: '), h('a', { href: 'https://www.omdbapi.com', target: '_blank', rel: 'noopener noreferrer' }, 'OMDb'), t(' (IMDb, Rotten Tomatoes, Metacritic).')) : null);
   }

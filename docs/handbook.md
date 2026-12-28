@@ -216,6 +216,7 @@ Under Settings, Connections there is **Streaming links**. With it WhatshIT fetch
 
 - It is optional. Without a key, or if the service does not respond or the daily number is used up, everything works as before: the streaming app opens on its home page. WhatshIT then says why in the panel.
 - WhatshIT only sends the title's TMDB number and the country to this service, and remembers every answer for a day. A next episode of the same series therefore costs no extra request.
+- **Services that TMDB does not know.** Sometimes TMDB misses a service, for example **NPO Start** for a title that is on it. With a key for Streaming links, WhatshIT adds those, per country, under Where to watch and in the Watch panel, with the link to the title right away. Only services where you watch at no extra cost are added (subscription or free), not renting or buying. If the service does not know a title under its TMDB number (a film that NPO Start has as a series, say), WhatshIT searches for it by name. That only counts for the same name and about the same year, and then costs one extra request. If there is no certain match, nothing is added. Without a key nothing changes.
 - For a series WhatshIT uses the episode's page, otherwise the season's, otherwise the series'. The service gives no numbers, only an order. If the number of seasons or episodes does not match TMDB, WhatshIT does not guess and opens the series.
 - Whether an app opens a particular address itself is up to the app. If that fails, WhatshIT opens the app on its home page.
 
@@ -250,7 +251,7 @@ If VLC reports nothing back (for example because of another version of VLC or of
 Open the address of your WhatshIT in Safari (or another browser). Everything WhatshIT does itself works there: lists, calendar, synchronisation, write-back, requests, accounts, the log and the API. If you want it as an app on your home screen, choose Share, **Add to Home Screen**: it gets its own icon and opens without an address bar. Outside your own network you need https (see [Safely over the internet](#safely-over-the-internet)). This is how Watch works in a browser:
 
 - **Plex and Jellyfin.** **Plex Web** and **Jellyfin Web** open the page of the title in the browser.
-- **Streaming services.** You see per country which services have the title. With a key for **Streaming links** they are links to the page of the title at the service.
+- **Streaming services.** You see per country which services have the title. With a key for **Streaming links** they are links to the page of the title at the service, and services that TMDB misses (such as NPO Start) are added.
 - **Kodi.** **Play on the TV** works too, because the server sends the command to Kodi.
 - **IPTV.** **Open stream here** opens the stream in the browser. Safari only plays formats that Apple knows, and MKV is not one of them. That is why there are also the buttons **Open in VLC** and **Open in Infuse**: they hand the address of the stream (with the signature that every stream address has) to those apps, which you install yourself from the App Store. Or choose **Play on the TV**.
 

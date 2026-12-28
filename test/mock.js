@@ -219,6 +219,7 @@ export async function startMocks() {
     slCalls: [],
     slDown: false,
     slStrict: false, // refuses unknown parameters (series_granularity) with HTTP 400
+    slSearchDown: false, // the search by name fails (HTTP 500)
     radarrPosts: [],
     sonarrPosts: [],
     radarrMovies: [{ id: 5, tmdbId: 155, monitored: true, hasFile: false }],
@@ -561,6 +562,22 @@ export async function startMocks() {
         episodes: slEpisodes(`s${n}`, [3, 2, 2][n - 1]),
       })),
     },
+    // TMDB knows no service for this one, Streaming Availability does (NPO Start, among other things). Only what you can watch without paying
+    // extra is added: no renting, no channel inside another service, no address that is not https.
+    'movie/155': {
+      title: 'The Dark Knight',
+      streamingOptions: {
+        nl: [
+          opt('npostart', 'NPO Start', 'free', 'https://npo.nl/start/film/the-dark-knight'),
+          opt('npostart', 'NPO Start', 'subscription', 'https://npo.nl/start/film/the-dark-knight-plus'),
+          opt('pathe', 'Pathé Thuis', 'rent', 'https://www.pathe-thuis.nl/film/dark-knight'),
+          opt('kanaal', 'Een kanaal', 'addon', 'https://kanaal.example/dark-knight'),
+          opt('raar', 'Rare dienst', 'subscription', 'javascript:alert(1)'),
+        ],
+        gb: [opt('iplayer', 'BBC iPlayer', 'free', 'https://www.bbc.co.uk/iplayer/dark-knight')],
+        us: [],
+      },
+    },
     // The number of seasons does not agree with TMDB (which has 1 real season): better to open the series than the wrong episode.
     'tv/1396': {
       title: 'Breaking Bad',
@@ -573,6 +590,20 @@ export async function startMocks() {
     if (req.headers['x-rapidapi-key'] !== KEYS.streamlinks) return json(res, { message: 'You are not subscribed to this API.' }, 403);
     if (state.slDown) return json(res, { message: 'Too many requests' }, 429);
     if (state.slStrict && url.searchParams.has('series_granularity')) return json(res, { message: 'Unknown parameter' }, 400);
+    // Search by name, for a title that the service does not know under the TMDB number: an answer with a wrong year and one with the right
+    // year (and for another title only a wrong year).
+    if (url.pathname === '/shows/search/title') {
+      const title = url.searchParams.get('title');
+      if (state.slSearchDown) return json(res, { message: 'Boom' }, 500);
+      const found = {
+        Inception: [
+          { itemType: 'show', showType: 'movie', title: 'Inception', releaseYear: 1950, streamingOptions: { nl: [opt('wrong', 'Wrong service', 'subscription', 'https://wrong.example/inception')] } },
+          { itemType: 'show', showType: 'series', title: 'Inception', firstAirYear: 2011, streamingOptions: { nl: [opt('npostart', 'NPO Start', 'free', 'https://npo.nl/start/serie/inception')], gb: [] } },
+        ],
+        Toekomstfilm: [{ itemType: 'show', showType: 'movie', title: 'Toekomstfilm', releaseYear: 2005, streamingOptions: { nl: [opt('wrong', 'Wrong service', 'free', 'https://wrong.example/future')] } }],
+      }[title] || [];
+      return json(res, found);
+    }
     const m = url.pathname.match(/^\/shows\/(movie|tv)\/(\d+)$/);
     const show = m && SL[`${m[1]}/${m[2]}`];
     if (!show) return json(res, { message: 'Show not found' }, 404);

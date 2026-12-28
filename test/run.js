@@ -1556,6 +1556,92 @@ try {
     await b.stop();
   });
 
+  await step('streaming links: services that TMDB does not know (NPO Start) are added, also found by name, in Watch and on the detail page', async () => {
+    const SLK = { STREAMLINKS_BASE_URL: mocks.urls.streamlinks };
+    const rowOf = (s, region) => s.streaming.find((r) => r.region === region);
+    const item = (s, region, name) => rowOf(s, region)?.items.find((i) => i.name === name);
+
+    // Without a key: nothing added, and no request.
+    let b = await startApp({ TMDB_API_KEY: KEYS.tmdb, ...SLK });
+    mocks.state.slCalls.length = 0;
+    let s = (await b.get('/api/sources/movie/155')).data;
+    assert.deepEqual(s.streaming, []);
+    assert.ok(!(await b.get('/api/sources/movie/155?part=base')).data.parts.includes('links'));
+    assert.deepEqual((await b.get('/api/extras/movie/155')).data.streaming, []);
+    assert.equal(mocks.state.slCalls.length, 0);
+    await b.stop();
+
+    b = await startApp({ TMDB_API_KEY: KEYS.tmdb, ...SLK, STREAMLINKS_API_KEY: KEYS.streamlinks });
+    // TMDB knows no service at all, but the links part is still asked for now.
+    mocks.state.slCalls.length = 0;
+    s = (await b.get('/api/sources/movie/155?part=base')).data;
+    assert.deepEqual(s.streaming, []);
+    assert.ok(s.parts.includes('links'), 'also without a service at TMDB the extra services are looked up');
+    s = (await b.get('/api/sources/movie/155?part=links')).data;
+    assert.deepEqual(s.streaming.map((r) => r.region), ['NL', 'GB'], 'only countries with an extra service, in the order of the settings');
+    const npo = item(s, 'NL', 'NPO Start');
+    assert.deepEqual(npo.kinds, ['flatrate', 'free'], 'subscription and free of the same service in one row');
+    assert.equal(npo.open_url, 'https://npo.nl/start/film/the-dark-knight-plus', 'the address of the subscription comes first');
+    assert.equal(npo.open_level, 'show');
+    assert.equal(npo.extra, true);
+    assert.deepEqual(npo.packages, ['nl.uitzendinggemist'], 'the NPO app knows it');
+    assert.equal(npo.logo, null);
+    assert.deepEqual(rowOf(s, 'NL').items.map((i) => i.name), ['NPO Start'], 'no renting, no channel inside another service, no address that is not https');
+    assert.equal(item(s, 'GB', 'BBC iPlayer').open_url, 'https://www.bbc.co.uk/iplayer/dark-knight');
+    assert.deepEqual(item(s, 'GB', 'BBC iPlayer').kinds, ['free']);
+    assert.equal(s.links.note, null);
+
+    // The detail page: the same extra services, without a new request (remembered for a day).
+    const calls = mocks.state.slCalls.length;
+    const x = (await b.get('/api/extras/movie/155')).data;
+    assert.deepEqual(x.streaming.map((r) => [r.region, r.items.map((i) => i.name)]), [['NL', ['NPO Start']], ['GB', ['BBC iPlayer']]]);
+    assert.equal(x.streaming[0].items[0].open_url, 'https://npo.nl/start/film/the-dark-knight-plus');
+    assert.equal(mocks.state.slCalls.length, calls);
+    assert.ok('ratings' in x || 'airtime' in x || 'notes' in x, 'the other extras are still there');
+
+    // A service that TMDB has itself (Netflix, Max) is not added a second time, even if the other side spells it differently.
+    s = (await b.get('/api/sources/movie/603?part=links')).data;
+    assert.ok(s.streaming.every((r) => r.items.every((i) => !i.extra)), 'nothing extra for The Matrix');
+    assert.equal(s.streaming.length, 3);
+    s = (await b.get('/api/sources/tv/1399?season=1&episode=2&part=links')).data;
+    assert.ok(s.streaming.every((r) => r.items.every((i) => !i.extra)), 'nothing extra for a series either');
+    assert.deepEqual((await b.get('/api/extras/movie/603')).data.streaming, []);
+
+    // A title that the service does not know under the TMDB number is looked up by its name: same name and about the same year only.
+    mocks.state.slCalls.length = 0;
+    s = (await b.get('/api/sources/movie/27205?part=links')).data;
+    assert.equal(item(s, 'NL', 'NPO Start').open_url, 'https://npo.nl/start/serie/inception', 'the series with the right year, not the film from 1950');
+    assert.ok(!s.streaming.some((r) => r.items.some((i) => i.name === 'Wrong service')));
+    assert.ok(mocks.state.slCalls.some((c) => c.path === '/shows/search/title' && /title=Inception/.test(c.query) && /country=nl/.test(c.query)));
+    // Wrong year: no match, so nothing (better no address than the wrong one).
+    s = (await b.get('/api/sources/movie/7777?part=links')).data;
+    assert.deepEqual(s.streaming, []);
+    assert.equal(s.links.note, null);
+    // A title that exists under its number is not searched by name.
+    mocks.state.slCalls.length = 0;
+    await b.get('/api/sources/movie/603?part=links');
+    assert.ok(mocks.state.slCalls.every((c) => c.path !== '/shows/search/title'));
+    await b.stop();
+
+    // The search by name fails: only that is missing, nothing breaks.
+    mocks.state.slSearchDown = true;
+    b = await startApp({ TMDB_API_KEY: KEYS.tmdb, ...SLK, STREAMLINKS_API_KEY: KEYS.streamlinks });
+    s = (await b.get('/api/sources/movie/27205?part=links')).data;
+    assert.deepEqual(s.streaming, []);
+    assert.equal(s.links.note, null);
+    mocks.state.slSearchDown = false;
+    await b.stop();
+
+    // The service is down: the detail page stays as it is, the Watch panel explains.
+    mocks.state.slDown = true;
+    b = await startApp({ TMDB_API_KEY: KEYS.tmdb, ...SLK, STREAMLINKS_API_KEY: KEYS.streamlinks });
+    assert.deepEqual((await b.get('/api/extras/movie/155')).data.streaming, []);
+    s = (await b.get('/api/sources/movie/155?part=links')).data;
+    assert.match(s.links.note, /number of requests is used up/);
+    mocks.state.slDown = false;
+    await b.stop();
+  });
+
   await step('extra sources: ratings (OMDb) and broadcast time (TVmaze), remembered and never an error', async () => {
     const onno = await startApp({ TMDB_API_KEY: KEYS.tmdb, OMDB_BASE_URL: mocks.urls.omdb, OMDB_API_KEY: KEYS.omdb, TVMAZE_BASE_URL: mocks.urls.tvmaze });
     const m = (await onno.get('/api/extras/movie/603')).data;
