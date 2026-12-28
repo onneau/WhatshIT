@@ -98,6 +98,15 @@
     }
   })();
 
+  // Is there a VLC on this device that the app can start and ask where it stopped? Only from app version 1.6.0, and with VLC installed.
+  const vlcOk = () => {
+    try {
+      return !!APP && typeof APP.vlcPlay === 'function' && APP.vlcReady() === true;
+    } catch {
+      return false;
+    }
+  };
+
   // The Android app gives its messages as a code ("@no_player", with any values after it: "@install_failed|3"). The text is here, so that
   // it follows the language of the server. An older app still gives plain text: we show that as it is.
   const APP_MSG = {
@@ -3617,10 +3626,10 @@
 
   // Carries out a command through the Android app. spec = { name, packages, deep_link, fallback_url } or { url }. Returns the answer of the
   // app ("ok", "launched", "web", "missing", "wifi" or "error:...").
-  function openNative(spec, label) {
+  function openNative(spec, label, call = 'open') {
     let res;
     try {
-      res = String(APP.open(JSON.stringify(spec)));
+      res = String(APP[call](JSON.stringify(spec)));
     } catch (e) {
       res = `error:${e.message}`;
     }
@@ -3855,6 +3864,8 @@
         if (res === 'ok' && mine && kodiOnThisTv(mine)) api('/api/kodi/watch', { kodi: mine }).catch(() => {});
       } }, t('Play on this device')));
       else here.push(h('a', { class: 'btn', href: absolute, target: '_blank', rel: 'noopener noreferrer', onclick: noteWatch, title: t('Open the stream on this device or in a player you have there') }, t('Open stream here')));
+      // VLC tells the app where it stopped, so afterwards nothing needs to be asked. It also starts where you left off.
+      if (vlcOk()) here.push(h('button', { class: 'btn', type: 'button', title: t('Play in VLC on this device. {app} then knows where you stopped.'), onclick: () => playInVlc(x, absolute, watchBody, p.resume_ms) }, t('Play in VLC')));
       // An iPhone or iPad cannot play every format in the browser (no MKV): there VLC and Infuse take over.
       if (!APP && window.Players?.isIos()) {
         for (const p of window.Players.links(absolute)) {
@@ -4594,7 +4605,7 @@
   }
 
   // A window with one number to enter (minutes). Gives the number, or null for Skip, Escape or an empty field.
-  function askMinutes({ title, text, label, placeholder, ok, skip }) {
+  function askMinutes({ title, text, label, placeholder, value, note, ok, skip }) {
     return new Promise((resolve) => {
       if ($('#dlg')) return resolve(null);
       const opener = document.activeElement;
@@ -4613,7 +4624,7 @@
         resolve(answer);
       }
       const err = h('p', { class: 'formerr', role: 'alert' });
-      const input = h('input', { class: 'field', id: 'dlgn', type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: placeholder || '', 'aria-label': label });
+      const input = h('input', { class: 'field', id: 'dlgn', type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: placeholder || '', 'aria-label': label, value: value ? String(value) : '' });
       const submit = () => {
         const v = input.value.trim();
         if (!v) return close(null);
@@ -4636,6 +4647,7 @@
           h('h2', { id: 'dlgt', class: 'qt' }, title),
           text ? h('p', { id: 'dlgd', class: 'qs' }, text) : null,
           h('div', { class: 'lbl' }, h('label', { for: 'dlgn' }, label), input, err),
+          note ? h('p', { class: 'qs' }, note) : null,
           h('div', { class: 'dlgbtns' },
             h('button', { class: 'btn', type: 'button', onclick: () => close(null) }, skip),
             h('button', { class: 'btn primary', type: 'button', onclick: () => { if (Date.now() - since > 450) submit(); } }, ok))));
@@ -4643,8 +4655,67 @@
       $('#shell').inert = true;
       document.addEventListener('keydown', onKey, true);
       input.focus({ preventScroll: true });
+      if (value) input.select();
     });
   }
+
+  /* ------------------ VLC: it says where it stopped ------------------ */
+
+  // VLC for Android gives the app, when it is closed, how far it got and how long the video is. Then nothing needs to be asked: from 90% (as
+  // in Kodi) it is watched, otherwise the point where you stopped is kept. What was started is noted in this browser or app, so that it also
+  // works when the app was closed in between (Android may do that while VLC is open). If VLC says nothing, the question afterwards follows.
+  const VLC_KEY = `${i18n.slug}.vlc`;
+  async function playInVlc(x, absolute, watchBody, resumeMs) {
+    if (!dataOk(t('the stream'))) return;
+    let w = null;
+    try {
+      w = await api('/api/iptv/watch', watchBody); // noted first: that is what the question afterwards (if VLC says nothing) is based on
+    } catch { /* playing still works, only the question afterwards is missing */ }
+    const note = { type: x.type, tmdb_id: x.tmdb_id, label: w?.label || x.title, watch: w?.id || null, at: Date.now(), ...(x.type === 'tv' && x.target ? { season: x.target.season, episode: x.target.episode } : {}) };
+    store.set(VLC_KEY, JSON.stringify(note));
+    const res = openNative({ name: 'VLC', video_url: absolute, title: note.label, position_ms: resumeMs > 0 ? resumeMs : 0 }, '', 'vlcPlay');
+    if (res !== 'ok') {
+      store.del(VLC_KEY);
+      if (w?.id) api('/api/iptv/watch/done', { id: w.id }).catch(() => {});
+      return;
+    }
+    iptvWatchCheck();
+  }
+  async function vlcResultCheck() {
+    if (!vlcOk() || S.loggedOut || !S.me) return;
+    let res = null;
+    try {
+      const raw = String(APP.vlcResult() || '');
+      res = raw ? JSON.parse(raw) : null;
+    } catch { /* unreadable: forget it */ }
+    if (!res) return;
+    let note = null;
+    try {
+      note = JSON.parse(store.get(VLC_KEY) || 'null');
+    } catch { /* unreadable */ }
+    store.del(VLC_KEY);
+    if (!note?.tmdb_id || Date.now() - note.at > 12 * 3600e3) return;
+    const pos = Number(res.position);
+    const dur = Number(res.duration);
+    if (!(pos > 0 && dur > 0)) return; // VLC did not say where it stopped (it failed, or it does not do this): the question afterwards follows
+    const body = { type: note.type, tmdb_id: note.tmdb_id, ...(note.season ? { season: note.season, episode: note.episode } : {}) };
+    try {
+      if (pos / dur >= 0.9) {
+        await api('/api/watched', { ...body, watched: true });
+        toast(t('{label} is marked as watched', { label: note.label }));
+      } else if (pos >= 60e3) {
+        await api('/api/progress', { ...body, position_seconds: Math.round(pos / 1000) });
+        toast(t('Saved: {label} stopped at minute {n}', { label: note.label, n: Math.round(pos / 60e3) }));
+      }
+      refreshCounts?.();
+    } catch (e) {
+      if (e.status !== 409) toast(e.message, 'error'); // 409: it already was on Watched, so there is no resume point to keep
+    } finally {
+      if (note.watch) await api('/api/iptv/watch/done', { id: note.watch }).catch(() => {});
+    }
+  }
+  // The app calls this when VLC has been closed (and the page is there to hear it); otherwise the page asks itself on starting and on returning.
+  window.kijklijstVlcResult = () => { vlcResultCheck(); };
 
   /* ------------------ IPTV: afterwards ask whether it was watched to the end ------------------ */
 
@@ -4697,6 +4768,9 @@
           text: it.label,
           label: t('Minutes watched'),
           placeholder: it.minutes ? String(it.minutes) : '',
+          // A guess from how much of the video the player was sent. It can be a few minutes off, so it is only filled in, not saved.
+          value: it.estimate || null,
+          note: it.estimate ? t('Estimated from how much of the video was played. Change it if it is not right.') : '',
           ok: t('Save'),
           skip: t('Skip'),
         });
@@ -4713,7 +4787,10 @@
     }
   }
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') iptvWatchCheck();
+    if (document.visibilityState === 'visible') {
+      vlcResultCheck();
+      iptvWatchCheck();
+    }
   });
 
   // Streaming apps (HBO Max, Videoland, Netflix, ...) do not go through {app} at all: it cannot see when you stop. All it knows is that you
@@ -4924,6 +5001,7 @@
     renderSync();
     onRoute();
     if (S.me?.admin && S.session.tv_profiles && !onTv()) startTvRequests();
+    vlcResultCheck(); // VLC that was closed while the page was gone
     iptvWatchCheck(); // something that stopped while the page was closed
     awayCheck(); // and a streaming app that was opened before the app was closed
   }

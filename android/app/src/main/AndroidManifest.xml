@@ -35,6 +35,8 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="http" android:mimeType="video/*" />
         </intent>
+        <!-- To see whether VLC is there: it can tell the app where it stopped. -->
+        <package android:name="org.videolan.vlc" />
         <!-- Apps made only for the TV (Netflix, Jellyfin, ...) are under a different launcher icon. -->
         <intent>
             <action android:name="android.intent.action.MAIN" />

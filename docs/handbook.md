@@ -224,14 +224,25 @@ Under Settings, Connections there is **Streaming links**. With it WhatshIT fetch
 WhatshIT does not know what you watched in an IPTV stream or in a streaming app (HBO Max, Videoland, Netflix and the like). So it asks afterwards, and only this: **Finished watching?**
 
 - **Yes, finished** puts the movie or episode on Watched.
-- **No** lets you enter how many minutes you got (**Minutes watched**). That minute is then the point where you stopped, and the title shows under In progress. If you leave the field empty or choose **Skip**, nothing is recorded. A title that is already on Watched gets no minute: mark it as unwatched first.
+- **No** lets you enter the minute you got to (**Minutes watched**). That minute is then kept as the point where you stopped, and the title shows under In progress. For an IPTV stream a guessed number is already filled in (see below): change it if it is not right. If you leave the field empty or choose **Skip**, nothing is recorded. A title that is already on Watched gets no minute: mark it unwatched first.
 - If you close the window with Escape (or Back), nothing is recorded and WhatshIT does not ask again.
 
 When the question comes:
 
 - **IPTV** (Play on the TV, or a stream in a player on this device): the video passes through WhatshIT, so WhatshIT sees it stop. A minute and a half later (a player asks again for a moment when you seek) the question comes, as soon as you have WhatshIT open or go back to it. If the stream lasted less than a minute, nothing was watched and no question follows. If the provider cuts the connection because you paused, WhatshIT waits twenty minutes before asking. What WhatshIT remembers lives only in the memory of the server: after a restart it no longer asks.
+- **IPTV, the estimated minute.** WhatshIT does not know what the player shows on screen, but it does know how much of the file was sent to the player. That part of the running time is the estimated minute. It is an estimate: a player reads a little ahead, and a film is not the same size everywhere, so expect it to be some minutes off. If the player did not seek and took everything in within a short time, the estimate does not go further than the time the stream was open. Without a known running time or file length (a stream without an end) there is no estimate.
 - **Streaming apps:** these do not go through WhatshIT, so it cannot see you stop. WhatshIT remembers on the device itself that you opened the app from Watch and asks as soon as you come back **at least three minutes later**. For a series it is about the episode that Watch was showing.
 - **Plex, Jellyfin and Kodi** from your library are outside this: WhatshIT reads the watch status there itself.
+
+### Play in VLC (Android)
+
+If **VLC** is on your Android phone or TV and you have the WhatshIT app from version 1.6.0, IPTV shows the button **Play in VLC** next to **Play on this device**. It starts VLC directly, from the point where you left off, and when VLC is closed it reports how far you got and how long the video is. Then WhatshIT has nothing left to ask:
+
+- From 90% of the video (as in Kodi) the film or episode is put on Watched.
+- Stopped earlier, from one minute on: that point is kept and the title shows under In progress. Next time VLC starts there.
+- If the title was already on Watched and you watch it again, nothing changes.
+
+If VLC reports nothing back (for example because of another version of VLC or of Android), everything works as with any other player: WhatshIT sees the stream stop and asks **Finished watching?**, with the estimated minute. VLC has to be the regular version from Google Play or F-Droid (`org.videolan.vlc`). For **Play on this device** (the choice list) there is no way to hear where you stopped: other players, such as Samsung Video or players based on ExoPlayer, as far as is known do not report that back. See [Finished watching?](#finished-watching).
 
 ### On an iPhone or iPad
 

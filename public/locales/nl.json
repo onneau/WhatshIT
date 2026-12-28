@@ -1315,5 +1315,8 @@
   "How far did you get?": "Hoever ben je gekomen?",
   "Minutes watched": "Aantal minuten gekeken",
   "Skip": "Overslaan",
-  "Saved: {label} stopped at minute {n}": "Opgeslagen: {label} gestopt bij minuut {n}"
+  "Saved: {label} stopped at minute {n}": "Opgeslagen: {label} gestopt bij minuut {n}",
+  "Play in VLC": "Speel in VLC",
+  "Play in VLC on this device. {app} then knows where you stopped.": "Speel af in VLC op dit apparaat. {app} weet dan waar je bent gebleven.",
+  "Estimated from how much of the video was played. Change it if it is not right.": "Geschat aan de hand van hoeveel van de video is afgespeeld. Pas het aan als het niet klopt."
 }

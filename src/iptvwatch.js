@@ -9,6 +9,17 @@ import crypto from 'node:crypto';
 
 const MIN = 60e3;
 
+// How far (in whole minutes) somebody probably got, from how much of the file the player was sent: that part of the running time. It is
+// a guess: a player reads ahead (so it is a little less) and a film is not the same size everywhere (so it can be some minutes off). If the
+// player started at the beginning and did not seek, it cannot be further than the time the stream was open.
+export function guess(pos, runtime) {
+  if (!pos || !(pos.total > 0) || !(runtime > 0)) return null;
+  let m = (pos.offset / pos.total) * runtime;
+  if (pos.plain) m = Math.min(m, pos.wall / MIN + 1);
+  m = Math.round(Math.min(m, runtime));
+  return m >= 1 ? m : null;
+}
+
 export function createIptvWatch({
   iptv,
   now = Date.now,
@@ -34,6 +45,7 @@ export function createIptvWatch({
         src: plan.src.id,
         kind: plan.playing[0],
         num: plan.playing[1],
+        runtime: plan.runtime || null, // minutes, to turn "how far was the file read" into "how far did you get"
         at: now(),
       };
       const list = (byUser.get(userId) || []).filter((x) => !same(x, s));
@@ -72,7 +84,7 @@ export function createIptvWatch({
           continue;
         }
         keep.push(s);
-        ask.push({ id: s.id, type: s.type, tmdb_id: s.tmdb_id, season: s.season, episode: s.episode, label: s.label, minutes: Math.max(1, Math.round(ms / MIN)) });
+        ask.push({ id: s.id, type: s.type, tmdb_id: s.tmdb_id, season: s.season, episode: s.episode, label: s.label, minutes: Math.max(1, Math.round(ms / MIN)), estimate: guess(a.pos, s.runtime) });
       }
       if (keep.length) byUser.set(userId, keep);
       else byUser.delete(userId);

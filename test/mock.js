@@ -702,15 +702,23 @@ export async function startMocks() {
       }
       const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
       const headers = { 'Content-Type': 'video/x-matroska', 'Accept-Ranges': 'bytes' };
+      // X.hold (ms): the second half comes later, so that a viewing lasts a while (to see how far a player got).
+      const send = (body) => {
+        if (req.method === 'HEAD') return res.end();
+        if (!X.hold) return res.end(body);
+        const half = Math.floor(body.length / 2);
+        res.write(body.subarray(0, half));
+        setTimeout(() => res.end(body.subarray(half)), X.hold);
+      };
       if (m) {
         const start = m[1] === '' ? Math.max(0, IPTV_VIDEO.length - Number(m[2])) : Number(m[1]);
         const end = m[1] !== '' && m[2] !== '' ? Math.min(Number(m[2]), IPTV_VIDEO.length - 1) : IPTV_VIDEO.length - 1;
         if (start >= IPTV_VIDEO.length) return json(res, {}, 416);
         res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${IPTV_VIDEO.length}`, 'Content-Length': end - start + 1 });
-        return res.end(req.method === 'HEAD' ? undefined : IPTV_VIDEO.subarray(start, end + 1));
+        return send(IPTV_VIDEO.subarray(start, end + 1));
       }
       res.writeHead(200, { ...headers, 'Content-Length': IPTV_VIDEO.length });
-      return res.end(req.method === 'HEAD' ? undefined : IPTV_VIDEO);
+      return send(IPTV_VIDEO);
     }
     // m3u lists and loose files, like a provider that delivers without Xtream.
     if (url.pathname === '/list.m3u' || url.pathname === '/list-gz.m3u' || url.pathname === '/list-big.m3u') {

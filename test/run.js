@@ -2924,7 +2924,7 @@ try {
       const q = await look();
       assert.equal(q.waiting, 0);
       assert.equal(q.ask.length, 1);
-      assert.deepEqual({ ...q.ask[0], id: undefined }, { id: undefined, type: 'movie', tmdb_id: 603, season: null, episode: null, label: 'The Matrix', minutes: 1 });
+      assert.deepEqual({ ...q.ask[0], id: undefined }, { id: undefined, type: 'movie', tmdb_id: 603, season: null, episode: null, label: 'The Matrix', minutes: 1, estimate: null }, 'no length known (a stream without an end): no estimate');
       assert.ok(!JSON.stringify(q).includes(KEYS.iptvPassword) && !JSON.stringify(q).includes('501'), 'nothing of the provider in the answer');
       assert.equal((await look()).ask.length, 1, 'it stays until it is answered');
       assert.equal((await me.post('/api/iptv/watch/done', { id: q.ask[0].id })).status, 200);
@@ -2976,6 +2976,58 @@ try {
       X.endless = false;
       for (const c of open) c.abort();
       await wait(100);
+      await b.stop();
+    }
+  });
+
+  await step('IPTV: the question says roughly how far you got, from how much of the video the player was sent', async () => {
+    const { guess } = await import('../src/iptvwatch.js');
+    // The calculation: that part of the running time; never further than the time it was open if nothing was sought.
+    assert.equal(guess({ offset: 500, total: 1000, plain: false, wall: 1000 }, 136), 68);
+    assert.equal(guess({ offset: 1000, total: 1000, plain: true, wall: 5 * 60e3 }, 136), 6, 'fast download from the start: not further than the 5 minutes it was open (+1)');
+    assert.equal(guess({ offset: 1000, total: 1000, plain: false, wall: 1000 }, 136), 136);
+    assert.equal(guess(null, 136), null);
+    assert.equal(guess({ offset: 500, total: 1000, plain: false, wall: 1 }, null), null, 'no running time known');
+    assert.equal(guess({ offset: 1, total: 100000, plain: false, wall: 1 }, 100), null, 'less than a minute is not a position');
+
+    const b = await startApp({ ...IPTV_ENV, IPTV_WATCH_TEST_MS: '300' });
+    const wait = (ms) => new Promise((rr) => setTimeout(rr, ms));
+    try {
+      await b.post('/api/sync', { sources: ['iptv'] });
+      await waitSync(b);
+      const me = b.as((await b.get('/api/users')).data.users[0].id);
+      const items = (await me.get('/api/sources/movie/603')).data.iptv;
+      const url501 = b.base + items.items.find((i) => i.ext_id === 501).stream;
+      const look = async () => (await me.get('/api/iptv/watch')).data;
+      assert.equal(items.resume_ms, 0, 'nothing to resume yet');
+      assert.equal((await me.post('/api/progress', { type: 'movie', tmdb_id: 603, position_seconds: 42 * 60 })).status, 200);
+      assert.equal((await me.get('/api/sources/movie/603')).data.iptv.resume_ms, 42 * 60e3, 'a player can start where you left off');
+
+      // A player that reads the end of the file (index) and then plays from the middle: the long request is the playing one.
+      let r = await me.post('/api/iptv/watch', { type: 'movie', tmdb_id: 603, ext_id: 501 });
+      assert.match(r.data.id, /^[0-9a-f]{12}$/, 'the website gets the number of what was started');
+      X.hold = 0;
+      await (await fetch(url501, { headers: { Range: 'bytes=990-' } })).arrayBuffer();
+      X.hold = 450;
+      await (await fetch(url501, { headers: { Range: 'bytes=250-499' } })).arrayBuffer();
+      await wait(450);
+      let q = await look();
+      assert.equal(q.ask.length, 1, JSON.stringify(q));
+      assert.equal(q.ask[0].estimate, 68, 'half of the file was read: half of 136 minutes');
+      assert.ok(!JSON.stringify(q).includes('501') && !JSON.stringify(q).includes(KEYS.iptvPassword), 'nothing of the provider in the answer');
+      await me.post('/api/iptv/watch/done', { id: q.ask[0].id });
+
+      // A player that downloads the whole file from the start within a moment: it cannot have been watched that fast.
+      const url504 = b.base + items.items.find((i) => i.ext_id === 504).stream;
+      r = await me.post('/api/iptv/watch', { type: 'movie', tmdb_id: 603, ext_id: 504 });
+      assert.equal(r.status, 200);
+      await (await fetch(url504)).arrayBuffer();
+      await wait(450);
+      q = await look();
+      assert.equal(q.ask.length, 1, JSON.stringify(q));
+      assert.ok(q.ask[0].estimate >= 1 && q.ask[0].estimate <= 2, `capped by the time it was open, not 136: ${q.ask[0].estimate}`);
+    } finally {
+      X.hold = 0;
       await b.stop();
     }
   });

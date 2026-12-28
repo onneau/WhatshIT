@@ -72,6 +72,12 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private volatile boolean wipeHistory = false;
 
+    // VLC for Android tells, when it is closed, how far it got. The website fetches that (vlcResult) when it is back; until then it is kept here.
+    private static final String VLC = "org.videolan.vlc";
+    private static final String VLC_PLAYER = "org.videolan.vlc.gui.video.VideoPlayerActivity";
+    private static final int REQ_VLC = 41;
+    private volatile String vlcPending = null;
+
     // List of apps that have a launcher icon, kept for a moment so that the interface can ask for it quickly.
     private List<String[]> launcherCache = null; // { pakketnaam, genormaliseerde naam }
     private long launcherCacheAt = 0;
@@ -172,6 +178,43 @@ public class MainActivity extends Activity {
     protected void onPause() {
         CookieManager.getInstance().flush();
         super.onPause();
+    }
+
+    // Back from VLC: let the website know that there is an answer to fetch (it also looks for itself when it starts and when it is shown).
+    @Override
+    protected void onResume() {
+        super.onResume();
+        tellVlc();
+    }
+
+    private void tellVlc() {
+        if (vlcPending == null || web == null) return;
+        web.evaluateJavascript("(function(){try{if(typeof window.whatshitVlcResult==='function')window.whatshitVlcResult()}catch(e){}})()", null);
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int request, int code, Intent data) {
+        super.onActivityResult(request, code, data);
+        if (request != REQ_VLC) return;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("code", code);
+            o.put("position", extraLong(data, "extra_position"));
+            o.put("duration", extraLong(data, "extra_duration"));
+            vlcPending = o.toString();
+        } catch (JSONException e) {
+            vlcPending = null;
+        }
+        tellVlc();
+    }
+
+    // A number from VLC's answer (milliseconds), or -1 if it is not there. VLC may give it as int or as long.
+    @SuppressWarnings("deprecation")
+    private static long extraLong(Intent data, String key) {
+        if (data == null || data.getExtras() == null) return -1;
+        Object v = data.getExtras().get(key);
+        return v instanceof Number ? ((Number) v).longValue() : -1;
     }
 
     @Override
@@ -298,6 +341,49 @@ public class MainActivity extends Activity {
         List<ResolveInfo> players = getPackageManager().queryIntentActivities(i, 0);
         if (players.isEmpty()) return "error:@no_player";
         return start(Intent.createChooser(i, title == null ? "Play with" : title)) ? "ok" : "error:@no_player";
+    }
+
+    private boolean vlcInstalled() {
+        try {
+            getPackageManager().getPackageInfo(VLC, 0); // visible through <queries> in the manifest
+            return true;
+        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private boolean startForResult(Intent i) {
+        try {
+            startActivityForResult(i, REQ_VLC);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            return false;
+        }
+    }
+
+    // Plays a stream in VLC, from the point where you left off, and asks VLC to say where it stopped (see onActivityResult). VLC only gives an
+    // answer when the player screen itself is started; if Android does not allow that, VLC is started in the ordinary way: it plays, but
+    // there is no answer (the website then asks afterwards, as with any other player).
+    private String openVlc(String json) throws JSONException {
+        JSONObject o = new JSONObject(json);
+        String video = str(o, "video_url");
+        Uri u = video == null ? null : Uri.parse(video);
+        String scheme = u == null ? null : u.getScheme();
+        if (scheme == null || !(scheme.equals("http") || scheme.equals("https"))) return "error:@no_video_url";
+        if (!NetGuard.allowed(getApplicationContext())) return "wifi";
+        if (!vlcInstalled()) return "missing";
+        vlcPending = null; // an answer that was never fetched does not belong to this one
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(u, "video/*");
+        i.setPackage(VLC);
+        String title = str(o, "title");
+        if (title != null) i.putExtra("title", title);
+        long position = o.optLong("position_ms", 0);
+        if (position > 0) i.putExtra("position", position);
+        else i.putExtra("from_start", true);
+        Intent player = new Intent(i);
+        player.setClassName(VLC, VLC_PLAYER);
+        return startForResult(player) || startForResult(i) ? "ok" : "error:@no_player";
     }
 
     // The TV apps that open YouTube links, in order of preference. An ordinary link usually opens nothing at all on a TV.
@@ -616,6 +702,30 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String updateState() {
             return Updater.json();
+        }
+
+        /* Is VLC on this device (and does this version of the app know how to ask it where it stopped)? */
+        @JavascriptInterface
+        public boolean vlcReady() {
+            return vlcInstalled();
+        }
+
+        /* Plays a stream in VLC: {"video_url", "title", "position_ms"}. Answer like open(): "ok", "missing", "wifi" or "error:...". */
+        @JavascriptInterface
+        public String vlcPlay(final String json) {
+            try {
+                return onUi(() -> openVlc(json));
+            } catch (Exception e) {
+                return "error:" + e.getMessage();
+            }
+        }
+
+        /* Where VLC stopped, once: {"code", "position", "duration"} (milliseconds, -1 = not given), or "" if there is no answer. */
+        @JavascriptInterface
+        public String vlcResult() {
+            String r = vlcPending;
+            vlcPending = null;
+            return r == null ? "" : r;
         }
 
         @JavascriptInterface

@@ -84,7 +84,7 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
     const item = iptv.find([src], type, id, d).find((x) => x.ext_id === extId);
     if (!item) throw httpError(404, t("This title is no longer in your IPTV provider's list. Sync if you just refreshed the list."));
     if (type === 'movie') {
-      return { src, type, id, season: null, episode: null, label: d.title, path: iptv.streamPath(src, 'movie', item.ext_id, item.ext), playing: ['movie', item.ext_id] };
+      return { src, type, id, season: null, episode: null, label: d.title, path: iptv.streamPath(src, 'movie', item.ext_id, item.ext), playing: ['movie', item.ext_id], runtime: d.runtime || null };
     }
     const state = queries.getState(user.id, type, id, d.total_episodes);
     const target = wanted?.season && wanted?.episode ? { ...wanted } : await nextUp(user, id, d, state);
@@ -96,9 +96,11 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
       throw httpError(502, t('The IPTV provider is unreachable ({v1})', { v1: e.status ? e.message : t('no response') }));
     }
     if (!hit) throw httpError(404, t('Episode {v1} is not at your IPTV provider.', { v1: ref(type, target.season, target.episode) }));
+    // How long the episode is: that of the episode itself, otherwise the usual length of an episode of this series.
+    const runtime = await tmdb.seasonEpisodes(id, target.season).then((l) => l.find((e) => e.episode_number === target.episode)?.runtime).catch(() => null);
     return {
       src, type, id, season: target.season, episode: target.episode, label: `${d.title} ${ref(type, target.season, target.episode)}`,
-      path: iptv.streamPath(src, 'series', hit.id, hit.ext), playing: ['series', hit.id],
+      path: iptv.streamPath(src, 'series', hit.id, hit.ext), playing: ['series', hit.id], runtime: runtime || d.runtime || null,
     };
   }
 
@@ -232,7 +234,7 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
   // Finds the title at your IPTV provider. A movie has one address per version; for a series the app looks up the chosen episode in the
   // provider's list. The addresses belong to the app itself (/iptv/...), never to the provider: your login is in those. Only the sources of
   // this user: their own, and as administrator also the provider from Settings.
-  async function iptvSource({ user, type, id, d, target }) {
+  async function iptvSource({ user, type, id, d, target, resumeMs = 0 }) {
     const srcs = iptv.sourcesFor(user);
     if (!srcs.length) return null;
     const found = iptv.find(srcs, type, id, d);
@@ -249,7 +251,7 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
         return { ...base, exact: !!hit, stream: hit ? iptv.streamPath(src, 'series', hit.id, hit.ext) : null };
       }));
       const mayKodi = user.role === 'admin' || !!user.can_kodi;
-      return { items, kodi: enabled.kodi && mayKodi, kodis: mayKodi ? kodiList() : [] };
+      return { items, kodi: enabled.kodi && mayKodi, kodis: mayKodi ? kodiList() : [], resume_ms: resumeMs > 0 ? Math.round(resumeMs) : 0 };
     } catch (e) {
       return { error: t('The IPTV provider is unreachable ({v1})', { v1: e.status ? e.message : t('no response') }) };
     }
@@ -458,8 +460,8 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
     // it can ask whether it was watched to the end.
     async watchIptv(user, type, id, extId, wanted, sourceId = 0) {
       const plan = await iptvPlan(user, type, id, extId, wanted, sourceId);
-      iptvWatch.start(user.id, plan);
-      return { ok: true, label: plan.label };
+      const watching = iptvWatch.start(user.id, plan);
+      return { ok: true, label: plan.label, id: watching };
     },
 
     // wanted = { season, episode } of a chosen episode, or null for the next one.
@@ -551,7 +553,7 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
           const k = await run(kodiId, () => kodiSource({ kodiId, user, type, id, target }), kodiTooSlow(kodiId));
           return { [kodiId]: k && { ...k, position_ms: k.resumes ? resumeMs : 0 } };
         }])),
-        iptv: async () => ({ iptv: await run('iptv', () => iptvSource({ user, type, id, d, target }), tooSlow.iptv) }),
+        iptv: async () => ({ iptv: await run('iptv', () => iptvSource({ user, type, id, d, target, resumeMs }), tooSlow.iptv) }),
         links: async () => {
           const links = await run('links', () => attachLinks(rows, { type, id, target, seasons: realSeasons(d).map((x) => x.number), episodes: epList }), () => ({
             enabled: true,
