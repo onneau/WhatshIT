@@ -26,6 +26,7 @@ import { createExtras } from './src/extras.js';
 import { createKodi } from './src/kodi.js';
 import { createAuth } from './src/auth.js';
 import { createIptv } from './src/iptv.js';
+import { createServiceLogos } from './src/servicelogos.js';
 import { createIptvWatch } from './src/iptvwatch.js';
 import { createLists } from './src/lists.js';
 import { createTitleLinks } from './src/titlelinks.js';
@@ -100,6 +101,11 @@ const iptvWatch = createIptvWatch({
   iptv: { activity: (src, kind, id) => (src === 'files' ? files : iptv).activity(src, kind, id) },
   // Played to the end: it is Watched, no question needed (watch is made a little further on; this runs long after that).
   finish: (userId, it) => watch.set({ userId, type: it.type, id: it.tmdb_id, season: it.season ?? null, episode: it.episode ?? null, watched: true }),
+  // Is nothing playing on that Kodi any more? If it does not answer, we do not know.
+  idle: async (id) => {
+    const players = await Promise.race([kodis[id].activePlayers(), new Promise((r) => { setTimeout(r, 1500, null).unref(); })]);
+    return Array.isArray(players) ? !players.length : null;
+  },
   ...(WATCH_TEST_MS
     ? { grace: WATCH_TEST_MS, cutGrace: WATCH_TEST_MS * 4, minMs: WATCH_TEST_MS, startWait: 60e3, unit: WATCH_TEST_MS / 30, minWatch: WATCH_TEST_MS }
     : {}),
@@ -108,7 +114,8 @@ const appDist = createAppDist({ dir: cfg.appDistDir || path.join(ROOT, 'dist') }
 const kodiWatch = createKodiWatch({
   kodis,
   pollMs: Number(process.env.KODI_WATCH_POLL_MS) || 2000, // only for testing
-  onStopped: () => {
+  onStopped: (id) => {
+    iptvWatch.stopped(id);
     const n = iptv.dropKodiStreams();
     log.add('info', 'kodi', tn(n, 'Stop in Kodi: {n} IPTV stream cut off', 'Stop in Kodi: {n} IPTV streams cut off') + (cfg.kodiQuitOnStop && enabled.kodi ? t(', Kodi is being closed') : ''));
   },
@@ -136,7 +143,8 @@ const pullTitle = async (user, type, id) => {
   await userSync.run(user, undefined, { title: { type, id } });
   writeback.flush({ userId: user.id }).catch(() => {});
 };
-const sources = createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, files, iptvWatch, users, streamlinks, pull: pullTitle, log, deadlines: process.env.WATCH_DEADLINE_MS ? Object.fromEntries(PARTS.map((n) => [n, Number(process.env.WATCH_DEADLINE_MS)])) : undefined }); // (the variable is only for the tests)
+const serviceLogos = createServiceLogos({ tmdb, enabled, dir: path.join(path.resolve(cfg.dataDir), 'logos', 'service'), off: process.env.SERVICE_ICONS === '0' }); // (off is only for the tests)
+const sources = createSources({ serviceLogos, db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, files, iptvWatch, users, streamlinks, pull: pullTitle, log, deadlines: process.env.WATCH_DEADLINE_MS ? Object.fromEntries(PARTS.map((n) => [n, Number(process.env.WATCH_DEADLINE_MS)])) : undefined }); // (the variable is only for the tests)
 const unlinked = createUnlinked({ db, tmdb });
 const sync = createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, unlinked, log, scheduleTickMs: Number(process.env.IPTV_SCHEDULE_TICK_MS) || 60e3 });
 
@@ -794,6 +802,7 @@ route('GET', /^\/api\/library$/, async ({ query, user }) =>
     sort: query.get('sort'),
     list: query.get('list'),
     source: query.get('source'),
+    seen: query.get('seen'),
     limit: intParam(query.get('limit'), 60, 200) || 60,
     offset: intParam(query.get('offset'), 0, 1e6),
   }),
@@ -953,7 +962,7 @@ route('POST', /^\/api\/iptv\/watch$/, async ({ body, user }) => {
   if (!!season !== !!episode) throw httpError(400, t('Give season and episode together'));
   return sources.watchIptv(user, type, id, extId, season ? { season, episode } : null, optInt(body.source_id) || 0);
 });
-route('GET', /^\/api\/iptv\/watch$/, ({ user }) => iptvWatch.poll(user.id));
+route('GET', /^\/api\/iptv\/watch$/, ({ user }) => iptvWatch.look(user.id));
 route('POST', /^\/api\/iptv\/watch\/done$/, ({ body, user }) => {
   iptvWatch.done(user.id, String(body?.id || ''));
   return { ok: true };
@@ -1182,7 +1191,7 @@ route('GET', /^\/api\/calendar$/, async ({ query, user }) => {
 const syncView = (user) => {
   const st = sync.status();
   if (user.role === 'admin') return st;
-  return { running: st.running, progress: st.progress, started_at: st.started_at, finished_at: st.finished_at, restricted: true };
+  return { running: st.running, progress: st.progress, step: st.step, steps: st.steps, started_at: st.started_at, finished_at: st.finished_at, restricted: true };
 };
 route('GET', /^\/api\/sync$/, async ({ user }) => syncView(user));
 
@@ -1320,6 +1329,13 @@ route('DELETE', /^\/api\/logos\/(\w+)$/, async ({ params }) => {
 }, { access: 'admin' });
 
 function serveLogo(req, res, pathname) {
+  if (pathname.startsWith('/logos/service/')) {
+    const icon = serviceLogos.file(pathname.slice('/logos/service/'.length));
+    if (!icon) return void res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end(t('Not found'));
+    const buf = fs.readFileSync(icon.file);
+    res.writeHead(200, { 'Content-Type': icon.type, 'Content-Length': buf.length, 'Cache-Control': 'max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" });
+    return void res.end(req.method === 'HEAD' ? undefined : buf);
+  }
   const m = /^\/logos\/(imdb|rottentomatoes|metacritic|kodi)\.(svg|png|webp)$/.exec(pathname);
   const f = m && logoFile(m[1]);
   if (!f || f.ext !== m[2]) {
@@ -1585,6 +1601,7 @@ server.listen(cfg.port, () => {
   // Changes that did not reach Plex or Jellyfin last time, try again now.
   writeback.flush().catch(() => {});
   sync.start();
+  serviceLogos.warm();
   // A stream that was played to the end is marked as Watched also when nobody has the website open.
   setInterval(() => { try { iptvWatch.sweep(); } catch { /* the next round tries again */ } }, WATCH_TEST_MS ? 200 : 20e3).unref();
   // Lists that follow a link of someone else: look now and then whether something changed (not when automatic syncing is switched off).

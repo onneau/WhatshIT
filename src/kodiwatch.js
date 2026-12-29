@@ -40,7 +40,7 @@ export function createKodiWatch({ kodis, onStopped = () => {}, quit = () => true
     if (w.cancelled) return;
     if (current === w) current = null;
     try {
-      onStopped();
+      onStopped(w.id);
     } catch (e) {
       log(t('Cutting off streams after Stop in Kodi failed: {message}', { message: e.message }));
     }

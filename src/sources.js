@@ -82,7 +82,7 @@ export const PARTS = ['plex', 'jellyfin', ...KODI_IDS, 'files', 'iptv', 'links']
 // How long we wait for the other Kodi's to tell where they are before playing on one of them.
 const PULL_MS = 4000;
 
-export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, files, iptvWatch = { start() {}, done() {} }, users, streamlinks, pull = async () => {}, log = NO_LOG, deadlines = DEADLINE }) {
+export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, files, iptvWatch = { start() {}, done() {} }, users, streamlinks, pull = async () => {}, log = NO_LOG, deadlines = DEADLINE }) {
   const extOf = db.prepare('SELECT ext_id FROM library WHERE type = ? AND tmdb_id = ? AND source = ?');
   const atHome = db.prepare('SELECT 1 FROM library WHERE type = ? AND tmdb_id = ? LIMIT 1');
   const lastSeen = db.prepare(
@@ -585,7 +585,7 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
         }
         await iptv.release(src, ...playing);
       }
-      const watching = iptvWatch.start(user.id, plan); // before Kodi asks for the stream, so that nothing is missed
+      const watching = iptvWatch.start(user.id, plan, kodiId); // before Kodi asks for the stream, so that nothing is missed
       try {
         await kodis[kodiId].playFile(`${origin}${path}`);
       } catch (e) {
@@ -600,7 +600,7 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
       kodiId = pickKodi(kodiId);
       if (!(user.role === 'admin' || user.can_kodi)) throw httpError(403, t('You may not watch via Kodi. Ask the admin.'));
       const plan = await filePlan(user, type, id, linkId, file, wanted);
-      const watching = iptvWatch.start(user.id, plan);
+      const watching = iptvWatch.start(user.id, plan, kodiId);
       try {
         await kodis[kodiId].playFile(`${origin}${plan.path}`);
       } catch (e) {
@@ -663,7 +663,12 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
             : 0;
       const rows = streaming(d, d.title);
       // Without what the lists already gave for the Netherlands; the links part can add services, so it sends this again.
-      const searchHere = () => searchAt(type, d.title, rows.find((r) => r.region === 'NL')?.items.map((i) => i.name));
+      const searchHere = () => searchAt(type, d.title, rows.find((r) => r.region === 'NL')?.items.map((i) => i.name)).map((s) => ({ ...s, ...serviceLogos.of(s.name) }));
+      // A service that did not come from TMDB (Streaming Availability) has no logo with it.
+      const withLogos = () => {
+        for (const r of rows) for (const i of r.items) if (!i.logo) Object.assign(i, serviceLogos.of(i.name));
+        return rows;
+      };
       const head = {
         type,
         tmdb_id: id,
@@ -723,7 +728,7 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
             note: enabled.streamlinks ? t('Streaming Availability is responding slowly. The streaming apps open on their home page.') : null,
             other: null,
           }));
-          return { streaming: rows, links, search_at: searchHere() };
+          return { streaming: withLogos(), links, search_at: searchHere() };
         },
       };
 

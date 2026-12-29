@@ -1461,5 +1461,17 @@
   "Use the poster of {title} as your picture": "Gebruik de poster van {title} als je foto",
   "Look for a title…": "Zoek een titel…",
   "Look for a title for your picture": "Zoek een titel voor je foto",
-  "Choose a poster of a film, series or cartoon": "Kies een poster van een film, serie of tekenfilm"
+  "Choose a poster of a film, series or cartoon": "Kies een poster van een film, serie of tekenfilm",
+  "Already watched?": "Al gezien?",
+  "Watched, waiting for more": "Wacht op vervolg",
+  "Watched, and it has ended": "Gezien en klaar",
+  "Step {n} of {total}": "Stap {n} van {total}",
+  "Finished.": "Klaar.",
+  "Working on it…": "Bezig…",
+  "Nothing new": "Niets nieuws",
+  "Waiting its turn": "Wacht op zijn beurt",
+  "Did {name} open on its front page?": "Kwam {name} uit op het hoofdmenu?",
+  "That happens when it asks for a profile first. Now that the profile has been chosen, it can go straight to {title}.": "Dat gebeurt als de app eerst om een profiel vraagt. Nu het profiel gekozen is, kan de app direct naar {title}.",
+  "Open again": "Opnieuw openen",
+  "Not needed": "Niet nodig"
 }

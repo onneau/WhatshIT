@@ -12,7 +12,7 @@ const uid = (userId) => {
 
 function inner(u) {
   return `
-  SELECT t.type, t.tmdb_id, t.title, t.year, t.poster, t.rating, t.total_episodes, t.total_seasons, t.updated_at,
+  SELECT t.type, t.tmdb_id, t.title, t.year, t.poster, t.rating, t.total_episodes, t.total_seasons, t.updated_at, t.status AS made,
     (SELECT COUNT(*) FROM watched w WHERE w.user_id = ${u} AND w.type = t.type AND w.tmdb_id = t.tmdb_id
        AND (t.type = 'movie' OR w.season > 0)) AS watched_count,
     (SELECT COUNT(*) FROM watched w WHERE w.user_id = ${u} AND w.type = t.type AND w.tmdb_id = t.tmdb_id) AS watched_any,
@@ -181,7 +181,7 @@ export function createQueries(db) {
   // list: library (owned, the default), watchlist, busy (in progress), wanted (requested) or seen (watched); or listId for a list of your
   // own. Each list answers one question, so the lists no longer overlap through filters: what you have at home, what you want to watch,
   // what you are in the middle of, what you requested and what you watched. source (plex, jellyfin or kodi) limits to one source.
-  function listLibrary({ userId, type, status, q, sort, list, listId, source, limit = 60, offset = 0 } = {}) {
+  function listLibrary({ userId, type, status, q, sort, list, listId, source, seen, limit = 60, offset = 0 } = {}) {
     const u = uid(userId);
     const where = [];
     const params = [];
@@ -203,6 +203,12 @@ export function createQueries(db) {
     else if (list === 'busy') where.push("status = 'partial'");
     else if (list === 'seen') where.push("status = 'seen'");
     else if (status !== 'wanted') where.push('owned = 1');
+    // What you requested and have already watched: a series that waits for a new season (or that you watched elsewhere), or something that
+    // is over. made = what TMDB says about the title itself.
+    const over = "(type = 'movie' OR made IN ('Ended', 'Canceled'))";
+    if (seen === 'no') where.push("status <> 'seen'");
+    else if (seen === 'next') where.push(`status = 'seen' AND NOT ${over}`);
+    else if (seen === 'over') where.push(`status = 'seen' AND ${over}`);
     if (status === 'wanted') where.push('wanted = 1');
     // "Not watched" is everything that still has something left to watch: titles of which you saw nothing, and series of which you saw
     // part. A movie you started and did not finish is under "In progress".

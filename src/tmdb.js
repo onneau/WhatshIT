@@ -313,6 +313,12 @@ export function createTmdb({ cfg, db }) {
       return (type === 'movie' ? r.movie_results : r.tv_results)?.[0]?.id ?? null;
     },
     // Fetches details and stores them in the titles table.
+    // The streaming services of a country with their logos: [{ name, logo }].
+    async providerLogos(kind, region) {
+      const r = await api(`/watch/providers/${kind}`, { watch_region: region }, 7 * D);
+      return (r?.results || []).filter((p) => p.provider_name && p.logo_path).map((p) => ({ name: p.provider_name, logo: p.logo_path }));
+    },
+
     async ensureTitle(type, id) {
       const d = await details(type, id);
       upsertTitle.run(

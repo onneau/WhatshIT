@@ -13,7 +13,7 @@ const LABELS = { plex: 'Plex', jellyfin: 'Jellyfin', radarr: 'Radarr', sonarr: '
 const nameOf = (k) => (isKodi(k) ? kodiName(k) : LABELS[k]);
 
 export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, unlinked, log = NO_LOG, scheduleTickMs = 60e3 }) {
-  const status = { running: false, progress: '', started_at: null, sources: {} };
+  const status = { running: false, progress: '', started_at: null, sources: {}, queue: [], current: null };
   let sinceSlot = null; // set while the daily IPTV update runs
   // With getters, so that a connection that is switched on or off in Settings counts right away.
   const available = {
@@ -369,7 +369,10 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
     try {
       // IPTV is only read when it is asked for by name (the update button, the daily time), never as part of "everything".
       const wanted = (n) => (n === 'iptv' ? !!only?.includes('iptv') : !only || only.includes(n) || (n === 'writeback' && only.includes('watch')));
-      for (const name of ORDER.filter((n) => available[n] && wanted(n))) {
+      status.queue = [...ORDER.filter((n) => available[n] && wanted(n)), ...(enabled.tmdb ? ['tmdb'] : [])];
+      for (const name of status.queue.filter((n) => n !== 'tmdb')) {
+        status.current = name;
+        status.progress = '';
         const started = Date.now();
         if (!enabled.tmdb) {
           record(name, false, t('TMDB_API_KEY is missing'), started);
@@ -384,6 +387,8 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
         }
       }
       if (enabled.tmdb) {
+        status.current = 'tmdb';
+        status.progress = '';
         const started = Date.now();
         try {
           const r = await hydrate();
@@ -402,6 +407,7 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
       }
     } finally {
       status.running = false;
+      status.current = null;
       status.progress = '';
     }
   }
@@ -411,6 +417,8 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
     status.running = true;
     status.started_at = Date.now();
     status.progress = t('Starting');
+    status.queue = [];
+    status.current = null;
     log.add('info', 'sync', t('Sync started ({what})', { what: only ? only.join(', ') : t('everything') }));
     job(only, since).then(() => log.add('debug', 'sync', t('Synchronisation finished')));
     return { started: true };
@@ -475,6 +483,10 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
       progress: status.progress,
       started_at: status.started_at,
       sources: status.sources,
+      queue: status.running ? status.queue : [], // what is read in this run, in this order
+      current: status.current,
+      step: status.running ? status.queue.indexOf(status.current) + 1 : 0,
+      steps: status.running ? status.queue.length : 0,
       configured: ORDER.filter((n) => available[n]),
       iptv_schedule: available.iptv ? { at: cfg.iptv.refreshAt, next: nextSlot() } : null,
       writeback: writeback.status(),

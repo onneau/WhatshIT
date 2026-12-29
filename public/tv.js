@@ -48,7 +48,7 @@
 
   /* ------------------------------ arrows: to the nearest ------------------------------ */
 
-  const SELECTOR = 'a[href], button, input, select, textarea, [tabindex]';
+  const SELECTOR = 'a[href], button, input, select, textarea, summary, [tabindex]';
   const DIRS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
   const KEYCODE_DIRS = { 38: 'up', 40: 'down', 37: 'left', 39: 'right' };
   const NATIVE = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY']);
@@ -81,10 +81,20 @@
     if (lockable(e.target)) lock(e.target);
   }, true);
 
+  // Inside a collapsed part (<details>), of which only the heading can be reached. A browser still gives what is in it a place on the page,
+  // but it cannot get the focus: an arrow that chose it did nothing, and the focus seemed to be stuck.
+  function folded(el) {
+    for (let d = el.closest('details:not([open])'); d; d = d.parentElement?.closest('details:not([open])')) {
+      if (!(el.tagName === 'SUMMARY' && el.parentElement === d)) return true;
+    }
+    return false;
+  }
+
   function usable(el) {
     if (el.disabled || el.tabIndex < 0) return false;
     if (el.tagName === 'INPUT' && el.type === 'hidden') return false;
     if (el.closest('[inert], [hidden]')) return false;
+    if (folded(el)) return false;
     if (!el.getClientRects().length) return false;
     return getComputedStyle(el).visibility !== 'hidden';
   }
@@ -185,6 +195,15 @@
       focusOn(firstTarget(root, list));
       return true;
     }
+    // The sync panel has its buttons at the top and the bottom, with the results in between: first scroll through those.
+    const panel = $('#syncpanel');
+    if (panel && root !== document.body && panel.contains(cur) && (dir === 'up' || dir === 'down')) {
+      const left = dir === 'down' ? panel.scrollHeight - panel.clientHeight - panel.scrollTop : panel.scrollTop;
+      if (left > 4) {
+        panel.scrollBy({ top: (dir === 'down' ? 1 : -1) * Math.round(panel.clientHeight * 0.5), behavior: calm ? 'smooth' : 'auto' });
+        return true;
+      }
+    }
     const list = Array.from(root.querySelectorAll(SELECTOR));
     let target;
     if (root !== document.body) {
@@ -199,6 +218,11 @@
         else if (next === 'sub') target = currentSub();
         else if (next) target = best(list.filter((el) => zoneOf(el) === next), cur, dir);
       }
+    }
+    // Nothing left to choose in that direction: then scroll, so that you can still read the text at the bottom (or the top).
+    if (!target && root !== document.body && (dir === 'up' || dir === 'down')) {
+      const box = root.scrollHeight > root.clientHeight ? root : root.querySelector('.qbody');
+      box?.scrollBy?.({ top: (dir === 'down' ? 1 : -1) * Math.round(box.clientHeight * 0.5), behavior: calm ? 'smooth' : 'auto' });
     }
     if (target && usable(target)) {
       const from = cur ? zoneOf(cur) : null;
@@ -226,6 +250,9 @@
 
   const HOLD_MS = 550;
   let hold = null;
+  // The menu has opened and OK is still down. A remote control keeps repeating the key all that time; without this the first repeat would
+  // press the first option of the menu (Watched), and the menu would be gone again before you have seen it.
+  let held = 0; // the time of the last repeat, 0 = not held
   const onCard = (el) => !!el && typeof el.matches === 'function' && el.matches('button.card');
   const cancelHold = () => {
     if (hold) clearTimeout(hold.timer);
@@ -252,7 +279,16 @@
       openMenuOn(cur);
       return;
     }
-    if (!isSelect(e) || !cur || cur === document.body) return;
+    if (!isSelect(e)) return;
+    if (held) {
+      if (e.repeat || Date.now() - held < 250) {
+        held = e.repeat ? Date.now() : held;
+        e.preventDefault();
+        return;
+      }
+      held = 0; // the release never reached us: this is a new press
+    }
+    if (!cur || cur === document.body) return;
 
     // OK on a card: pressing briefly opens the title (on release), holding it down opens the menu for quick processing.
     if (onCard(cur)) {
@@ -260,7 +296,7 @@
       if (e.repeat) return;
       cancelHold();
       const el = cur;
-      hold = { el, fired: false, timer: setTimeout(() => { hold.fired = true; openMenuOn(el); }, HOLD_MS) };
+      hold = { el, fired: false, timer: setTimeout(() => { hold.fired = true; held = Date.now(); openMenuOn(el); }, HOLD_MS) };
       return;
     }
 
@@ -286,7 +322,9 @@
   }, true);
 
   document.addEventListener('keyup', (e) => {
-    if (!hold || !isSelect(e)) return;
+    if (!isSelect(e)) return;
+    held = 0;
+    if (!hold) return;
     const done = hold;
     cancelHold();
     e.preventDefault();

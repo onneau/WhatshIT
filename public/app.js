@@ -171,6 +171,33 @@
     },
   };
 
+  // The filters you chose are kept on this device, per user, so that they are still there after closing the app. Not the text you typed to
+  // filter by title: a list that seems empty because of an old search is only confusing.
+  const filterKey = () => `${i18n.slug}.filters.${S.userId}`;
+  function saveFilters() {
+    if (!S.userId) return;
+    const lists = Object.fromEntries(Object.entries(S.filters).map(([k, { q, ...f }]) => [k, f]));
+    store.set(filterKey(), JSON.stringify({ lists, kind: S.kind, seenMode: S.seenMode, cal: S.cal }));
+  }
+  function loadFilters() {
+    let d = null;
+    try {
+      d = JSON.parse(store.get(filterKey()) || 'null');
+    } catch { /* unreadable: start without */ }
+    if (!d || typeof d !== 'object') return;
+    const take = (to, from) => {
+      for (const k of Object.keys(to)) if (k !== 'q' && typeof from?.[k] === 'string') to[k] = from[k];
+      return to;
+    };
+    for (const [k, f] of Object.entries(d.lists || {})) {
+      if (S.filters[k]) take(S.filters[k], f);
+      else if (/^list:\d+$/.test(k)) S.filters[k] = take({ type: '', status: '', sort: 'listed', q: '' }, f);
+    }
+    take(S.cal, d.cal);
+    if (typeof d.kind === 'string') S.kind = d.kind;
+    if (['titles', 'days'].includes(d.seenMode)) S.seenMode = d.seenMode;
+  }
+
   // Number of cards side by side: a choice for this device (Settings, Display). Empty = automatic, by screen width.
   const COLS = [3, 4, 5, 6, 7, 8];
   function setCols(n) {
@@ -351,7 +378,7 @@
       library: { type: '', status: '', source: '', sort: 'recent', q: '' },
       watchlist: { type: '', status: '', sort: 'added', q: '' },
       busy: { type: '', status: '', sort: 'recent', q: '' },
-      wanted: { type: '', status: '', sort: 'added', q: '' },
+      wanted: { type: '', status: '', seen: '', sort: 'added', q: '' },
       seen: { type: '', status: '', sort: 'recent', q: '' },
     },
     cal: { scope: 'mine', type: '', service: '' },
@@ -529,7 +556,10 @@
       switch (S.mine) {
         case 'watchlist': return !!state.watchlist;
         case 'in-progress': return state.status === 'partial';
-        case 'requested': return !!state.wanted;
+        case 'requested': {
+          const { seen } = S.filters.wanted;
+          return !!state.wanted && (!seen || (seen === 'no') === (state.status !== 'seen'));
+        }
         case 'watched': return state.status === 'seen';
         case 'not-interested': return !!state.dismissed;
         default: { // library: what you have at home, with the filter "Still to watch" and the source
@@ -990,7 +1020,7 @@
     }
     const kinds = [['trending', t('Trending this week')], ['movies', t('Popular movies')], ['tv', t('Popular series')]];
     if (!kinds.some(([k]) => k === S.kind)) S.kind = 'trending';
-    root.append(h('div', { class: 'toolbar' }, chipGroup(t('Show'), kinds, S.kind, (v) => { S.kind = v; renderView(); })));
+    root.append(h('div', { class: 'toolbar' }, chipGroup(t('Show'), kinds, S.kind, (v) => { S.kind = v; saveFilters(); renderView(); })));
     // The server skips watched, requested and hidden titles and says at which TMDB page it continues next time.
     let cursor = 1;
     root.append(pagedGrid(
@@ -1070,7 +1100,7 @@
   function seenView() {
     const root = h('section');
     const modes = [['titles', t('Titles')], ['days', t('By day')]];
-    root.append(h('div', { class: 'toolbar' }, chipGroup(t('View'), modes, S.seenMode, (v) => { S.seenMode = v; renderView(); })));
+    root.append(h('div', { class: 'toolbar' }, chipGroup(t('View'), modes, S.seenMode, (v) => { S.seenMode = v; saveFilters(); renderView(); })));
     root.append(S.seenMode === 'days' ? historyView() : libraryView('seen'));
     return root;
   }
@@ -1083,12 +1113,14 @@
     const count = h('span', { class: 'count' });
 
     const load = () => {
+      saveFilters();
       const params = new URLSearchParams({ sort: f.sort, limit: '60' });
       if (!x.listId) params.set('list', list);
       if (f.type) params.set('type', f.type);
       // The default lists have no status filter (that is what the lists themselves are); only the library has "Still to watch".
       if (f.status && (x.listId || list === 'library')) params.set('status', f.status);
       if (f.source && list === 'library') params.set('source', f.source);
+      if (f.seen && list === 'wanted') params.set('seen', f.seen);
       if (f.q) params.set('q', f.q);
       count.textContent = '';
       results.replaceChildren(pagedGrid(
@@ -1100,7 +1132,7 @@
         },
         x.listId
           ? ((f.type || f.status || f.q) ? empty(t('No titles with these filters'), t('Remove a filter to see more.')) : x.emptyNode)
-          : (f.type || f.q || (list === 'library' && (f.status || f.source)))
+          : (f.type || f.q || (list === 'library' && (f.status || f.source)) || (list === 'wanted' && f.seen))
             ? empty(t('No titles with these filters'), t('Remove a filter to see more.'))
             : list === 'watchlist'
               ? empty(t('Your watchlist is empty'), t("Press and hold a title (or open it) and choose “Add to your watchlist”. What you've watched drops off automatically."))
@@ -1129,7 +1161,9 @@
       // A list of your own filters on status. The default lists do not: each list is already a status itself. Only the library can still
       // tell apart what you already watched and what is still to watch, and by source.
       if (x.listId) statusChips.replaceChildren(chipGroup(t('Status'), [['', t('Any')], ['unseen', t('Unwatched')], ['partial', t('In progress')], ['seen', t('Watched')]], f.status, (v) => { f.status = v; drawChips(); load(); }));
-      else if (list === 'library') {
+      else if (list === 'wanted') {
+        statusChips.replaceChildren(chipGroup(t('Already watched?'), [['', t('All')], ['no', t('Still to watch')], ['next', t('Watched, waiting for more')], ['over', t('Watched, and it has ended')]], f.seen, (v) => { f.seen = v; drawChips(); load(); }));
+      } else if (list === 'library') {
         statusChips.replaceChildren(chipGroup(t('Status'), [['', t('All')], ['unseen', t('Still to watch')]], f.status, (v) => { f.status = v; drawChips(); load(); }));
         if (sources.length > 1) sourceChips.replaceChildren(chipGroup(t('Source'), [['', t('All sources')], ...sources], f.source, (v) => { f.source = v; drawChips(); load(); }));
       }
@@ -1721,14 +1755,17 @@
 
   /* --------------------------- streaming services and calendar --------------------------- */
 
+  // The logo of a streaming service: from TMDB (logo), or its own icon that the server keeps (logo_url). Without one: its first letter.
+  function serviceLogo(s) {
+    const letter = () => h('span', { class: 'svcph', 'aria-hidden': 'true' }, s.name.slice(0, 1).toUpperCase());
+    const src = s.logo ? imgUrl(s.logo, 'w45') : s.logo_url;
+    return src ? img({ src, alt: '', loading: 'lazy', width: '20', height: '20' }, letter) : letter();
+  }
+
   function serviceChip(s, withRegions = true) {
-    let logo = null;
-    if (s.logo) {
-      logo = h('img', { src: imgUrl(s.logo, 'w45'), alt: '', loading: 'lazy', width: '20', height: '20' });
-      logo.addEventListener('error', () => logo.remove());
-    }
+    const logo = serviceLogo(s);
     const regions = withRegions && s.regions?.length ? s.regions.map(regionShort).join(' · ') : null;
-    return h('span', { class: `svc${s.logo ? '' : ' nologo'}`, title: regions ? `${s.name}: ${s.regions.map((r) => regionName(r)).join(', ')}` : s.name },
+    return h('span', { class: 'svc', title: regions ? `${s.name}: ${s.regions.map((r) => regionName(r)).join(', ')}` : s.name },
       logo, h('span', {}, s.name), regions ? ' ' : null, regions ? h('small', {}, regions) : null);
   }
 
@@ -1811,7 +1848,7 @@
     function drawBar() {
       const names = serviceNames();
       const service = names.length
-        ? h('select', { class: 'field mini', 'aria-label': t('Streaming service'), onchange: (e) => { c.service = e.target.value; drawList(); } },
+        ? h('select', { class: 'field mini', 'aria-label': t('Streaming service'), onchange: (e) => { c.service = e.target.value; saveFilters(); drawList(); } },
           h('option', { value: '' }, t('All services')),
           names.map((n) => h('option', { value: n, selected: n === c.service }, n)))
         : null;
@@ -1824,6 +1861,7 @@
 
     async function load() {
       const my = ++seq;
+      saveFilters();
       drawBar();
       fill(list, h('p', { class: 'note' }, t('Loading…')));
       try {
@@ -4244,12 +4282,13 @@
           class: `svc svcbtn${it.found ? ' has' : ''}`, type: 'button',
           title: (it.found ? t('{name} is on this phone ({how})', { name: it.name, how }) : t('{name} ({how}), not found on this phone', { name: it.name, how })) + where,
           onclick: () => {
-            const res = openNative({
+            const spec = {
               name: it.name, packages: it.packages,
               deep_link: target ? { uri: target, extras: {} } : null,
               fallback_url: direct || webUrl(reg.link),
-            }, looking(x));
-            if (res === 'ok' || res === 'launched' || res === 'web') noteAway(x);
+            };
+            const res = openNative(spec, looking(x));
+            if (res === 'ok' || res === 'launched' || res === 'web') noteAway(x, res === 'ok' ? spec : null);
           },
         }, ...chip.childNodes, h('small', {}, how));
         return b;
@@ -4338,14 +4377,15 @@
     const list = x.search_at.map((s) => ({ ...s, app: APP ? String(APP.installed(JSON.stringify({ name: s.name, packages: s.packages })) || '') : '' }));
     list.sort((a, b) => Number(!!b.app) - Number(!!a.app));
     const chips = list.map((s) => {
-      const inner = [h('span', {}, s.name), s.direct ? h('small', {}, t('searches right away')) : null];
+      const inner = [serviceLogo(s), h('span', {}, s.name), s.direct ? h('small', {}, t('searches right away')) : null];
       const title = s.direct ? t('Searches for {v1} at {name}', { v1: `"${x.title}"`, name: s.name }) : t('Opens {name}. Search there for {v1}.', { v1: `"${x.title}"`, name: s.name });
-      if (!APP) return h('a', { class: 'svc svclink nologo', href: s.url, target: '_blank', rel: 'noopener noreferrer', title, onclick: () => noteAway(x) }, ...inner);
+      if (!APP) return h('a', { class: 'svc svclink', href: s.url, target: '_blank', rel: 'noopener noreferrer', title, onclick: () => noteAway(x) }, ...inner);
       return h('button', {
-        class: `svc svcbtn nologo${s.app ? ' has' : ''}`, type: 'button', title,
+        class: `svc svcbtn${s.app ? ' has' : ''}`, type: 'button', title,
         onclick: () => {
-          const res = openNative({ name: s.name, packages: s.packages, deep_link: s.direct ? { uri: s.url, extras: {} } : null, fallback_url: s.url }, looking(x));
-          if (res === 'ok' || res === 'launched' || res === 'web') noteAway(x);
+          const spec = { name: s.name, packages: s.packages, deep_link: s.direct ? { uri: s.url, extras: {} } : null, fallback_url: s.url };
+          const res = openNative(spec, looking(x));
+          if (res === 'ok' || res === 'launched' || res === 'web') noteAway(x, res === 'ok' ? spec : null);
         },
       }, ...inner);
     });
@@ -4723,10 +4763,13 @@
     // In the panel first the first real choice (a source to play), and only then "Close". If more sources are still coming in (Watch loads
     // per source), we wait for the first real source instead of for a streaming service.
     const filling = !!T.src?.data?.pending?.size;
-    const panel = $('.wpanel .wrow button:not([disabled]), .wpanel .wrow a[href]', dr)
-      || (filling ? null : $('.wpanel input:not([disabled]), .wpanel select, .wpanel textarea', dr)
-      || $('.wpanel button:not(.small):not([disabled]), .wpanel a[href]', dr)
-      || $('.wpanel button:not([disabled])', dr));
+    // Not something in a collapsed part (that cannot get the focus), and "All options" only when there is no service to choose.
+    const pick = (sel) => Array.from(dr.querySelectorAll(sel)).find((el) => !el.closest('details:not([open])')) || null;
+    const panel = pick('.wpanel .wrow button:not([disabled]), .wpanel .wrow a[href]')
+      || (filling ? null : pick('.wpanel button.svc, .wpanel a.svc')
+      || pick('.wpanel input:not([disabled]), .wpanel select, .wpanel textarea')
+      || pick('.wpanel button:not(.small):not([disabled]), .wpanel a[href]')
+      || pick('.wpanel button:not([disabled])'));
     const panelNow = !!$('.wpanel', dr);
     // A panel that has just opened (Watch, Lists, Trailer, Recap): the focus goes there as soon as there is something in it to choose.
     if (T.focusPanel && panel) {
@@ -4896,44 +4939,66 @@
     if (panel.hidden || !s) return;
     // The button is not "disabled" during synchronising: a disabled button cannot hold focus on a TV, so the focus jumped away with every
     // refresh. Now it stays focusable and simply does nothing as long as something is running.
-    const syncBtn = () => h('button', {
-      class: 'btn primary', type: 'button', 'aria-disabled': running ? 'true' : null, onclick: () => { if (!running) startSync(); },
+    const close = (key, cls, ...kids) => h('button', {
+      class: cls, type: 'button', 'data-k': key, onclick: () => { toggleSyncPanel(false); btn.focus({ preventScroll: true }); },
+    }, ...kids);
+    const cross = close('x', 'qclose', icon('close', 18));
+    cross.setAttribute('aria-label', t('Close'));
+    const head = h('div', { class: 'synchead' }, h('h3', {}, t('Synchronisation')), cross);
+    const again = h('button', {
+      class: 'btn', type: 'button', 'data-k': 'sync', 'aria-disabled': running ? 'true' : null, onclick: () => { if (!running) startSync(); },
     }, running ? t('Syncing…') : t('Sync now'));
-    const hadFocus = panel.contains(document.activeElement);
+    // Once it is done, "Close" is the button that you need; before that it is "Sync now".
+    const done = S.syncDone && !running;
+    if (!done) again.classList.add('primary');
+    const buttons = (sync = true) => h('div', { class: 'syncbtns' }, sync ? again : null, close('close', `btn${done || !sync ? ' primary' : ''}`, t('Close')));
+    const focus = panel.contains(document.activeElement) ? document.activeElement.dataset.k || 'sync' : null;
     const draw = (...kids) => {
       fill(panel, ...kids);
-      if (hadFocus) panel.querySelector('.btn')?.focus({ preventScroll: true });
+      if (focus) (panel.querySelector(`[data-k="${S.syncFocus || focus}"]`) || panel.querySelector('.syncbtns .btn'))?.focus({ preventScroll: true });
+      if (focus) S.syncFocus = null;
     };
+    const bar = running && s.steps ? h('progress', { class: 'syncbar', max: String(s.steps), value: String(Math.max(0, s.step - 1)), 'aria-label': t('Step {n} of {total}', { n: s.step, total: s.steps }) }) : null;
+    const now = running ? h('p', { class: 'note' }, s.steps ? `${t('Step {n} of {total}', { n: s.step, total: s.steps })}${s.progress ? ` · ${s.progress}` : ''}` : s.progress || t('Working…')) : null;
+    const ready = done ? h('p', { class: 'note syncok' }, t('Finished.')) : null;
     if (s.restricted) {
       // Ordinary users do not see addresses or error messages of the servers, only whether something is running.
-      return draw(
-        h('h3', {}, t('Synchronisation')),
-        h('p', { class: 'note' }, running ? (s.progress || t('Working…')) : t('Fetches your watch status and new titles.')),
-        syncBtn());
+      return draw(head, bar, now || ready || h('p', { class: 'note' }, t('Fetches your watch status and new titles.')), buttons());
     }
-    const rows = Object.entries(s.sources)
-      .filter(([name]) => name === 'tmdb' || s.configured.includes(name))
-      .map(([name, v]) => h('div', { class: 'srcrow' },
+    // While it runs: every part of this run, also the ones that are still waiting, so that you see it move. Otherwise the last results.
+    const queue = running ? s.queue || [] : [];
+    const names = queue.length ? queue : Object.keys(s.sources).filter((name) => name === 'tmdb' || s.configured.includes(name));
+    const rows = names.map((name) => {
+      const v = s.sources[name];
+      const fresh = v && (!queue.length || v.at >= s.started_at);
+      if (fresh) {
+        return h('div', { class: 'srcrow' },
+          h('b', {}, srcLabel(name)),
+          h('span', { class: v.ok ? 'ok' : 'bad' }, v.ok ? t('Succeeded') : t('Failed')),
+          h('small', {}, `${v.message || ''} (${ago(v.at)})`));
+      }
+      const busy = name === s.current;
+      return h('div', { class: `srcrow${busy ? ' now' : ' wait'}` },
         h('b', {}, srcLabel(name)),
-        h('span', { class: v.ok ? 'ok' : 'bad' }, v.ok ? t('Succeeded') : t('Failed')),
-        h('small', {}, `${v.message || ''} (${ago(v.at)})`)));
+        h('span', {}, busy ? t('Working on it…') : queue.indexOf(name) < queue.indexOf(s.current) ? t('Nothing new') : t('Waiting its turn')),
+        busy && s.progress ? h('small', {}, s.progress) : null);
+    });
     const wb = s.writeback;
     draw(
-      h('h3', {}, t('Synchronisation')),
-      running ? h('p', { class: 'note' }, s.progress || t('Working…')) : null,
+      head, bar, queue.length ? h('p', { class: 'note' }, t('Step {n} of {total}', { n: s.step, total: s.steps })) : now, ready,
       wb?.pending
         ? h('p', { class: 'note warn' }, tn(wb.pending, '{n} change is still waiting for Plex or Jellyfin', '{n} changes are still waiting for Plex or Jellyfin'), wb.errors?.length ? `: ${wb.errors.join(' · ')}` : '')
         : null,
       !s.configured.length ? h('p', { class: 'note' }, t('No source has been set up. Fill in Plex, Jellyfin, Sonarr or Radarr under Settings, Connections.')) : null,
-      s.iptv_schedule
+      s.iptv_schedule && !running
         ? h('p', { class: 'note' }, t('IPTV is not part of Sync. It is updated every day at {time}, the next time {when}. You can also update it under Settings, Connections, IPTV.', {
           time: s.iptv_schedule.at,
           when: new Date(s.iptv_schedule.next).toLocaleString(i18n.locale, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }),
         }))
         : null,
       s.configured.length && !rows.length && !running ? h('p', { class: 'note' }, t('Not synced yet.')) : null,
-      rows,
-      s.configured.length ? syncBtn() : null);
+      h('div', { class: 'syncrows' }, rows),
+      buttons(!!s.configured.length));
   }
 
   function pollSync() {
@@ -4941,9 +5006,14 @@
     pollTimer = setTimeout(async () => {
       if (S.loggedOut) return;
       try {
-        S.sync = await api('/api/sync');
+        const next = await api('/api/sync');
+        S.sync = next;
+        if (!next.running) {
+          S.syncDone = true; // the panel says so, and "Close" becomes the main button
+          S.syncFocus = 'close';
+        }
         renderSync();
-        if (S.sync.running) return pollSync();
+        if (next.running) return pollSync();
         const failed = Object.entries(S.sync.sources || {}).filter(([, v]) => !v.ok && Date.now() - v.at < 120000);
         if (failed.length) {
           // The reason is shown right there; the full text is also under Sync.
@@ -4955,7 +5025,7 @@
       } catch {
         pollSync();
       }
-    }, 1500);
+    }, 1000);
   }
 
   // only = sources that are read on purpose (administrator only), such as ['iptv']; without: everything, as with Sync now.
@@ -4964,6 +5034,7 @@
     try {
       const r = await api('/api/sync', only ? { sources: only } : {});
       S.sync = r.status;
+      S.syncDone = false;
       renderSync();
       if (S.sync.running) pollSync();
     } catch (e) {
@@ -4976,11 +5047,25 @@
     const open = force ?? panel.hidden;
     panel.hidden = !open;
     $('#syncbtn').setAttribute('aria-expanded', String(open));
-    if (open) {
-      renderSync();
-      // On a TV you do not get into the menu by yourself with the arrows: the focus goes there right away.
-      if (isTvMode()) $('#syncpanel .btn')?.focus({ preventScroll: true });
+    if (!open) {
+      if (!S.sync?.running) S.syncDone = false;
+      return;
     }
+    // As high as fits below the header, so that the buttons at the bottom are always in view (the list scrolls).
+    // On a TV the page is enlarged (zoom); newer browsers count that in getBoundingClientRect, older ones do not.
+    const zoom = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+    const box = panel.getBoundingClientRect();
+    const scale = panel.offsetHeight ? box.height / panel.offsetHeight : 1;
+    panel.style.maxHeight = `${Math.max(200, Math.floor(window.innerHeight / zoom - box.top / (scale || 1) - 12))}px`;
+    renderSync();
+    // On a TV you do not get into the menu by yourself with the arrows: the focus goes there right away.
+    if (isTvMode()) $('#syncpanel .syncbtns .btn')?.focus({ preventScroll: true });
+    // What we have may be old: the server also starts by itself. Then this panel has to move along as well.
+    api('/api/sync').then((st) => {
+      S.sync = st;
+      renderSync();
+      if (st.running) pollSync();
+    }).catch(() => {});
   }
 
   /* ---------------------------------- routing ---------------------------------- */
@@ -5011,9 +5096,7 @@
     if (v === 'settings' && SETTINGS_SUBS.includes(parts[0])) sub = parts.shift();
     if (v === 'mine') {
       if (MINE.some((m) => m[0] === parts[0])) {
-        const next = parts.shift();
-        if (next !== S.mine) S.seenMode = 'titles'; // choosing another list puts Watched back on titles
-        S.mine = next;
+        S.mine = parts.shift();
       }
       if (daysFromHistory) S.seenMode = 'days';
       sub = S.mine;
@@ -5206,7 +5289,7 @@
     try {
       r = await api('/api/iptv/watch');
     } catch {
-      IW.timer = setTimeout(iptvWatchCheck, 30000); // no connection: try again later
+      IW.timer = setTimeout(iptvWatchCheck, 10000); // no connection: try again later
       return;
     }
     // Played to the end: the server has marked it as Watched itself, no question needed.
@@ -5224,7 +5307,7 @@
       IW.timer = setTimeout(iptvWatchCheck, 1000); // then look again: there may be more
       return;
     }
-    if (r.waiting) IW.timer = setTimeout(iptvWatchCheck, document.hidden ? 60000 : 15000);
+    if (r.waiting) IW.timer = setTimeout(iptvWatchCheck, document.hidden ? 60000 : r.soon ? 2000 : 6000);
   }
   async function askWatched(it) {
     const body = { type: it.type, tmdb_id: it.tmdb_id, ...(it.season ? { season: it.season, episode: it.episode } : {}) };
@@ -5277,9 +5360,14 @@
   const AWAY = { hiddenAt: null, timer: null };
   const AWAY_MIN = 3 * 60e3; // away for less than this: you probably did not watch anything
   const AWAY_MAX = 12 * 3600e3;
-  function noteAway(x) {
-    if (x.type === 'tv' && !x.target) return; // a series without an episode: nothing to mark
-    const note = { type: x.type, tmdb_id: x.tmdb_id, label: x.target ? `${x.title} ${x.target.code}` : x.title, at: Date.now(), ...(x.type === 'tv' ? { season: x.target.season, episode: x.target.episode } : {}) };
+  // The NPO Start app on a TV first asks which profile is watching, and then forgets which title it was opened for: you end up on its front
+  // page. Nothing outside that app can change that, but a second time (with the profile chosen) there is nothing to ask. So whoever comes
+  // back quickly gets the offer to open the title again. spec = what was opened, to do it once more.
+  const ASKS_PROFILE = /^npo/i;
+  function noteAway(x, spec = null) {
+    const again = spec?.deep_link && isTvMode() && ASKS_PROFILE.test(spec.name) ? spec : null;
+    if (x.type === 'tv' && !x.target && !again) return; // a series without an episode: nothing to mark
+    const note = { again, silent: x.type === 'tv' && !x.target, type: x.type, tmdb_id: x.tmdb_id, label: x.target ? `${x.title} ${x.target.code}` : x.title, at: Date.now(), ...(x.type === 'tv' ? { season: x.target.season, episode: x.target.episode } : {}) };
     store.set(AWAY_KEY, JSON.stringify(note));
     AWAY.hiddenAt = null;
   }
@@ -5297,7 +5385,28 @@
     // Away since the page went out of sight (or, if the app was closed in the meantime, since the app was opened).
     const since = AWAY.hiddenAt && AWAY.hiddenAt >= note.at ? AWAY.hiddenAt : note.at;
     const away = Date.now() - since;
-    if (away < AWAY_MIN) return;
+    if (away < AWAY_MIN) {
+      if (!note.again || away < 3000 || $('#dlg') || IW.busy) return;
+      const spec = note.again;
+      store.set(AWAY_KEY, JSON.stringify({ ...note, again: null })); // offered once
+      IW.busy = true;
+      try {
+        if (await askYesNo({
+          title: t('Did {name} open on its front page?', { name: spec.name }),
+          text: t('That happens when it asks for a profile first. Now that the profile has been chosen, it can go straight to {title}.', { title: note.label }),
+          yes: t('Open again'),
+          no: t('Not needed'),
+        })) {
+          store.set(AWAY_KEY, JSON.stringify({ ...note, again: null, at: Date.now() }));
+          AWAY.hiddenAt = null;
+          openNative(spec, note.label);
+        }
+      } finally {
+        IW.busy = false;
+      }
+      return;
+    }
+    if (note.silent) return void store.del(AWAY_KEY);
     if ($('#dlg') || IW.busy) {
       AWAY.timer = setTimeout(awayCheck, 5000);
       return;
@@ -5362,6 +5471,7 @@
   }
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) inboxCheck();
+    if (!document.hidden && S.sync?.running) pollSync(); // timers stand still in the background: catch up
   });
 
   function wireSearchAndExit() {
@@ -5500,6 +5610,7 @@
       if (S.loggedOut) return;
       toast(e.message, 'error');
     }
+    loadFilters();
     if (!S.cfg.tmdb) {
       $('#banner').append(h('div', { class: 'banner' },
         h('strong', {}, t('The TMDB key is missing. ')),

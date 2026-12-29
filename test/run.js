@@ -45,7 +45,7 @@ async function startApp(env, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-te
   const child = spawn(process.execPath, ['server.js'], {
     cwd: root,
     env: {
-      ...process.env, NODE_NO_WARNINGS: '1', PORT: String(port), DATA_DIR: dir, SYNC_INTERVAL_MINUTES: '0', IPTV_SCHEDULE_TICK_MS: '3600000', ...TEST_BRAND,
+      ...process.env, NODE_NO_WARNINGS: '1', PORT: String(port), DATA_DIR: dir, SYNC_INTERVAL_MINUTES: '0', SERVICE_ICONS: '0', IPTV_SCHEDULE_TICK_MS: '3600000', ...TEST_BRAND,
       REGIONS: 'NL,GB,US', TMDB_LANGUAGE: 'nl-NL', // the fake TMDB answers in two languages: titles in Dutch, English as the fallback
       TMDB_BASE_URL: mocks.urls.tmdb, DEFAULT_USER: 'Onno', ...env,
     },
@@ -1797,6 +1797,57 @@ try {
     }
   });
 
+  await step('Logos of Dutch services: from TMDB, otherwise the icon of the service itself, kept on the server', async () => {
+    const { createServiceLogos, iconLinks, iconType } = await import('../src/servicelogos.js');
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40)]);
+    assert.equal(iconType(png), 'png');
+    assert.equal(iconType(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>')), null, 'no svg: that can hold scripts');
+    assert.deepEqual(iconLinks('<link rel="icon" href="/f.ico"><link href="//cdn.example/a.png" rel="apple-touch-icon"><meta property="og:logo" content="/og.png"><link rel="icon" href="http://x/y.png">', 'https://a.example/b/'),
+      ['https://cdn.example/a.png', 'https://a.example/og.png', 'https://a.example/f.ico', 'https://a.example/apple-touch-icon.png', 'https://a.example/favicon.ico'], 'the best first, only https');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'logos-'));
+    const asked = [];
+    const get = async (url) => {
+      asked.push(url);
+      if (url === 'https://www.kijk.nl/') return new Response('<link rel="apple-touch-icon" href="/icons/apple.png">');
+      if (url === 'https://www.kijk.nl/icons/apple.png') return new Response(png);
+      return new Response('no', { status: 404 });
+    };
+    const tmdb = { providerLogos: async () => [{ name: 'Videoland', logo: '/vl.jpg' }, { name: 'NPO Start', logo: '/npo.jpg' }] };
+    const l = createServiceLogos({ tmdb, dir, enabled: { tmdb: true }, get });
+    assert.deepEqual(l.of('KIJK'), {}, 'nobody waits for it');
+    await l.warm();
+    assert.deepEqual(l.of('Videoland'), { logo: '/vl.jpg' });
+    assert.deepEqual(l.of('NPO'), { logo: '/npo.jpg' }, 'also by another name of the same service');
+    assert.deepEqual(l.of('KIJK'), { logo_url: '/logos/service/kijk.png' });
+    assert.deepEqual(l.of('NLZIET'), {}, 'not found: the first letter');
+    assert.ok(!asked.some((u) => u.includes('videoland')), 'no visit to a service that TMDB knows');
+    assert.equal(l.file('kijk.png').type, 'image/png');
+    assert.equal(l.file('../kijk.png'), null);
+    assert.equal(l.file('kijk.jpg'), null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  await step('Requested: hide what you have watched, or only what waits for more or has ended', async () => {
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+    const db = new DatabaseSync(path.join(b.dir, DB_FILE));
+    const add = (type, id, made, seen) => {
+      db.prepare('INSERT OR REPLACE INTO titles(type, tmdb_id, title, status, total_episodes, updated_at) VALUES(?, ?, ?, ?, ?, 1)').run(type, id, `T${id}`, made, type === 'tv' ? 1 : null);
+      db.prepare('INSERT OR REPLACE INTO arr(type, tmdb_id, arr_id, monitored, has_file, file_count) VALUES(?, ?, ?, 1, 0, 0)').run(type, id, id);
+      if (seen) db.prepare('INSERT INTO watched(user_id, type, tmdb_id, season, episode, watched_at, source) VALUES(1, ?, ?, ?, ?, 1, ?)').run(type, id, type === 'tv' ? 1 : 0, type === 'tv' ? 1 : 0, 'manual');
+    };
+    add('tv', 901, 'Returning Series', true);
+    add('tv', 902, 'Ended', true); // like Fargo
+    add('tv', 903, 'Returning Series', false);
+    add('movie', 904, 'Released', true);
+    db.close();
+    const ids = async (seen) => (await b.get(`/api/library?list=wanted${seen ? `&seen=${seen}` : ''}`)).data.items.map((i) => i.tmdb_id).sort();
+    assert.deepEqual(await ids(), [901, 902, 903, 904]);
+    assert.deepEqual(await ids('no'), [903]);
+    assert.deepEqual(await ids('next'), [901]);
+    assert.deepEqual(await ids('over'), [902, 904]);
+    await b.stop();
+  });
+
   await step('Dutch services: known by name and app, and offered to search yourself without what the lists already gave', async () => {
     const b = await startApp({ TMDB_API_KEY: KEYS.tmdb });
     const at = async (p) => (await b.get(`/api/sources/${p}`)).data.search_at;
@@ -2815,8 +2866,14 @@ try {
     assert.ok(timers.some((t) => t.live && t.ms >= 400 && t.ms <= 800), 'long is about half a second');
     fire();
     assert.deepEqual(log, ['contextmenu'], 'holding down opens the menu');
+    // OK is still down: the remote control keeps repeating, and the focus is now on the first option of the menu. That must not press it.
+    active = plain;
+    for (let i = 0; i < 3; i++) assert.ok(press('keydown', 'Enter', { repeat: true }).prevented, 'the repeat does not press an option of the menu');
     press('keyup', 'Enter');
     assert.deepEqual(log, ['contextmenu'], 'releasing after the menu opens nothing');
+    assert.ok(!press('keydown', 'Enter').prevented, 'a new press of OK does choose an option');
+    press('keyup', 'Enter');
+    active = card;
 
     // An arrow while holding breaks it off: nothing opens.
     log.length = 0;
@@ -3238,9 +3295,9 @@ try {
       assert.deepEqual(await look(other), { ask: [], waiting: 0 }, 'someone else does not see it');
       first.ctrl.abort();
       await wait(100);
-      assert.deepEqual(await look(), { ask: [], waiting: 1 }, 'just stopped: wait a moment, the player may seek');
-      await wait(450);
-      const q = await look();
+      assert.deepEqual(await look(), { ask: [], waiting: 1 }, 'the stream has closed, but Kodi says it still plays (seeking, or paused)');
+      S.kodi.players = [];
+      const q = await look(); // no waiting: Kodi itself says that it has stopped
       assert.equal(q.waiting, 0);
       assert.equal(q.ask.length, 1);
       assert.deepEqual({ ...q.ask[0], id: undefined }, { id: undefined, type: 'movie', tmdb_id: 603, season: null, episode: null, label: 'The Matrix', minutes: 1, estimate: null }, 'no length known (a stream without an end): no estimate');
@@ -3410,6 +3467,28 @@ try {
     await new Promise((rr) => setTimeout(rr, 20));
     assert.deepEqual(marks.map((x) => x[2]).sort(), [10, 12, 16], 'the sweep marked it');
     assert.deepEqual(w.poll(1).marked.map((x) => x.label), ['Film 16'], 'also what the sweep marked is told');
+
+    // Kodi itself says whether it still plays: stopped = ask at once, still playing (paused, or the end is in its memory) = wait.
+    {
+      let says = false;
+      const acts = {};
+      const k = createIptvWatch({ iptv: { activity: (src, kind, num) => acts[num] || null }, now: () => clock, idle: async () => says });
+      k.start(1, plan(20, 100), 'kodi');
+      acts[20] = { live: false, opened: clock + 1, lastOpen: clock + 1, closed: clock + 30 * min, cut: true, pos: null };
+      clock += 30 * min + 1000;
+      assert.deepEqual(await k.look(1), { ask: [], waiting: 1 }, 'Kodi still plays');
+      clock += 60e3;
+      assert.equal((await k.look(1)).waiting, 1, 'paused for longer: still no question');
+      says = true;
+      assert.equal((await k.look(1)).ask.length, 1, 'stopped: at once');
+      // Without an answer from Kodi: after a short while, and the website hears that it is worth looking again soon.
+      k.start(2, plan(21, 100));
+      acts[21] = { live: false, opened: clock + 1, lastOpen: clock + 1, closed: clock + 30 * min, cut: false, pos: null };
+      clock += 30 * min + 1000;
+      assert.deepEqual(await k.look(2), { ask: [], waiting: 1, soon: true });
+      clock += 15e3;
+      assert.equal((await k.look(2)).ask.length, 1, 'within a quarter of a minute');
+    }
 
     // Marking does not work (database): then it is asked, as before.
     broken = true;
