@@ -1566,7 +1566,7 @@ try {
     mocks.state.slCalls.length = 0;
     let s = (await b.get('/api/sources/movie/155')).data;
     assert.deepEqual(s.streaming, []);
-    assert.ok(!(await b.get('/api/sources/movie/155?part=base')).data.parts.includes('links'));
+    assert.ok((await b.get('/api/sources/movie/155?part=base')).data.parts.includes('links'), 'nothing in a country: the film or series with the same name is still looked at');
     assert.deepEqual((await b.get('/api/extras/movie/155')).data.streaming, []);
     assert.equal(mocks.state.slCalls.length, 0);
     await b.stop();
@@ -1639,6 +1639,57 @@ try {
     s = (await b.get('/api/sources/movie/155?part=links')).data;
     assert.match(s.links.note, /number of requests is used up/);
     mocks.state.slDown = false;
+    await b.stop();
+  });
+
+  await step('nothing found: the same title as the other kind (a film that is offered as a series) is looked at by itself', async () => {
+    const rowOf = (list, region) => list.find((r) => r.region === region);
+    const series = { type: 'tv', tmdb_id: 5151, title: 'Wild Delta', year: 2014 };
+
+    // Without a key: what TMDB knows about the series, marked as such.
+    let b = await startApp({ TMDB_API_KEY: KEYS.tmdb, STREAMLINKS_BASE_URL: mocks.urls.streamlinks });
+    mocks.state.slCalls.length = 0;
+    let s = (await b.get('/api/sources/movie/5150?part=base')).data;
+    assert.deepEqual(s.streaming, []);
+    assert.ok(s.parts.includes('links'));
+    s = (await b.get('/api/sources/movie/5150?part=links')).data;
+    assert.deepEqual(s.streaming.map((r) => r.region), ['NL'], 'the series from 1998 is another one');
+    assert.deepEqual(s.streaming[0].other, series);
+    assert.deepEqual(s.streaming[0].items.map((i) => i.name).sort(), ['Apple TV', 'NPO Start']);
+    assert.deepEqual(s.links, { enabled: false, note: null, other: series });
+    let x = (await b.get('/api/extras/movie/5150')).data.streaming;
+    assert.deepEqual(x.map((r) => [r.region, r.other.tmdb_id]), [['NL', 5151]]);
+    assert.equal(mocks.state.slCalls.length, 0);
+    // The other way round: the series has services itself in NL; the film adds nothing elsewhere.
+    s = (await b.get('/api/sources/tv/5151?season=1&episode=1&part=links')).data;
+    assert.ok(s.streaming.every((r) => !r.other));
+    assert.equal(s.links.other.tmdb_id, 5150);
+    // Everything known in every country: no search at all.
+    mocks.state.kindSearches = [];
+    s = (await b.get('/api/sources/movie/603')).data;
+    assert.equal(s.links.other, null);
+    assert.equal(mocks.state.kindSearches.length, 0);
+    await b.stop();
+
+    // With a key: the address of the series, and services that TMDB lacks.
+    b = await startApp({ TMDB_API_KEY: KEYS.tmdb, STREAMLINKS_BASE_URL: mocks.urls.streamlinks, STREAMLINKS_API_KEY: KEYS.streamlinks });
+    s = (await b.get('/api/sources/movie/5150')).data;
+    assert.deepEqual(s.streaming.map((r) => r.region), ['NL', 'GB']);
+    assert.equal(rowOf(s.streaming, 'NL').items.find((i) => i.name === 'NPO Start').open_url, 'https://npo.nl/start/serie/wild-delta');
+    assert.equal(rowOf(s.streaming, 'NL').items.filter((i) => i.name === 'NPO Start').length, 1);
+    assert.equal(rowOf(s.streaming, 'GB').items[0].open_url, 'https://www.bbc.co.uk/iplayer/wild-delta');
+    assert.deepEqual(rowOf(s.streaming, 'GB').other, series);
+    x = (await b.get('/api/extras/movie/5150')).data.streaming;
+    assert.deepEqual(x.map((r) => [r.region, r.other.tmdb_id]), [['NL', 5151], ['GB', 5151]]);
+    await b.stop();
+
+    // Streaming Availability is down: TMDB's knowledge of the series remains, with the explanation.
+    mocks.state.slDown = true;
+    b = await startApp({ TMDB_API_KEY: KEYS.tmdb, STREAMLINKS_BASE_URL: mocks.urls.streamlinks, STREAMLINKS_API_KEY: KEYS.streamlinks });
+    s = (await b.get('/api/sources/movie/5150')).data;
+    mocks.state.slDown = false;
+    assert.deepEqual(s.streaming.map((r) => r.region), ['NL']);
+    assert.match(s.links.note, /number of requests is used up/);
     await b.stop();
   });
 
@@ -5878,6 +5929,13 @@ try {
       const x = s.data.suggestions[0];
       assert.deepEqual([x.type, x.tmdb_id, x.title, x.via], ['tv', 1399, 'Game of Thrones', 'web']);
       assert.equal(x.who, 'Piet <b>x</b>', 'a name has no control or direction characters; it is shown as text, never as markup');
+      // What waits is also in the inbox (the number on the tab and the notification of the app), for the owner only.
+      const inbox = (await me.get('/api/inbox')).data;
+      assert.deepEqual([inbox.count, inbox.watch, inbox.items.length], [1, true, 1]);
+      const { mark, ...item } = inbox.items[0];
+      assert.deepEqual(item, { key: `s${lijst.id}`, kind: 'suggestions', list_id: lijst.id, name: 'Filmavond', count: 1, text: 'Piet <b>x</b> suggests Game of Thrones' });
+      assert.deepEqual([(await ann.get('/api/inbox')).data.items, (await ann.get('/api/inbox')).data.watch], [[], false]);
+      assert.equal((await a.anon.get('/api/inbox')).status, 401);
       // The list says that something is waiting, to the owner only.
       const mine = (await me.get('/api/lists')).data.lists.find((l) => l.id === lijst.id);
       assert.deepEqual([mine.link, mine.suggestions, mine.subscribed], [true, 1, null]);
@@ -5891,6 +5949,7 @@ try {
       assert.equal((await me.post(`${L}/suggestions/${x.id}`, { accept: false })).status, 404);
       assert.deepEqual(titlesIn(await me.get(L)), ['movie:603']);
       await sug({ type: 'tv', tmdb_id: 1399, who: 'Piet' });
+      assert.ok((await me.get('/api/inbox')).data.items[0].mark > mark, 'a later suggestion always has a higher mark, also after an earlier one is gone');
       const y = (await me.get(`${L}/link`)).data.suggestions[0];
       const done = await me.post(`${L}/suggestions/${y.id}`, { accept: true });
       assert.equal(done.status, 200);
@@ -6027,6 +6086,9 @@ try {
       assert.deepEqual([ref.data.checked.ok, ref.data.checked.pending], [true, 2]);
       assert.deepEqual(titlesIn(await meB.get(LB)).sort(), ['movie:27205', 'movie:603'], 'nothing changed yet');
       assert.equal(ref.data.list.subscribed.pending, 2);
+      const inB = (await meB.get('/api/inbox')).data;
+      assert.deepEqual(inB.items.map((i) => [i.kind, i.key, i.count, i.text]), [['updates', `u${ref.data.list.id}`, 2, '2 updates are waiting for you']]);
+      assert.equal(inB.watch, true);
       assert.equal((await meB.post(`${LB}/refresh`, {})).data.updates.length, 2, 'checking again does not pile them up');
       assert.equal((await meB.post(`${LB}/updates`, { action: 'weg' })).status, 400);
       assert.equal((await b.as((await b.get('/api/users')).data.users[1].id).post(`${LB}/updates`, { action: 'accept' })).status, 404);

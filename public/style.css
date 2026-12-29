@@ -558,6 +558,8 @@ a.svc:hover { border-color: var(--mint); }
 }
 .xbtn:hover:not(:disabled) { background: rgba(8, 16, 20, 0.92); opacity: 1; }
 .xbtn:disabled { opacity: 0.5; }
+/* A label with words does not fit next to the cross on a narrow card: then it goes under it. */
+html:not(.tv) .cwrap.hasx .tag.wanted, html:not(.tv) .cwrap.hasx .tag.dim { top: 38px; }
 .tag.dim { background: var(--panel-2); color: var(--muted); font-size: 10px; }
 .toast { pointer-events: auto; }
 .toastbtn { margin-left: 10px; padding: 0; border: 0; background: none; color: inherit; font: 700 14px/1.35 var(--body); text-decoration: underline; }
@@ -574,11 +576,11 @@ a.svc:hover { border-color: var(--mint); }
 /* ---- own lists ---- */
 .lhead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-bottom: 14px; }
 .lhead .h { margin: 0; }
-.lhead.lone { display: grid; justify-content: stretch; gap: 8px; }
+.lhead.lone { display: grid; grid-template-columns: minmax(0, 1fr); justify-content: stretch; gap: 8px; }
 .back { color: var(--sky); font: 600 14px/1.2 var(--body); text-decoration: none; }
 .back:hover { text-decoration: underline; }
 .ldescfull { margin: 0; color: var(--soft); white-space: pre-wrap; max-width: 62ch; overflow-wrap: anywhere; }
-.lactions { display: flex; gap: 8px; margin-top: 4px; }
+.lactions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .lform { margin-bottom: 18px; max-width: 520px; }
 .uform textarea.field { height: auto; padding: 10px 14px; line-height: 1.4; resize: vertical; }
 .ltiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 14px; }
@@ -980,6 +982,14 @@ html.tv .ptile .av { --s: 60px !important; }
 .linkrow .field { flex: 1 1 240px; min-width: 0; }
 .lbtns { display: flex; flex-wrap: wrap; gap: 8px; }
 .suggs { display: grid; gap: 10px; margin: 10px 0 0; padding: 0; list-style: none; }
+.pendbox { display: grid; gap: 10px; max-width: 520px; padding: 14px; border: 2px solid var(--coral); border-radius: 14px; background: var(--panel); }
+.pendbox[hidden] { display: none; }
+.pendbox .suggs { margin: 0; }
+.pendbox .uact { margin: 0; }
+.waitpill { justify-self: start; padding: 5px 10px; border-radius: 999px; background: var(--coral); color: var(--on-coral); font: 700 12px/1.2 var(--body); }
+.tabnum { display: inline-block; min-width: 20px; margin-left: 7px; padding: 3px 6px; border-radius: 999px; background: var(--coral); color: var(--on-coral); font: 700 12px/14px var(--body); text-align: center; }
+.tabnum[hidden] { display: none; }
+.tabs a[aria-current="page"] .tabnum { background: var(--on-coral); color: var(--coral); }
 .sugg { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 4px 12px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); }
 .sugg .sposter { width: 46px; border-radius: 6px; }
 .sugg .sinfo { display: grid; gap: 2px; min-width: 0; }

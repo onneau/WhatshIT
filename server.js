@@ -1023,6 +1023,9 @@ route('POST', /^\/api\/lists\/(\d+)\/refresh$/, async ({ params, user }) => {
   return { list: lists.get(user.id, id), updates: shareLinks.updates(user.id, id), checked: r };
 });
 
+// What this user still has to approve, for the number on the Lists tab and the notification of the Android app.
+route('GET', /^\/api\/inbox$/, async ({ user }) => shareLinks.inbox(user.id));
+
 // What anyone with the link can do, without an account: look, search and suggest (only the one list of that link, and with limits).
 const shareToken = (v) => String(v || '');
 route('GET', /^\/api\/share\/([\w-]{1,100})$/, async ({ params, req, res }) => {
@@ -1494,7 +1497,7 @@ server.listen(cfg.port, () => {
   // Lists that follow a link of someone else: look now and then whether something changed (not when automatic syncing is switched off).
   if (cfg.syncMinutes > 0) {
     setTimeout(() => shareLinks.refreshAll().catch(() => {}), 90e3).unref();
-    setInterval(() => shareLinks.refreshAll().catch(() => {}), 6 * 3600e3).unref();
+    setInterval(() => shareLinks.refreshAll().catch(() => {}), 30 * 60e3).unref();
   }
 });
 

@@ -68,6 +68,8 @@ const MOVIES = {
     ],
   },
   155: { title: 'The Dark Knight', date: '2008-07-16', runtime: 152, imdb: 'tt0468569', noNl: true },
+  // A film without any service of its own; the series with the same name (TV 5151) does have services.
+  5150: { title: 'Wild Delta', date: '2013-09-26', runtime: 97, imdb: 'tt0005150' },
   4242: { title: 'New Movie', date: '2025-05-05', runtime: 95, imdb: 'tt0004242' },
   9999: { title: 'Kapotte Film', date: '2001-01-01', runtime: 90, imdb: 'tt0000001' },
   7777: {
@@ -82,6 +84,14 @@ const MOVIES = {
 };
 
 const TV = {
+  5151: {
+    name: 'Wild Delta', date: '2014-01-11', tvdb: 5151, status: 'Ended', networks: ['VARA'],
+    seasons: [{ n: 1, c: 3, air: '2014-01-11' }],
+    last: { season_number: 1, episode_number: 3, air_date: '2014-01-25' },
+    providers: { NL: { link: 'https://www.themoviedb.org/tv/5151/watch', free: [prov(360, 'NPO Start')], buy: [APPLE] } },
+  },
+  // The same name, but years apart: never a match.
+  5152: { name: 'Wild Delta', date: '1998-01-01', tvdb: 5152, status: 'Ended', seasons: [{ n: 1, c: 1, air: '1998-01-01' }], last: { season_number: 1, episode_number: 1, air_date: '1998-01-01' }, providers: { US: { flatrate: [SKY] } } },
   1399: {
     name: 'Game of Thrones', date: '2011-04-17', tvdb: 121361, status: 'Returning Series', networks: ['HBO'],
     seasons: [
@@ -268,6 +278,14 @@ export async function startMocks() {
         ? [movieItem(603), tvItem(1399), { id: 5, media_type: 'person', name: 'Someone' }]
         : q.includes('breaking') ? [tvItem(1396)] : [];
       return json(res, { page: 1, total_pages: 1, results });
+    }
+    // Per kind, for the same title as a film or a series.
+    if (p === '/search/movie' || p === '/search/tv') {
+      state.kindSearches = [...(state.kindSearches || []), url.search];
+      const [items, make, name] = p === '/search/tv' ? [TV, tvItem, 'name'] : [MOVIES, movieItem, 'title'];
+      const q = (url.searchParams.get('query') || '').toLowerCase();
+      const results = q === 'wild delta' ? Object.keys(items).filter((id) => items[id][name].toLowerCase() === q).map((id) => make(Number(id))) : [];
+      return json(res, { page: 1, total_pages: 1, results: results.map(({ media_type, ...r }) => r) });
     }
     if (p === '/trending/all/week') return json(res, { page: 1, results: [movieItem(603), tvItem(1399)] });
     // Posters to choose from: the most voted films and series; with genre 16 (animation) one of each, plus an entry without a poster.
@@ -594,6 +612,12 @@ export async function startMocks() {
         gb: [opt('iplayer', 'BBC iPlayer', 'free', 'https://www.bbc.co.uk/iplayer/dark-knight')],
         us: [],
       },
+    },
+    // Known as a film, but without any service; the series has one in the Netherlands and one in the United Kingdom.
+    'movie/5150': { title: 'Wild Delta', streamingOptions: { nl: [], gb: [], us: [] } },
+    'tv/5151': {
+      title: 'Wild Delta',
+      streamingOptions: { nl: [opt('npostart', 'NPO Start', 'free', 'https://npo.nl/start/serie/wild-delta')], gb: [opt('iplayer', 'BBC iPlayer', 'free', 'https://www.bbc.co.uk/iplayer/wild-delta')], us: [] },
     },
     // The number of seasons does not agree with TMDB (which has 1 real season): better to open the series than the wrong episode.
     'tv/1396': {

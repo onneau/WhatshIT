@@ -76,6 +76,7 @@ public class MainActivity extends Activity {
     private static final String VLC = "org.videolan.vlc";
     private static final String VLC_PLAYER = "org.videolan.vlc.gui.video.VideoPlayerActivity";
     private static final int REQ_VLC = 41;
+    private static final int REQ_NOTIFY = 42;
     private volatile String vlcPending = null;
 
     // List of apps that have a launcher icon, kept for a moment so that the interface can ask for it quickly.
@@ -119,9 +120,29 @@ public class MainActivity extends Activity {
         // If Android has closed the app in the background (a TV with little memory does that, for example while you are watching in Kodi),
         // it comes back here on the page where you were, instead of on the start screen.
         String url = serverUrl();
+        if (!tv) Notifier.schedule(this);
         if (savedInstanceState != null && url != null && web.restoreState(savedInstanceState) != null) return;
         if (url == null) loadSetup(null);
-        else web.loadUrl(url);
+        else web.loadUrl(savedInstanceState == null ? url + Notifier.page(getIntent()) : url);
+    }
+
+    // A tap on a notification while the app is still open: go to that list.
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        String page = Notifier.page(intent); // only "/#lists/<number>" or nothing, so it can safely be put in the script
+        if (web != null && !page.isEmpty()) web.evaluateJavascript("location.hash='" + page.substring(2) + "'", null);
+    }
+
+    // The answer to Android's question whether the app may show notifications: the settings page shows it.
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == REQ_NOTIFY) tellNotify();
+    }
+
+    private void tellNotify() {
+        if (web != null) web.evaluateJavascript("dispatchEvent(new Event('notifychange'))", null);
     }
 
     @Override
@@ -176,6 +197,7 @@ public class MainActivity extends Activity {
     // after closing the app (or a restart of the phone).
     @Override
     protected void onPause() {
+        Notifier.visible = false;
         CookieManager.getInstance().flush();
         super.onPause();
     }
@@ -184,7 +206,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        Notifier.visible = true;
         tellVlc();
+        tellNotify();
     }
 
     private void tellVlc() {
@@ -625,7 +649,7 @@ public class MainActivity extends Activity {
         public String saveServerUrl(String raw) {
             final String url = normalise(raw);
             if (url == null) return "error:@bad_server_url";
-            prefs.edit().putString(KEY_URL, url).apply();
+            prefs.edit().putString(KEY_URL, url).remove(Notifier.KEY_MARKS).apply(); // another server counts anew
             wipeHistory = true;
             runOnUiThread(() -> web.loadUrl(url));
             return "ok";
@@ -726,6 +750,34 @@ public class MainActivity extends Activity {
             String r = vlcPending;
             vlcPending = null;
             return r == null ? "" : r;
+        }
+
+        /* Notifications: "none" (a TV), "ask" (never chosen yet), "on", "off" or "blocked" (on here, but Android does not allow them). */
+        @JavascriptInterface
+        public String notifyState() {
+            return tv ? "none" : Notifier.state(getApplicationContext());
+        }
+
+        /* Switches notifications on or off. Android asks for permission itself; if it was refused before, its settings screen opens. */
+        @JavascriptInterface
+        public void setNotify(final boolean on) {
+            if (tv) return;
+            runOnUiThread(() -> {
+                boolean first = "ask".equals(Notifier.state(MainActivity.this));
+                Notifier.set(MainActivity.this, on);
+                if (!on || Notifier.allowed(MainActivity.this)) return;
+                if (first && Build.VERSION.SDK_INT >= 33) {
+                    requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIFY);
+                } else if (!first) {
+                    start(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+                }
+            });
+        }
+
+        /* What the website has already shown ({"channel", "items": [{"key", "mark"}]}): no notification for that any more. */
+        @JavascriptInterface
+        public void inboxSeen(String json) {
+            if (!tv) Notifier.seen(getApplicationContext(), json);
         }
 
         @JavascriptInterface

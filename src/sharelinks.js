@@ -435,5 +435,36 @@ export function createShareLinks({ db, cfg, tmdb, lists, log, brand }) {
     };
   }
 
-  return { status, make, revoke, decide, view, search, suggest, subscribe, refresh, refreshAll, updates, resolve, afterChange, info };
+  /* ------------------------------ what waits for this user ------------------------------ */
+
+  // Everything that this user still has to approve, per list: suggestions for a list of their own, and updates of a list that follows a link.
+  // `mark` goes up with every new one, so that an app knows whether it has already told about it. The sentences are made here, so that the
+  // Android app can show them without knowing the language. `watch`: there is a list that something can come in for.
+  function inbox(userId) {
+    const uid = Number(userId);
+    const rows = (table, order) => db.prepare(
+      `SELECT l.id, l.name, COUNT(*) AS n, MAX(p.id) AS mark FROM ${table} p JOIN lists l ON l.id = p.list_id WHERE l.user_id = ? GROUP BY l.id ORDER BY ${order}`,
+    ).all(uid);
+    const items = [];
+    for (const r of rows('list_suggestions', 'mark DESC')) {
+      const n = Number(r.n);
+      const last = pendingOf.all(r.id).at(-1);
+      const title = last?.title || '?';
+      const text = n > 1
+        ? t('{n} suggestions are waiting for you', { n })
+        : last?.who ? t('{who} suggests {title}', { who: last.who, title }) : t('Someone suggests {title}', { title });
+      items.push({ key: `s${r.id}`, kind: 'suggestions', list_id: Number(r.id), name: r.name, count: n, mark: Number(r.mark), text });
+    }
+    for (const r of rows('list_pending', 'mark DESC')) {
+      const n = Number(r.n);
+      const text = n > 1 ? t('{n} updates are waiting for you', { n }) : t('1 update is waiting for you');
+      items.push({ key: `u${r.id}`, kind: 'updates', list_id: Number(r.id), name: r.name, count: n, mark: Number(r.mark), text });
+    }
+    const watch = !!db.prepare(
+      `SELECT 1 FROM lists l WHERE l.user_id = ? AND (EXISTS (SELECT 1 FROM list_links k WHERE k.list_id = l.id) OR EXISTS (SELECT 1 FROM list_subscriptions s WHERE s.list_id = l.id)) LIMIT 1`,
+    ).get(uid);
+    return { items, count: items.reduce((a, i) => a + i.count, 0), watch, channel: t('Lists: something to approve') };
+  }
+
+  return { inbox, status, make, revoke, decide, view, search, suggest, subscribe, refresh, refreshAll, updates, resolve, afterChange, info };
 }

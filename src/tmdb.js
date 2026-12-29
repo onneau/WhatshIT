@@ -6,6 +6,8 @@ import { t } from './i18n.js';
 const H = 3600e3;
 const D = 24 * H;
 
+const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]/gu, '');
+
 const year = (d) => (d ? parseInt(String(d).slice(0, 4), 10) || null : null);
 
 // Streaming services per country, only for NL, UK (GB) and US. No service is skipped.
@@ -261,6 +263,17 @@ export function createTmdb({ cfg, db }) {
       return [];
     },
     details,
+    // The same title as the other kind: the series that goes with a film, or the film that goes with a series (a documentary that ran in
+    // the cinema and on TV, say). Only with the same name (or original name) and at most one year apart; otherwise null.
+    async counterpart(type, d) {
+      const other = type === 'movie' ? 'tv' : 'movie';
+      const names = [d.title, d.original_title].map(norm).filter(Boolean);
+      if (!names.length || !d.year) return null;
+      const r = await api(`/search/${other}`, { query: d.title || d.original_title, include_adult: 'false' }, D);
+      return list(r, other)
+        .filter((x) => x.type === other && x.year && Math.abs(x.year - d.year) <= 1 && [x.title, x.original_title].some((n) => names.includes(norm(n))))
+        .sort((a, b) => Math.abs(a.year - d.year) - Math.abs(b.year - d.year))[0] || null;
+    },
     async seasonEpisodes(id, n) {
       const r = await api(`/tv/${id}/season/${n}`, {}, 12 * H);
       const eps = r.episodes || [];

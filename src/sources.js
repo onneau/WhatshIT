@@ -328,59 +328,98 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
   // What Streaming Availability needs to find a title under its name if the number is unknown to it.
   const metaOf = (d) => ({ title: d.title, original: d.original_title, year: d.year });
 
-  // For each service, puts the address of the title or episode in the app of that service (open_url), if the key for Streaming Availability
-  // is filled in, and adds the services that TMDB does not know (also in countries where TMDB has no service at all). If anything goes
-  // wrong, open_url stays empty and the app opens on its start page. Returns { enabled, note }, so that the website can explain why it
-  // did not work.
-  async function attachLinks(rows, { type, id, target, seasons, episodes, d }) {
-    if (!enabled.streamlinks) return { enabled: false, note: null };
-    if (type === 'tv' && !target) return { enabled: true, note: null };
-    let note = null;
-    await Promise.all(REGIONS.map(async (region) => {
-      try {
-        const find = await streamlinks.links({
-          type, id, region, season: target?.season, episode: target?.episode, seasonNumbers: seasons, episodes, meta: metaOf(d),
-        });
-        if (!find) return;
-        let row = rows.find((r) => r.region === region);
-        for (const it of row?.items || []) {
-          const hit = find(it.name);
-          if (hit) Object.assign(it, { open_url: hit.url, open_level: hit.level });
-        }
-        const more = extraItems(find, (row?.items || []).map((i) => i.name), d.title);
-        if (!more.length) return;
-        if (!row) {
-          row = { region, link: null, items: [] };
-          rows.push(row);
-        }
-        row.items.push(...more);
-      } catch (e) {
-        note ||= t('Streaming Availability: {message}. The streaming apps open on their home page.', { message: e.message });
-      }
-    }));
-    rows.sort((a, b) => REGIONS.indexOf(a.region) - REGIONS.indexOf(b.region));
-    return { enabled: true, note };
+  const inOrder = (rows) => rows.sort((a, b) => REGIONS.indexOf(a.region) - REGIONS.indexOf(b.region));
+
+  // Puts what Streaming Availability knows (find) into the rows of one country: the addresses, and the services that TMDB does not know.
+  function enrich(rows, region, find, title, tag = {}) {
+    let row = rows.find((r) => r.region === region);
+    for (const it of row?.items || []) {
+      const hit = find(it.name);
+      if (hit) Object.assign(it, { open_url: hit.url, open_level: hit.level });
+    }
+    const more = extraItems(find, (row?.items || []).map((i) => i.name), title);
+    if (!more.length) return;
+    if (!row) {
+      row = { region, link: null, items: [], ...tag };
+      rows.push(row);
+    }
+    row.items.push(...more);
   }
 
-  // For the detail page: only the extra services (per country), without the rest of the Watch panel.
+  // Nothing found in a country? Then we look at the same title as the other kind: a film that a service has as a series, or the other way
+  // round. Those rows carry `other` (which title they belong to), so that the website can say so. Returns that title, or null if it does
+  // not exist or was not needed. Never fails: what does not work is simply missing.
+  async function fillFromOther(rows, { type, d, askLinks }) {
+    const empty = REGIONS.filter((region) => !rows.some((r) => r.region === region && r.items.length));
+    if (!empty.length) return null;
+    try {
+      const hit = await tmdb.counterpart(type, d);
+      if (!hit) return null;
+      const od = await tmdb.details(hit.type, hit.tmdb_id);
+      const other = { type: hit.type, tmdb_id: hit.tmdb_id, title: od.title, year: od.year };
+      const found = streaming(od, od.title).filter((r) => empty.includes(r.region)).map((r) => ({ ...r, other }));
+      if (askLinks) {
+        await Promise.all(empty.map(async (region) => {
+          const find = await streamlinks.links({ type: other.type, id: other.tmdb_id, region, meta: metaOf(od) }).catch(() => null);
+          if (find) enrich(found, region, find, od.title, { other });
+        }));
+      }
+      rows.push(...found);
+      inOrder(rows);
+      return other;
+    } catch {
+      return null;
+    }
+  }
+
+  // For each service, puts the address of the title or episode in the app of that service (open_url), if the key for Streaming Availability
+  // is filled in, and adds the services that TMDB does not know (also in countries where TMDB has no service at all). If anything goes
+  // wrong, open_url stays empty and the app opens on its start page. Countries that are still empty after that are filled from the same
+  // title as the other kind (fillFromOther). Returns { enabled, note, other }, so that the website can explain why it did not work.
+  async function attachLinks(rows, { type, id, target, seasons, episodes, d }) {
+    const on = !!enabled.streamlinks;
+    if (type === 'tv' && !target) return { enabled: on, note: null, other: null };
+    let note = null;
+    if (on) {
+      await Promise.all(REGIONS.map(async (region) => {
+        try {
+          const find = await streamlinks.links({
+            type, id, region, season: target?.season, episode: target?.episode, seasonNumbers: seasons, episodes, meta: metaOf(d),
+          });
+          if (find) enrich(rows, region, find, d.title);
+        } catch (e) {
+          note ||= t('Streaming Availability: {message}. The streaming apps open on their home page.', { message: e.message });
+        }
+      }));
+      inOrder(rows);
+    }
+    const other = await fillFromOther(rows, { type, d, askLinks: on && !note });
+    return { enabled: on, note, other };
+  }
+
+  // For the detail page: only what TMDB does not give for this title itself (per country), without the rest of the Watch panel.
   async function moreStreaming(type, id) {
-    if (!enabled.streamlinks) return [];
     const d = await tmdb.details(type, id);
     const rows = streaming(d, d.title);
     const known = new Map(rows.map((r) => [r.region, r.items.map((i) => i.name)]));
     const out = [];
     let failure = null;
-    await Promise.all(REGIONS.map(async (region) => {
-      try {
-        const find = await streamlinks.links({ type, id, region, meta: metaOf(d) });
-        const items = find ? extraItems(find, known.get(region) || [], d.title) : [];
-        if (items.length) out.push({ region, items });
-      } catch (e) {
-        failure ||= e;
-      }
-    }));
+    if (enabled.streamlinks) {
+      await Promise.all(REGIONS.map(async (region) => {
+        try {
+          const find = await streamlinks.links({ type, id, region, meta: metaOf(d) });
+          const items = find ? extraItems(find, known.get(region) || [], d.title) : [];
+          if (items.length) out.push({ region, items });
+        } catch (e) {
+          failure ||= e;
+        }
+      }));
+    }
+    const all = [...rows, ...out];
+    await fillFromOther(all, { type, d, askLinks: !!enabled.streamlinks && !failure });
+    out.push(...all.filter((r) => r.other));
     if (failure && !out.length) throw failure;
-    return out.sort((a, b) => REGIONS.indexOf(a.region) - REGIONS.indexOf(b.region));
+    return inOrder(out);
   }
 
   /* ---- all together ---- */
@@ -609,8 +648,9 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
         iptv: async () => ({ iptv: await run('iptv', () => iptvSource({ user, type, id, d, target, resumeMs }), tooSlow.iptv) }),
         links: async () => {
           const links = await run('links', () => attachLinks(rows, { type, id, target, seasons: realSeasons(d).map((x) => x.number), episodes: epList, d }), () => ({
-            enabled: true,
-            note: t('Streaming Availability is responding slowly. The streaming apps open on their home page.'),
+            enabled: !!enabled.streamlinks,
+            note: enabled.streamlinks ? t('Streaming Availability is responding slowly. The streaming apps open on their home page.') : null,
+            other: null,
           }));
           return { streaming: rows, links };
         },
@@ -626,7 +666,8 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
           const srcs = iptv.sourcesFor(user);
           return srcs.length > 0 && iptv.find(srcs, type, id, d).length > 0;
         })(),
-        links: enabled.streamlinks && (type === 'movie' || !!target),
+        // Also without a key when a country has nothing yet: then we look at the same title as the other kind (film or series).
+        links: (enabled.streamlinks || REGIONS.some((region) => !rows.some((r) => r.region === region))) && (type === 'movie' || !!target),
       };
 
       if (part === 'base') {

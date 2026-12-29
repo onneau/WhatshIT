@@ -9,6 +9,9 @@
                ("Install unknown apps") and after that for confirmation with every update.
     -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Notifications about lists (asked for by Android 13 and later), and keep checking after a restart of the phone. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!--
       Android TV: no touch screen and no leanback requirement, so that the app can be installed on an ordinary phone and on a TV
@@ -68,6 +71,12 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Looks now and then whether something in a list is waiting. Only Android itself may start it. -->
+        <service
+            android:name=".Notifier"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <!-- Hears from Android how installing an update went. Not reachable for other apps. -->
         <receiver

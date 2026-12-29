@@ -1190,11 +1190,56 @@
     if (!l.mine) return h('span', { class: 'lshare' }, t('From {owner} · {rights}', { owner: l.owner.name, rights: l.can_edit ? t('add to it together') : t('view only') }));
     const bits = [];
     if (l.subscribed) bits.push(t('From a link on {host}', { host: l.subscribed.host }));
-    if (l.subscribed?.pending > 0) bits.push(tn(l.subscribed.pending, '{n} update waiting', '{n} updates waiting'));
     if (l.shared_count > 0) bits.push(tn(l.shared_count, 'Shared with {n} person', 'Shared with {n} people'));
     if (l.link) bits.push(t('Link to share'));
-    if (l.suggestions > 0) bits.push(tn(l.suggestions, '{n} suggestion waiting', '{n} suggestions waiting'));
     return bits.length ? h('span', { class: 'lshare' }, bits.join(' · ')) : null;
+  }
+
+  // What still has to be approved in a list, as a filled label: stands out between the other lists.
+  function waitPill(l) {
+    if (l.suggestions > 0) return h('span', { class: 'waitpill' }, tn(l.suggestions, '{n} suggestion waiting', '{n} suggestions waiting'));
+    if (l.subscribed?.pending > 0) return h('span', { class: 'waitpill' }, tn(l.subscribed.pending, '{n} update waiting', '{n} updates waiting'));
+    return null;
+  }
+
+  // The suggestions for a list, right under its name: who suggests what, with Add and Decline. known = what we already have of it, so that
+  // the box does not flash when the page is redrawn.
+  function suggestionBox(list, known, changed) {
+    const box = h('section', { class: 'pendbox', 'aria-label': t('Suggestions') });
+    const err = h('p', { class: 'formerr', role: 'alert' });
+    let busy = false;
+    const decide = async (x, accept) => {
+      if (busy) return;
+      busy = true;
+      err.textContent = '';
+      try {
+        const d = await api(`/api/lists/${list.id}/suggestions/${x.id}`, { accept });
+        toast(accept ? t('{title} is now in the list', { title: x.title || '?' }) : t('Suggestion declined'));
+        draw(d.suggestions);
+        changed(d);
+      } catch (e) {
+        err.textContent = e.message;
+      }
+      busy = false;
+    };
+    function draw(suggestions) {
+      box.hidden = !suggestions.length;
+      fill(box,
+        h('h2', { class: 'fh' }, tn(suggestions.length, '{n} suggestion is waiting for you', '{n} suggestions are waiting for you')),
+        err,
+        h('ul', { class: 'suggs' }, suggestions.map((x) => h('li', { class: 'sugg' },
+          h('div', { class: 'sposter' }, x.poster ? img({ src: imgUrl(x.poster, 'w92'), alt: '', loading: 'lazy', decoding: 'async' }, () => h('span', { class: 'ph2' })) : h('span', { class: 'ph2' })),
+          h('div', { class: 'sinfo' },
+            h('b', {}, x.title || '?'),
+            h('small', {}, [x.year, TYPE_LABEL[x.type], x.who ? t('suggested by {name}', { name: x.who }) : t('suggested by someone'), x.via === 'app' ? t('(from their own app)') : null].filter(Boolean).join(' · '))),
+          h('div', { class: 'uact' },
+            h('button', { class: 'btn small primary', type: 'button', onclick: () => decide(x, true) }, t('Add')),
+            h('button', { class: 'btn small', type: 'button', onclick: () => decide(x, false) }, t('Decline')))))));
+    }
+    if (known) draw(known);
+    else box.append(h('p', { class: 'note' }, t('Loading…')));
+    api(`/api/lists/${list.id}/link`).then((d) => { if (!busy) { draw(d.suggestions); changed(d, true); } }).catch((e) => { box.append(err); err.textContent = e.message; });
+    return box;
   }
 
   // The link of a list: for sending through Signal, WhatsApp or another messenger. Whoever has it sees the list and may suggest titles;
@@ -1230,14 +1275,6 @@
         ? h('button', { class: 'btn small', type: 'button', onclick: () => navigator.share({ title: list.name, text: t('A list for you: {name}', { name: list.name }), url: urlOf() }).catch(() => {}) }, t('Send…'))
         : null;
       const local = !data.base && /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|.*\.local$)/.test(location.hostname);
-      const sugg = data.suggestions.map((x) => h('li', { class: 'sugg' },
-        h('div', { class: 'sposter' }, x.poster ? img({ src: imgUrl(x.poster, 'w92'), alt: '', loading: 'lazy', decoding: 'async' }, () => h('span', { class: 'ph2' })) : h('span', { class: 'ph2' })),
-        h('div', { class: 'sinfo' },
-          h('b', {}, x.title || '?'),
-          h('small', {}, [x.year, x.type === 'tv' ? t('Series') : t('Movie'), x.who ? t('suggested by {name}', { name: x.who }) : t('suggested by someone'), x.via === 'app' ? t('(from their own app)') : null].filter(Boolean).join(' · '))),
-        h('div', { class: 'uact' },
-          h('button', { class: 'btn small primary', type: 'button', onclick: () => call(`suggestions/${x.id}`, { accept: true }) }, t('Add')),
-          h('button', { class: 'btn small', type: 'button', onclick: () => call(`suggestions/${x.id}`, { accept: false }) }, t('Decline')))));
       fill(box,
         h('p', { class: 'lead' }, t('Anyone who has this link sees this list and can suggest titles. Only send it to people you trust, and switch it off when you no longer need it.')),
         local ? h('p', { class: 'note warn' }, t('You opened {app} with an address on your own network. People elsewhere cannot reach that. Open {app} through your public address, or set PUBLIC_URL in .env.')) : null,
@@ -1251,8 +1288,7 @@
           } }, t('Switch off the link')),
           h('button', { class: 'btn small', type: 'button', onclick: close }, t('Close'))),
         err,
-        data.suggestions.length ? h('h3', { class: 'fh' }, tn(data.suggestions.length, '{n} suggestion waiting', '{n} suggestions waiting')) : h('p', { class: 'note' }, t('No suggestions waiting.')),
-        h('ul', { class: 'suggs' }, sugg));
+        h('p', { class: 'note' }, t('Suggestions appear at the top of this list, and as a number on the Lists tab.')));
     }
     api(`/api/lists/${list.id}/link`).then((d) => { data = d; draw(); }).catch((e) => fill(box, h('p', { class: 'formerr' }, e.message), h('button', { class: 'btn small', type: 'button', onclick: close }, t('Close'))));
     return box;
@@ -1261,7 +1297,7 @@
   // A list that follows a link: where it comes from, and what changed at the other side. Nothing changes here until you accept it.
   function followBox(list, changed) {
     const sub = list.subscribed;
-    const box = h('div', { class: 'followbox' });
+    const box = h('div', { class: `followbox${sub.pending > 0 ? ' pendbox' : ''}` });
     const err = h('p', { class: 'formerr', role: 'alert' });
     let updates = [];
     const when = sub.checked_at ? new Date(sub.checked_at).toLocaleString(i18n.locale, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null;
@@ -1423,6 +1459,7 @@
       h('div', { class: 'lbody' },
         h('b', { class: 'lname' }, l.name),
         h('span', { class: 'lcount' }, tn(l.count, '{n} title', '{n} titles', { n: nf.format(l.count) })),
+        waitPill(l),
         shareLine(l),
         l.description ? h('span', { class: 'ldesc' }, l.description) : null));
 
@@ -1452,6 +1489,7 @@
       }
     }
     load();
+    root.reload = load;
     return root;
   }
 
@@ -1462,6 +1500,7 @@
       const wrap = h('div', { class: 'cwrap' }, card(item));
       if (perm.shared && item.added_by) wrap.append(h('small', { class: 'cby' }, t('by {name}', { name: item.added_by })));
       if (!perm.canEdit) return wrap; // view only: no cross
+      wrap.classList.add('hasx');
       const x = h('button', {
         class: 'xbtn', type: 'button', title: t('Remove from this list'), 'aria-label': t('Remove from this list: {title}', { title: item.title }),
         onclick: async () => {
@@ -1501,6 +1540,7 @@
     let confirming = false;
     let sharing = false;
     let linking = false;
+    let known = null; // the suggestions as we last saw them
 
     function drawHeader(l) {
       const back = h('a', { class: 'back', href: '#lists' }, t('← All lists'));
@@ -1508,8 +1548,13 @@
       perm.canEdit = l.can_edit;
       perm.shared = !l.mine || l.shared_count > 0;
       const by = shareLine(l);
-      const linkBox = linking && l.mine && !l.subscribed ? linkEditor(l, (d) => { l.link = !!d.link; l.suggestions = d.suggestions.length; refreshCards(); }, () => { linking = false; drawHeader(l); }) : null;
-      const followed = l.subscribed ? followBox(l, () => refreshCards()) : null;
+      const linkBox = linking && l.mine && !l.subscribed ? linkEditor(l, (d) => { l.link = !!d.link; l.suggestions = d.suggestions.length; known = d.suggestions; refreshCards(); inboxCheck(); }, () => { linking = false; drawHeader(l); }) : null;
+      const followed = l.subscribed ? followBox(l, () => { refreshCards(); inboxCheck(); }) : null;
+      const waiting = l.mine && !l.subscribed && l.suggestions > 0 ? suggestionBox(l, known, (d, first) => {
+        known = d.suggestions;
+        l.suggestions = d.suggestions.length;
+        if (!first) { refreshCards(); inboxCheck(); }
+      }) : null;
       const sharedBox = sharing ? shareEditor(l, (u, n) => {
         sharing = false;
         drawHeader(u);
@@ -1572,8 +1617,9 @@
         h('h1', { class: 'h' }, l.name),
         by,
         l.description ? h('p', { class: 'ldescfull' }, l.description) : null,
+        waiting, l.subscribed?.pending > 0 ? followed : null, // what waits for you comes first
         h('div', { class: 'lactions' }, actions),
-        sharedBox, linkBox, followed);
+        sharedBox, linkBox, l.subscribed?.pending > 0 ? null : followed);
     }
     drawHeader(null);
 
@@ -2643,6 +2689,19 @@
           h('p', { class: 'note' }, t('Connection now: {v1}. Version of this app: {ver}.', { v1: netText(), ver })),
           h('span', { class: 'check' }, cb, h('label', { for: 'a-wifi' }, t('Wifi only: fetching a new app version, refreshing data and playing streams'))),
           h('p', { class: 'note' }, t('Simply browsing {app} always works, also on mobile data. "Play on the TV" (Kodi central) also works without wifi, because that goes through your server at home. "Play on this device" does wait for wifi.')));
+        let ns = 'none'; // 'none': an older app, or a TV
+        try {
+          ns = canNotify() ? APP.notifyState() : 'none';
+        } catch { /* oudere app */ }
+        if (ns !== 'none') {
+          const nb = h('input', { type: 'checkbox', id: 'a-notify', checked: ns === 'on' });
+          nb.addEventListener('change', () => { APP.setNotify(nb.checked); setTimeout(draw, 300); });
+          kids.push(
+            h('span', { class: 'check' }, nb, h('label', { for: 'a-notify' }, t('Notification when something in a list is waiting for your approval'))),
+            h('p', { class: `note${ns === 'blocked' ? ' warn' : ''}` }, ns === 'blocked'
+              ? t('Android is blocking the notifications of {app}. Tick the box to allow them in the settings of your phone.')
+              : t('The app checks about every 15 minutes, also when it is closed. To save battery Android sometimes waits longer.')));
+        }
         if (info && appNewer(info)) {
           const busy = ['checking', 'downloading', 'installing'].includes(upd.state);
           kids.push(h('div', { class: 'upd' },
@@ -2670,6 +2729,9 @@
     }
 
     draw();
+    // Back from Android's question or settings about notifications.
+    const again = () => { if (box.isConnected) draw(); else window.removeEventListener('notifychange', again); };
+    window.addEventListener('notifychange', again);
     loadAppInfo(true).then((i) => {
       info = i;
       draw();
@@ -3975,6 +4037,7 @@
       });
       return h('div', { class: 'region' },
         h('h4', {}, regionName(reg.region), sourceLink(t('All options'), reg.link, 'lnk')),
+        otherKind(reg.other),
         h('div', { class: 'svcs' }, chips));
     });
   }
@@ -3985,7 +4048,16 @@
       return t('Only TMDB was asked about streaming services, and it knows none for this title. A key for Streaming links (Settings, Connections) also finds services that TMDB lacks, such as NPO Start.');
     }
     if (x.links.note) return x.links.note;
-    return t('TMDB and Streaming Availability were both asked and know no service for this title. Is it a film and also a series (or the other way round)? Then look at the other one too: the service may know it under that one.');
+    return t('TMDB and Streaming Availability were both asked, also for a film or series with the same name, and know no service.');
+  }
+
+  // A film that a service has as a series (or the other way round): says so, with a button to that title.
+  function otherKind(o, found = true) {
+    if (!o) return null;
+    const name = o.year ? `${o.title} (${o.year})` : o.title;
+    return h('p', { class: 'note' },
+      found ? (o.type === 'tv' ? t('Offered as a series:') : t('Offered as a film:')) : (o.type === 'tv' ? t('There is also a series:') : t('There is also a film:')),
+      ' ', h('button', { class: 'linkbtn', type: 'button', onclick: () => navigateToTitle(o.type, o.tmdb_id) }, name));
   }
 
   // Your own watch links for this title: for when no list knows where to watch it (a documentary at NPO Start, say). Everybody who uses
@@ -4016,7 +4088,7 @@
           }
         },
       }, '×') : null));
-    const url = h('input', { class: 'field', type: 'text', inputmode: 'url', maxlength: '500', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: t('Address of the page, for example npo.nl/start/…'), 'aria-label': t('Address of the page where you can watch it') });
+    const url = h('input', { class: 'field', type: 'text', inputmode: 'url', maxlength: '500', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: t('E.g. npo.nl/start/…'), 'aria-label': t('Address of the page where you can watch it') });
     const name = h('input', { class: 'field', maxlength: '40', autocomplete: 'off', placeholder: t('Name (optional)'), 'aria-label': t('Name of the link (optional)') });
     const err = h('p', { class: 'formerr', role: 'alert' });
     const form = h('form', { class: 'lnew ownform', novalidate: true }, url, name, h('button', { class: 'btn small primary', type: 'submit' }, t('Add link')));
@@ -4091,6 +4163,7 @@
           : t('This title is not in Plex, Jellyfin or Kodi and no streaming service is known ({countries}).', { countries: (S.cfg.regions || []).map(regionName).join(', ') }))
         : null,
       !x.pending?.has('links') && !rows.length && !stream.length ? h('p', { class: 'note' }, whyNothing(x)) : null,
+      !x.pending?.has('links') && !stream.length ? otherKind(x.links?.other, false) : null,
       ownLinks(x.own_links, { collapsed: rows.length > 0 || stream.length > 0 }));
   }
 
@@ -4117,7 +4190,9 @@
 
     const blocks = [];
     // Services that TMDB does not know but Streaming Availability does (NPO Start, for example): they join the right kind per country.
-    const more = (rg, kind) => (T.extras?.streaming || []).find((r) => r.region === rg)?.items.filter((i) => i.kinds.includes(kind)) || [];
+    // The same goes for the services of the same title as the other kind (film or series), in a country where this one has nothing.
+    const extraRow = (rg) => (T.extras?.streaming || []).find((r) => r.region === rg);
+    const more = (rg, kind) => extraRow(rg)?.items.filter((i) => (kind === 'rentbuy' ? i.kinds.includes('rent') || i.kinds.includes('buy') : i.kinds.includes(kind))) || [];
     // A chip that opens the title itself at that service (a link, as the address comes from the service).
     const moreChip = (it) => {
       const chip = serviceChip(it, false);
@@ -4135,9 +4210,12 @@
       ].map(([kind, list]) => [kind, [...(list || []).map((s) => serviceChip(s, false)), ...more(rg, kind).map(moreChip)]])
         .filter(([, list]) => list.length);
       if (!rows.length) continue;
-      const safe = typeof p.link === 'string' && p.link.startsWith('https://');
+      const other = extraRow(rg)?.other;
+      const all = other ? extraRow(rg).link : p.link;
+      const safe = typeof all === 'string' && all.startsWith('https://');
       blocks.push(h('div', { class: 'region' },
-        h('h4', {}, regionName(rg), safe ? h('a', { href: p.link, target: '_blank', rel: 'noopener noreferrer' }, t('All options')) : null),
+        h('h4', {}, regionName(rg), safe ? h('a', { href: all, target: '_blank', rel: 'noopener noreferrer' }, t('All options')) : null),
+        otherKind(other),
         rows.map(([kind, list]) => h('div', { class: 'kindrow' },
           h('span', {}, KIND_LABEL[kind]),
           h('span', { class: 'svcs' }, list)))));
@@ -4148,7 +4226,7 @@
       notes.map((n) => h('p', { class: 'relnote' }, n)),
       blocks.length ? blocks : h('p', { class: 'note' }, t('No streaming service known yet ({countries}).', { countries: regions.map(regionName).join(', ') })),
       d.own_links?.length ? ownLinks(d.own_links, { collapsed: true }) : null,
-      T.extras?.streaming?.length ? h('p', { class: 'credit' }, t('Extra streaming services: '), h('a', { href: 'https://www.movieofthenight.com/', target: '_blank', rel: 'noopener noreferrer' }, 'Streaming Availability'), '.') : null,
+      T.extras?.streaming?.some((r) => r.items.some((i) => i.extra)) ? h('p', { class: 'credit' }, t('Extra streaming services: '), h('a', { href: 'https://www.movieofthenight.com/', target: '_blank', rel: 'noopener noreferrer' }, 'Streaming Availability'), '.') : null,
       T.extras?.airtime ? h('p', { class: 'credit' }, t('Broadcast times: '), h('a', { href: 'https://www.tvmaze.com', target: '_blank', rel: 'noopener noreferrer' }, 'TVmaze'), '.') : null,
       T.extras?.ratings ? h('p', { class: 'credit' }, t('Scores: '), h('a', { href: 'https://www.omdbapi.com', target: '_blank', rel: 'noopener noreferrer' }, 'OMDb'), t(' (IMDb, Rotten Tomatoes, Metacritic).')) : null);
   }
@@ -4991,6 +5069,55 @@
     else awayCheck();
   });
 
+  /* ------------------ lists: something waits for your approval ------------------ */
+
+  // A suggestion for your list, or an update of a list that follows a link: a number on the Lists tab, and once a message with a button to
+  // the list. While the page is visible it looks every minute. The Android app looks by itself when it is closed (Notifier.java) and hears
+  // from here what you have already seen.
+  const INBOX = { timer: null, busy: false };
+  const canNotify = () => !!APP && typeof APP.notifyState === 'function';
+  async function inboxCheck() {
+    clearTimeout(INBOX.timer);
+    if (S.loggedOut || !S.me || document.hidden) return; // coming back starts it again
+    INBOX.timer = setTimeout(inboxCheck, 60e3);
+    if (INBOX.busy) return;
+    INBOX.busy = true;
+    try {
+      const r = await api('/api/inbox');
+      const num = $('#listsnum');
+      num.hidden = !r.count;
+      num.textContent = r.count ? String(r.count) : '';
+      num.title = r.count ? t('{n} waiting for your approval', { n: r.count }) : '';
+
+      const key = `${i18n.slug}.inbox.${S.me.id}`;
+      let seen = {};
+      try {
+        seen = JSON.parse(store.get(key) || '{}') || {};
+      } catch { /* unreadable: start again */ }
+      const fresh = r.items.filter((i) => i.mark > (seen[i.key] || 0));
+      if (fresh.length) {
+        for (const i of fresh) seen[i.key] = i.mark;
+        store.set(key, JSON.stringify(seen));
+        const view = S.view === 'lists' ? $('#content').firstElementChild : null;
+        const here = (i) => S.view === 'lists' && Number(S.listId) === i.list_id;
+        if (view?.reload && (!S.listId || fresh.some(here))) view.reload();
+        const tell = fresh.filter((i) => !here(i));
+        if (tell.length === 1) toast(`${tell[0].name}: ${tell[0].text}`, null, { label: t('Have a look'), run: () => { location.hash = `lists/${tell[0].list_id}`; } });
+        else if (tell.length) toast(t('{n} lists are waiting for your approval', { n: tell.length }), null, { label: t('Have a look'), run: () => { location.hash = 'lists'; } });
+      }
+      if (canNotify()) {
+        APP.inboxSeen(JSON.stringify({ channel: r.channel, items: r.items.map((i) => ({ key: i.key, mark: i.mark })) }));
+        // The first time there is a list that something can come in for: Android asks whether the app may show notifications.
+        if (r.watch && APP.notifyState() === 'ask') APP.setNotify(true);
+      }
+    } catch { /* no connection: next time again */ } finally {
+      INBOX.busy = false;
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) inboxCheck();
+  });
+
   function wireSearchAndExit() {
     $('#searchico').replaceChildren(icon('search', 20));
     $('#exitico').replaceChildren(icon('power', 20));
@@ -5156,6 +5283,7 @@
     if (S.me?.admin && S.session.tv_profiles && !onTv()) startTvRequests();
     vlcResultCheck(); // VLC that was closed while the page was gone
     iptvWatchCheck(); // something that stopped while the page was closed
+    inboxCheck(); // and suggestions for your lists
     awayCheck(); // and a streaming app that was opened before the app was closed
   }
 
