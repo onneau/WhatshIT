@@ -1,5 +1,6 @@
 import { httpError } from './http.js';
 import { t } from './i18n.js';
+import { STREAMERS } from './sources.js';
 
 // Your own watch link for a title: the page where you can watch it, typed or pasted by someone who knows it (the page of a documentary at
 // NPO Start, say, for a title that no list knows). A link belongs to the title and is shown to everyone who uses this installation, in the
@@ -34,7 +35,7 @@ export function linkAddress(v) {
   return href;
 }
 
-// What the link is called: what you typed, otherwise the name of the site (npo.nl/start is NPO Start).
+// What the link is called: what you typed, otherwise the name of the site (npo.nl/start is NPO Start, kijk.nl is KIJK).
 export function linkLabel(label, href) {
   const own = clean(label).replace(/\s+/g, ' ').trim();
   if ([...own].length > MAX_LABEL) throw httpError(400, t('The name may be at most {MAX_LABEL} characters', { MAX_LABEL }));
@@ -42,7 +43,7 @@ export function linkLabel(label, href) {
   const u = new URL(href);
   const host = u.hostname.replace(/^www\./, '').toLowerCase();
   if ((host === 'npo.nl' || host.endsWith('.npo.nl')) && u.pathname.startsWith('/start')) return 'NPO Start';
-  return host;
+  return STREAMERS.find((s) => s.hosts?.some((x) => host === x || host.endsWith(`.${x}`)))?.name || host;
 }
 
 export function createTitleLinks({ db }) {

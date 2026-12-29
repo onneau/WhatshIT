@@ -1642,6 +1642,26 @@ try {
     await b.stop();
   });
 
+  await step('Dutch services: known by name and app, and offered to search yourself without what the lists already gave', async () => {
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+    const at = async (p) => (await b.get(`/api/sources/${p}`)).data.search_at;
+    const film = await at('movie/155?part=base');
+    const names = film.map((s) => s.name);
+    for (const n of ['NPO Start', 'KIJK', 'Videoland', 'NLZIET', 'Pathé Thuis', 'SkyShowtime', 'Viaplay', 'Ziggo GO', 'CineMember']) assert.ok(names.includes(n), n);
+    const by = (n) => film.find((s) => s.name === n);
+    assert.deepEqual([by('NPO Start').direct, by('NPO Start').url], [true, 'https://npo.nl/start/zoeken?zoekTerm=The%20Dark%20Knight']);
+    assert.deepEqual([by('KIJK').direct, by('KIJK').url, by('KIJK').packages[0]], [false, 'https://www.kijk.nl/', 'nl.sbs.kijk']);
+    const serie = (await at('tv/1396?season=1&episode=1&part=base')).map((s) => s.name);
+    assert.ok(serie.includes('KIJK') && !serie.includes('Pathé Thuis') && !serie.includes('CineMember'), 'film services not for a series');
+    // The series with the same name has NPO Start: after the links part that one is no longer offered to search.
+    assert.ok((await at('movie/5150?part=base')).some((s) => s.name === 'NPO Start'));
+    assert.ok(!(await at('movie/5150?part=links')).some((s) => s.name === 'NPO Start'));
+    await b.stop();
+    const c = await startApp({ TMDB_API_KEY: KEYS.tmdb, REGIONS: 'GB,US' });
+    assert.deepEqual((await c.get('/api/sources/movie/155?part=base')).data.search_at, [], 'only when the Netherlands is one of the countries');
+    await c.stop();
+  });
+
   await step('nothing found: the same title as the other kind (a film that is offered as a series) is looked at by itself', async () => {
     const rowOf = (list, region) => list.find((r) => r.region === region);
     const series = { type: 'tv', tmdb_id: 5151, title: 'Wild Delta', year: 2014 };
@@ -3850,7 +3870,7 @@ try {
       r = await add(b, 'https://npo.nl/start/serie/de-nieuwe-wildernis/afleveringen/seizoen-1');
       assert.equal(r.data.links.length, 1, 'the same address twice is one link');
       r = await add(b, 'https://www.videoland.com/nl/x', '');
-      assert.equal(r.data.links[1].label, 'videoland.com', 'without a name: the name of the site, without www');
+      assert.equal(r.data.links[1].label, 'Videoland', 'without a name: the name of a known service');
 
       // Nonsense is refused, and not stored.
       for (const bad of ['', '   ', 'javascript:alert(1)', 'data:text/html,hi', 'ftp://npo.nl/x', 'https://user:secret@npo.nl/x', 'npo', 'https://npo.nl/a b', 'https://localhost', `https://npo.nl/${'a'.repeat(600)}`]) {

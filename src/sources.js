@@ -19,6 +19,9 @@ const shown = (part) => (isKodi(part) ? kodiName(part) : SHOWN[part]);
 // Known streaming apps. "packages" are Android package names that we try; the app also looks by itself for an installed app with the same
 // name as the service, so a missing or outdated package name here is no disaster. "search" is a search address that the app may open itself
 // (it is only offered to that one app).
+//
+// The Dutch services also have a name, a website (home) and its host names, because no list knows everything they have (KIJK is in neither
+// TMDB nor Streaming Availability): the Watch panel offers to look there yourself (searchAt below). movies: only films.
 export const STREAMERS = [
   { re: /^netflix/i, packages: ['com.netflix.mediaclient'], search: 'https://www.netflix.com/search?q={q}' },
   { re: /prime video|^amazon (prime|video)/i, packages: ['com.amazon.avod.thirdpartyclient'] },
@@ -31,10 +34,28 @@ export const STREAMERS = [
   { re: /crunchyroll/i, packages: ['com.crunchyroll.crunchyroid'] },
   { re: /bbc iplayer/i, packages: ['air.uk.co.bbc.android.mediaplayer'] },
   { re: /^itvx/i, packages: ['air.ITVMobilePlayer'] },
-  { re: /^npo/i, packages: ['nl.uitzendinggemist'] },
+  { re: /^npo/i, packages: ['nl.uitzendinggemist'], search: 'https://npo.nl/start/zoeken?zoekTerm={q}', name: 'NPO Start', home: 'https://npo.nl/start', hosts: [] },
+  { re: /^kijk(\.nl)?$/i, packages: ['nl.sbs.kijk', 'com.talpa.kijk'], name: 'KIJK', home: 'https://www.kijk.nl/', hosts: ['kijk.nl'] },
+  { re: /^videoland/i, packages: ['nl.rtl.videoland.v2'], name: 'Videoland', home: 'https://www.videoland.com/', hosts: ['videoland.com'] },
+  { re: /^nlziet/i, packages: ['nl.nlziet'], name: 'NLZIET', home: 'https://www.nlziet.nl/', hosts: ['nlziet.nl'] },
+  { re: /^path[eé][ -]?thuis/i, packages: ['nl.pathe.thuis'], search: 'https://www.pathe-thuis.nl/zoeken?q={q}', name: 'Pathé Thuis', home: 'https://www.pathe-thuis.nl/', hosts: ['pathe-thuis.nl'], movies: true }, // i18n-ignore: a name
+  { re: /^skyshowtime/i, packages: ['com.skyshowtime.skyshowtime.google'], name: 'SkyShowtime', home: 'https://www.skyshowtime.com/', hosts: ['skyshowtime.com'] },
+  { re: /^viaplay/i, packages: ['com.viaplay.android'], name: 'Viaplay', home: 'https://viaplay.com/', hosts: ['viaplay.com', 'viaplay.nl'] },
+  { re: /^ziggo/i, packages: ['com.lgi.ziggotv', 'com.ziggo.tv'], name: 'Ziggo GO', home: 'https://www.ziggogo.tv/', hosts: ['ziggogo.tv'] },
+  { re: /^cinemember/i, packages: ['nl.peoplesplayground.audienceplayer.cinemember', 'com.maxxxs.cinemembertv'], name: 'CineMember', home: 'https://www.cinemember.nl/', hosts: ['cinemember.nl'], movies: true },
 ];
 
 const streamerFor = (name) => STREAMERS.find((s) => s.re.test(name)) || null;
+
+// The Dutch services where you can look for a title yourself, without the ones in `known` (names that a list already gave for the
+// Netherlands). direct: the address already searches for the title; otherwise it is the front page.
+export function searchAt(type, title, known) {
+  if (!REGIONS.includes('NL')) return [];
+  const have = new Set((known || []).map(streamerFor));
+  return STREAMERS.filter((s) => s.home && !have.has(s) && !(s.movies && type === 'tv')).map((s) => ({
+    name: s.name, packages: s.packages, direct: !!s.search, url: s.search ? s.search.replace('{q}', encodeURIComponent(title)) : s.home,
+  }));
+}
 
 const ref = (type, season, episode) => (type === 'tv' ? `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}` : '');
 
@@ -596,10 +617,13 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
             ? queries.progressEpisodes(user.id, id, target.season).get(target.episode)?.position_ms || 0
             : 0;
       const rows = streaming(d, d.title);
+      // Without what the lists already gave for the Netherlands; the links part can add services, so it sends this again.
+      const searchHere = () => searchAt(type, d.title, rows.find((r) => r.region === 'NL')?.items.map((i) => i.name));
       const head = {
         type,
         tmdb_id: id,
         title: d.title,
+        search_at: searchHere(),
         label, // what you type in the search bar of a streaming app
         target: target && { ...target, name: epName, overview: epOverview?.text || '', overview_lang: epOverview?.lang || null, code: ref(type, target.season, target.episode) },
         note,
@@ -652,7 +676,7 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
             note: enabled.streamlinks ? t('Streaming Availability is responding slowly. The streaming apps open on their home page.') : null,
             other: null,
           }));
-          return { streaming: rows, links };
+          return { streaming: rows, links, search_at: searchHere() };
         },
       };
 

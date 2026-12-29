@@ -4111,6 +4111,30 @@
     return h('div', { class: 'ownlinks' }, links.length ? h('div', { class: 'ownrows' }, rows) : null, add);
   }
 
+  // Dutch services where you can look for the title yourself: no list knows everything they have. Closed when there is already something to
+  // choose from. On a phone the apps that are installed come first.
+  function searchAtBlock(x, found) {
+    if (!x.search_at?.length || x.pending?.has('links')) return null;
+    const list = x.search_at.map((s) => ({ ...s, app: APP ? String(APP.installed(JSON.stringify({ name: s.name, packages: s.packages })) || '') : '' }));
+    list.sort((a, b) => Number(!!b.app) - Number(!!a.app));
+    const chips = list.map((s) => {
+      const inner = [h('span', {}, s.name), s.direct ? h('small', {}, t('searches right away')) : null];
+      const title = s.direct ? t('Searches for {v1} at {name}', { v1: `"${x.title}"`, name: s.name }) : t('Opens {name}. Search there for {v1}.', { v1: `"${x.title}"`, name: s.name });
+      if (!APP) return h('a', { class: 'svc svclink nologo', href: s.url, target: '_blank', rel: 'noopener noreferrer', title, onclick: () => noteAway(x) }, ...inner);
+      return h('button', {
+        class: `svc svcbtn nologo${s.app ? ' has' : ''}`, type: 'button', title,
+        onclick: () => {
+          const res = openNative({ name: s.name, packages: s.packages, deep_link: s.direct ? { uri: s.url, extras: {} } : null, fallback_url: s.url }, looking(x));
+          if (res === 'ok' || res === 'launched' || res === 'web') noteAway(x);
+        },
+      }, ...inner);
+    });
+    return h('details', { class: 'ownadd', open: !found },
+      h('summary', {}, t('Search Dutch services yourself')),
+      h('p', { class: 'note' }, t('{app} does not know whether the title is there: not every service passes on what it has.')),
+      h('div', { class: 'svcs' }, chips));
+  }
+
   // Explanation under the streaming services: what opens where, and how you get the address of the title yourself.
   function streamNote(x, any) {
     if (!any) return x.links?.note ? h('p', { class: 'note warn' }, x.links.note) : null;
@@ -4164,7 +4188,8 @@
         : null,
       !x.pending?.has('links') && !rows.length && !stream.length ? h('p', { class: 'note' }, whyNothing(x)) : null,
       !x.pending?.has('links') && !stream.length ? otherKind(x.links?.other, false) : null,
-      ownLinks(x.own_links, { collapsed: rows.length > 0 || stream.length > 0 }));
+      searchAtBlock(x, rows.length > 0 || stream.length > 0 || x.own_links?.length > 0),
+      ownLinks(x.own_links, { collapsed: rows.length > 0 || stream.length > 0 || x.search_at?.length > 0 }));
   }
 
   // Streaming services per country, release dates and the original channel.
