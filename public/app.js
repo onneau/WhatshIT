@@ -412,6 +412,7 @@
     if (st.in_plex) src.push(h('b', { class: 'plex', title: t('In Plex') }, 'P'));
     if (st.in_jellyfin) src.push(h('b', { class: 'jf', title: t('In Jellyfin') }, 'J'));
     if (st.in_kodi) src.push(h('b', { class: 'kodi', title: t('In Kodi') }, 'K'));
+    if (st.in_files) src.push(h('b', { class: 'files', title: t('On your file server') }, 'F'));
     if (st.arr) {
       const name = item.type === 'movie' ? 'Radarr' : 'Sonarr';
       src.push(h('b', { class: 'arr', title: `In ${name}` }, name[0]));
@@ -514,7 +515,7 @@
 
   // The same rule as on the server (isProcessed in server.js): what has been processed no longer belongs to Discover.
   const isProcessedState = (s) => s.status !== 'unseen' || s.wanted || s.watchlist || s.lists > 0
-    || s.in_plex || s.in_jellyfin || s.in_kodi || !!s.arr;
+    || s.in_plex || s.in_jellyfin || s.in_kodi || s.in_files || !!s.arr;
 
   // Does this title still belong in the view you are in after a change? If not, the card disappears (with Undo it comes back), just like
   // when you reload the page.
@@ -533,7 +534,7 @@
         case 'not-interested': return !!state.dismissed;
         default: { // library: what you have at home, with the filter "Still to watch" and the source
           const f = S.filters.library;
-          if (!(state.in_plex || state.in_jellyfin || state.in_kodi || (state.arr && !state.wanted))) return false;
+          if (!(state.in_plex || state.in_jellyfin || state.in_kodi || state.in_files || (state.arr && !state.wanted))) return false;
           // The same rule as on the server: still to watch = nothing watched, or a series of which you watched part.
           if (f.status === 'unseen' && state.status !== 'unseen' && !(state.status === 'partial' && item.type === 'tv')) return false;
           return !f.source || !!state[`in_${f.source}`];
@@ -1120,6 +1121,7 @@
     const sourceChips = h('div');
     // Only the sources you have set up, and only if there is more than one.
     const sources = [['plex', 'Plex'], ['jellyfin', 'Jellyfin'], ['kodi', 'Kodi']].filter(([k]) => S.cfg?.[k]);
+    if (S.cfg?.has_files) sources.push(['files', t('File server')]);
     if (!sources.some(([k]) => k === f.source)) f.source = '';
     if (list === 'library' && !['', 'unseen'].includes(f.status)) f.status = '';
     const drawChips = () => {
@@ -3386,9 +3388,9 @@
     }
 
     // The folders of the file server next to what Plex, Jellyfin and Kodi have.
-    async function loadFiles(path) {
+    async function loadFiles(path, body = {}) {
       try {
-        const d = path ? await api(path, {}) : await api('/api/files');
+        const d = path ? await api(path, body) : await api('/api/files');
         drawFiles(d);
         if (d.running) setTimeout(() => { if (filesBox.isConnected) loadFiles(); }, 1200);
       } catch (e) {
@@ -3417,7 +3419,56 @@
         extra || null,
         h('ul', { class: 'ulist' }, items.map((x) => h('li', { class: 'urow' }, h('div', { class: 'shead' },
           h('div', { class: 'uname' }, h('div', { class: 'fname' }, h('b', {}, x.name)), h('small', {}, [TYPE_LABEL[x.type], side?.(x)].filter(Boolean).join(' · '))),
-          x.status === 'empty' && x.arr_id ? h('div', { class: 'uact' }, press(x.type === 'movie' ? t('Search again in Radarr') : t('Search again in Sonarr'), '/api/files/search', { type: x.type, name: x.name }, t('Search started'))) : null))))) : null);
+          ['missing', 'series'].includes(x.status) ? h('div', { class: 'uact' }, chooser(x)[0]) : null,
+          x.status === 'empty' && x.arr_id ? h('div', { class: 'uact' }, press(x.type === 'movie' ? t('Search again in Radarr') : t('Search again in Sonarr'), '/api/files/search', { type: x.type, name: x.name }, t('Search started'))) : null), ['missing', 'series'].includes(x.status) ? chooser(x)[1] : null)))) : null);
+      // Which title is this folder? Searches films and series; for a series also which season, for files with only an episode number.
+      const choosers = new Map();
+      const chooser = (x) => {
+        if (choosers.has(x)) return choosers.get(x);
+        const err = h('p', { class: 'formerr', role: 'alert' });
+        const hits = h('ul', { class: 'suggs' });
+        const guess = x.name.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[\s._([-]+(19|20)\d\d(?!\d).*$/, '').replace(/[._]+/g, ' ').trim() || x.name;
+        const q = h('input', { class: 'field', type: 'search', value: guess, 'aria-label': t('Search TMDB'), autocomplete: 'off' });
+        const go = h('button', { class: 'btn small primary', type: 'submit' }, t('Search'));
+        const pick = async (y, season, b) => {
+          b.disabled = true;
+          try {
+            drawFiles(await api('/api/files/link', { path: x.path, type: y.type, tmdb_id: y.tmdb_id, season }));
+            toast(t('{title} is now in your library', { title: y.title }));
+            refreshCounts?.();
+          } catch (e) {
+            err.textContent = e.message;
+            b.disabled = false;
+          }
+        };
+        const form = h('form', { class: 'missform', onsubmit: async (e) => {
+          e.preventDefault();
+          err.textContent = '';
+          go.disabled = true;
+          try {
+            const found = (await api(`/api/search?q=${encodeURIComponent(q.value.trim())}`)).results;
+            if (!found.length) err.textContent = t('Nothing found. Try a shorter name.');
+            fill(hits, found.slice(0, 10).map((y) => {
+              const season = y.type === 'tv' ? h('input', { class: 'field', type: 'number', min: '1', max: '99', value: '1', inputmode: 'numeric', 'aria-label': t('Season') }) : null;
+              const b = h('button', { class: 'btn small', type: 'button', onclick: () => pick(y, season ? Number(season.value) || 1 : null, b) }, t('This is it'));
+              return h('li', { class: 'sugg' },
+                h('div', { class: 'sposter' }, y.poster ? img({ src: imgUrl(y.poster, 'w92'), alt: '', loading: 'lazy', decoding: 'async' }, () => h('span', { class: 'ph2' })) : h('span', { class: 'ph2' })),
+                h('div', { class: 'sinfo' }, h('b', {}, y.title), h('small', {}, [y.year, TYPE_LABEL[y.type]].filter(Boolean).join(' · '))),
+                h('div', { class: 'uact' }, season ? h('label', { class: 'seasonpick' }, t('Season'), season) : null, b));
+            }));
+          } catch (e2) {
+            err.textContent = e2.message;
+          }
+          go.disabled = false;
+        } }, q, go);
+        const panel = h('div', { hidden: true }, form, err, hits);
+        const more = h('button', { class: 'btn small', type: 'button', onclick: () => {
+          panel.hidden = !panel.hidden;
+          if (!panel.hidden && !hits.firstChild) form.requestSubmit();
+        } }, t('Choose title'));
+        choosers.set(x, [more, panel]);
+        return choosers.get(x);
+      };
       const of = (s) => r.items.filter((x) => x.status === s);
       const names = (x) => t('not in {names}', { names: x.missing.map((m) => m.name).join(', ') });
       const jf = r?.items.some((x) => x.missing?.some((m) => m.id === 'jellyfin'));
@@ -3433,12 +3484,17 @@
           h('p', { class: 'note' }, `${tn(r.total, '{n} folder checked', '{n} folders checked')}. ${r.items.length ? tn(r.items.length, '{n} needs attention.', '{n} need attention.') : t('Everything is in order.')}`),
           r.notes.map((n) => h('p', { class: 'note warn' }, n)),
           group(t('No video in it'), t('The folder is there, but there is no film or episode in it. Often a download that failed or was not moved properly.'), of('empty'), (x) => (x.arr_id ? null : x.type === 'movie' ? t('Radarr does not follow this one') : t('Sonarr does not follow this one'))),
-          group(t('A series between the films'), t('There are several episodes in this folder. Move it to your folder with series, with names such as S01E01, and scan your library again.'), of('series'), (x) => tn(x.episodes, '{n} episode', '{n} episodes')),
-          group(t('Missing on every server'), t('There is a video, but no server has it. Have the library scanned; if that does not help, check the name of the folder.'), of('missing').filter((x) => x.everywhere), names,
+          group(t('A series between the films'), t('There are several episodes in this folder. Choose the series to play them from here, or move the folder to your folder with series for Jellyfin, Plex and Kodi.'), of('series'), (x) => tn(x.episodes, '{n} episode', '{n} episodes')),
+          group(t('Missing on every server'), t('There is a video, but no server has it. Have the library scanned, or choose the title to play the file from here in VLC or Kodi.'), of('missing').filter((x) => x.everywhere), names,
             jf ? h('div', { class: 'uact' }, press(t('Have Jellyfin scan'), '/api/files/jellyfin-scan', {}, t('Jellyfin is scanning. Check again in a few minutes.'))) : null),
           group(t('Missing on some servers'), t('At least one server has it, but not all of them.'), of('missing').filter((x) => !x.everywhere), names),
           group(t('Not readable'), t('{app} is not allowed to look in this folder. Check the rights on your file server.'), of('unreadable'), (x) => x.code),
-        ] : null);
+        ] : null,
+        d.linked?.length ? h('details', { class: 'ownadd' },
+          h('summary', {}, `${t('Played from your file server')} (${d.linked.length})`),
+          h('ul', { class: 'ulist' }, d.linked.map((k) => h('li', { class: 'urow' }, h('div', { class: 'shead' },
+            h('div', { class: 'uname' }, h('div', { class: 'fname' }, h('b', {}, k.name)), h('small', {}, `→ ${k.tmdb_title || k.tmdb_id}${k.tmdb_year ? ` (${k.tmdb_year})` : ''} · ${TYPE_LABEL[k.type]}`)),
+            h('div', { class: 'uact' }, h('button', { class: 'btn small', type: 'button', onclick: () => loadFiles('/api/files/unlink', { id: k.id }) }, t('Undo')))))))) : null);
     }
 
     // The bar with submenus. Ordinary links, so they work with the arrows and OK on a TV and with Back in the browser.
@@ -4081,20 +4137,36 @@
 
   // IPTV: the title is at your provider. Playing goes through the app, so that your provider's login stays on the server.
   function iptvRow(x) {
-    const p = x.iptv;
+    return streamRow(x, x.iptv, {
+      name: 'IPTV', play: '/api/iptv/play', watch: '/api/iptv/watch',
+      body: (it) => ({ ext_id: it.ext_id, source_id: it.source_id }),
+      hint: (it, many) => [it.source, many ? it.name : null, many ? it.category : null],
+      noEpisode: t('The series is with your IPTV provider, but not this episode.'), nothing: t('Available from your IPTV provider.'),
+    });
+  }
+  // A folder of the file server that is linked to this title: the file itself, played as it is.
+  function filesRow(x) {
+    return streamRow(x, x.files, {
+      name: t('File server'), play: '/api/files/play', watch: '/api/files/watch',
+      body: (it) => ({ link_id: it.link_id, file: it.file }),
+      hint: (it) => [it.name, it.size >= 1e9 ? `${fmtNum(it.size / 1e9, { maximumFractionDigits: 1 })} GB` : `${Math.max(1, Math.round(it.size / 1e6))} MB`],
+      noEpisode: t('The series is on your file server, but this episode was not found.'), nothing: t('No video was found in the folder on your file server.'),
+    });
+  }
+  function streamRow(x, p, o) {
     if (!p) return null;
-    if (p.error) return sourceRow('IPTV', p.error);
+    if (p.error) return sourceRow(o.name, p.error);
     const playable = p.items.filter((it) => it.stream);
     if (!playable.length) {
-      return sourceRow('IPTV', x.type === 'tv' && x.target ? t('The series is with your IPTV provider, but not this episode.') : t('Available from your IPTV provider.'));
+      return sourceRow(o.name, x.type === 'tv' && x.target ? o.noEpisode : o.nothing);
     }
     const many = playable.length > 1;
     return playable.map((it) => {
-      const hint = [it.source, many ? it.name : null, many ? it.category : null].filter(Boolean).join(' · ') || null;
+      const hint = o.hint(it, many).filter(Boolean).join(' · ') || null;
       const absolute = new URL(it.stream, location.origin).href;
-      const watchBody = { type: x.type, tmdb_id: x.tmdb_id, ext_id: it.ext_id, source_id: it.source_id, ...(x.type === 'tv' && x.target ? { season: x.target.season, episode: x.target.episode } : {}) };
+      const watchBody = { type: x.type, tmdb_id: x.tmdb_id, ...o.body(it), ...(x.type === 'tv' && x.target ? { season: x.target.season, episode: x.target.episode } : {}) };
       // Playing it ourselves (in a player on this device): note that it is about to start, so that afterwards we can ask whether it was finished.
-      const noteWatch = () => { api('/api/iptv/watch', watchBody).then(() => iptvWatchCheck()).catch(() => {}); };
+      const noteWatch = () => { api(o.watch, watchBody).then(() => iptvWatchCheck()).catch(() => {}); };
       const buttons = [];
       // One button per Kodi (with one Kodi it is just "Play on the TV").
       for (const kd of p.kodis || []) {
@@ -4107,12 +4179,12 @@
             const body = { kodi: kd.id, ...watchBody };
             let r;
             try {
-              r = await playOnKodi('/api/iptv/play', body);
+              r = await playOnKodi(o.play, body);
             } catch (e) {
               // The subscription allows one stream at a time and another title is playing: ask first whether that one may be stopped.
               if (!e.data?.busy) throw e;
               if (!(await askYesNo({ title: t('IPTV is already in use'), text: e.message, yes: t('Stop it and play this'), no: t('Cancel') }))) return;
-              r = await playOnKodi('/api/iptv/play', { ...body, takeover: true });
+              r = await playOnKodi(o.play, { ...body, takeover: true });
             }
             toast(multi ? t('{label} is playing on {name} (Kodi)', { label: r.label, name: kd.name }) : t('{label} is playing on the TV (Kodi)', { label: r.label }));
             iptvWatchCheck(); // from now on we look at when it stops
@@ -4135,14 +4207,14 @@
       } }, t('Play on this device')));
       else here.push(h('a', { class: 'btn', href: absolute, target: '_blank', rel: 'noopener noreferrer', onclick: noteWatch, title: t('Open the stream on this device or in a player you have there') }, t('Open stream here')));
       // VLC tells the app where it stopped, so afterwards nothing needs to be asked. It also starts where you left off.
-      if (vlcOk()) here.push(h('button', { class: 'btn', type: 'button', title: t('Play in VLC on this device. {app} then knows where you stopped.'), onclick: () => playInVlc(x, absolute, watchBody, p.resume_ms) }, t('Play in VLC')));
+      if (vlcOk()) here.push(h('button', { class: 'btn', type: 'button', title: t('Play in VLC on this device. {app} then knows where you stopped.'), onclick: () => playInVlc(x, absolute, watchBody, p.resume_ms, o.watch) }, t('Play in VLC')));
       // An iPhone or iPad cannot play every format in the browser (no MKV): there VLC and Infuse take over.
       if (!APP && window.Players?.isIos()) {
         for (const p of window.Players.links(absolute)) {
           here.push(h('a', { class: 'btn', href: p.href, onclick: noteWatch, title: t('Opens the stream in {name}. You need that app on your iPhone or iPad.', { name: p.name }) }, t('Open in {name}', { name: p.name })));
         }
       }
-      return sourceRow('IPTV', hint, playGroup('tv', manyKodis() ? null : (p.kodis || [])[0]?.id, ...buttons), playGroup('here', null, ...here));
+      return sourceRow(o.name, hint, playGroup('tv', manyKodis() ? null : (p.kodis || [])[0]?.id, ...buttons), playGroup('here', null, ...here));
     });
   }
 
@@ -4317,7 +4389,7 @@
     // What is still coming in is already there as a line, so that the rest does not shift when something is added.
     const wait = (part, name) => (x.pending?.has(part) ? sourceRow(name, t('One moment…')) : null);
     const kodiRows = KODI_IDS.map((id) => wait(id, kodiLabel(id)) || kodiRow(x, id));
-    const rows = [wait('plex', 'Plex') || plexRow(x), wait('jellyfin', 'Jellyfin') || jellyfinRow(x), ...kodiRows, wait('iptv', 'IPTV') || iptvRow(x)].flat().filter(Boolean);
+    const rows = [wait('plex', 'Plex') || plexRow(x), wait('jellyfin', 'Jellyfin') || jellyfinRow(x), ...kodiRows, wait('files', t('File server')) || filesRow(x), wait('iptv', 'IPTV') || iptvRow(x)].flat().filter(Boolean);
     const stream = streamingRows(x);
     return h('div', { class: 'wpanel' },
       h('div', { class: 'whead' },
@@ -4721,6 +4793,7 @@
     if (st.in_plex) pills.push(h('span', { class: 'pill plex' }, t('In Plex')));
     if (st.in_jellyfin) pills.push(h('span', { class: 'pill jf' }, t('In Jellyfin')));
     if (st.in_kodi) pills.push(h('span', { class: 'pill kodi' }, t('In Kodi')));
+    if (st.in_files) pills.push(h('span', { class: 'pill files' }, t('On your file server')));
     if (d.in_iptv) pills.push(h('span', { class: 'pill iptv' }, t('In IPTV')));
     if (st.arr) {
       const got = st.arr.has_file || st.arr.file_count > 0;
@@ -5064,11 +5137,11 @@
   // in Kodi) it is watched, otherwise the point where you stopped is kept. What was started is noted in this browser or app, so that it also
   // works when the app was closed in between (Android may do that while VLC is open). If VLC says nothing, the question afterwards follows.
   const VLC_KEY = `${i18n.slug}.vlc`;
-  async function playInVlc(x, absolute, watchBody, resumeMs) {
+  async function playInVlc(x, absolute, watchBody, resumeMs, watchPath) {
     if (!dataOk(t('the stream'))) return;
     let w = null;
     try {
-      w = await api('/api/iptv/watch', watchBody); // noted first: that is what the question afterwards (if VLC says nothing) is based on
+      w = await api(watchPath, watchBody); // noted first: that is what the question afterwards (if VLC says nothing) is based on
     } catch { /* playing still works, only the question afterwards is missing */ }
     const note = { type: x.type, tmdb_id: x.tmdb_id, label: w?.label || x.title, watch: w?.id || null, at: Date.now(), ...(x.type === 'tv' && x.target ? { season: x.target.season, episode: x.target.episode } : {}) };
     store.set(VLC_KEY, JSON.stringify(note));

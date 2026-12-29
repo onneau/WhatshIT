@@ -27,6 +27,7 @@ function inner(u) {
     EXISTS(SELECT 1 FROM library l WHERE l.type = t.type AND l.tmdb_id = t.tmdb_id AND l.source = 'plex') AS in_plex,
     EXISTS(SELECT 1 FROM library l WHERE l.type = t.type AND l.tmdb_id = t.tmdb_id AND l.source = 'jellyfin') AS in_jellyfin,
     EXISTS(SELECT 1 FROM library l WHERE l.type = t.type AND l.tmdb_id = t.tmdb_id AND l.source IN (${KODI_IDS.map((k) => `'${k}'`).join(', ')})) AS in_kodi,
+    EXISTS(SELECT 1 FROM library l WHERE l.type = t.type AND l.tmdb_id = t.tmdb_id AND l.source = 'files') AS in_files,
     a.arr_id, a.monitored AS arr_monitored, a.has_file, a.file_count,
     wl.added_at AS watchlist_at,
     (SELECT MIN(l.added_at) FROM library l WHERE l.type = t.type AND l.tmdb_id = t.tmdb_id) AS added_at
@@ -41,7 +42,7 @@ function middle(u) {
     CASE WHEN type = 'movie' THEN CASE WHEN watched_count > 0 THEN 'seen' WHEN resume_ms IS NOT NULL THEN 'partial' ELSE 'unseen' END
          ELSE CASE WHEN COALESCE(total_episodes, 0) > 0 AND watched_count >= total_episodes THEN 'seen'
                    WHEN watched_count > 0 OR resume_ms IS NOT NULL THEN 'partial' ELSE 'unseen' END END AS status,
-    CASE WHEN arr_id IS NOT NULL AND NOT in_plex AND NOT in_jellyfin AND NOT in_kodi
+    CASE WHEN arr_id IS NOT NULL AND NOT in_plex AND NOT in_jellyfin AND NOT in_kodi AND NOT in_files
               AND COALESCE(has_file, 0) = 0 AND COALESCE(file_count, 0) = 0 THEN 1 ELSE 0 END AS wanted,
     NULLIF(MAX(COALESCE(last_watched, 0), COALESCE(resume_at, 0)), 0) AS activity
   FROM (${inner(u)})`;
@@ -54,7 +55,7 @@ function middle(u) {
 const ON_LIST = `CASE WHEN watchlist_at IS NOT NULL AND NOT (status = 'seen' AND COALESCE(last_watched, 0) >= watchlist_at) THEN 1 ELSE 0 END`;
 
 // Owned: in Plex, Jellyfin or Kodi, or Radarr/Sonarr has the file ("wanted" holds what is requested but not in yet).
-const OWNED = '(in_plex OR in_jellyfin OR in_kodi OR (arr_id IS NOT NULL AND wanted = 0))';
+const OWNED = '(in_plex OR in_jellyfin OR in_kodi OR in_files OR (arr_id IS NOT NULL AND wanted = 0))';
 
 function outer(u) {
   return `SELECT *, ${ON_LIST} AS on_list, CASE WHEN ${OWNED} THEN 1 ELSE 0 END AS owned FROM (${middle(u)})`;
@@ -93,6 +94,7 @@ function toItem(r) {
       in_plex: !!r.in_plex,
       in_jellyfin: !!r.in_jellyfin,
       in_kodi: !!r.in_kodi,
+      in_files: !!r.in_files,
       arr: r.arr_id != null
         ? { id: r.arr_id, monitored: !!r.arr_monitored, has_file: !!r.has_file, file_count: r.file_count }
         : null,
@@ -166,6 +168,7 @@ export function createQueries(db) {
       in_plex: inPlex,
       in_jellyfin: inJellyfin,
       in_kodi: inKodi,
+      in_files: sources.includes('files'),
       arr,
       wanted: !!arr && !hasMedia,
       watchlist: onList,
@@ -190,7 +193,7 @@ export function createQueries(db) {
       where.push("title LIKE ? ESCAPE '\\'");
       params.push(`%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
     }
-    if (['plex', 'jellyfin', 'kodi'].includes(source)) where.push(`in_${source}`);
+    if (['plex', 'jellyfin', 'kodi', 'files'].includes(source)) where.push(`in_${source}`);
     // Requested = at Radarr or Sonarr and not in yet. Those have a list of their own (list=wanted) and are not in the library.
     // status=wanted keeps working.
     const lid = Number.isInteger(Number(listId)) && Number(listId) > 0 ? Number(listId) : null;

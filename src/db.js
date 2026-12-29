@@ -301,6 +301,16 @@ CREATE TABLE IF NOT EXISTS library_unlinked (
   added_at INTEGER,
   PRIMARY KEY (source, type, ext_id)
 );
+-- A folder (or loose file) of the file server that belongs to a title (3.21.0), see files.js. season: for files with only an episode number.
+CREATE TABLE IF NOT EXISTS file_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT NOT NULL UNIQUE,
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  season INTEGER NOT NULL DEFAULT 1,
+  title TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS library_links (
   type TEXT NOT NULL,
   name TEXT NOT NULL,

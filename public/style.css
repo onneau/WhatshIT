@@ -266,6 +266,7 @@ select.who { padding: 0 10px; line-height: normal; cursor: pointer; }
 .src .plex { background: var(--plex); }
 .src .jf { background: var(--jf); }
 .src .kodi { background: var(--kodi); }
+.src .files { background: var(--soft); }
 .src .arr { background: var(--arr); }
 .tag {
   position: absolute; top: 6px; right: 6px;
@@ -343,6 +344,7 @@ select.who { padding: 0 10px; line-height: normal; cursor: pointer; }
 .pill.plex::before { background: var(--plex); }
 .pill.jf::before { background: var(--jf); }
 .pill.kodi::before { background: var(--kodi); }
+.pill.files::before { background: var(--soft); }
 .pill.iptv::before { background: var(--iptv); }
 .pill.arr::before { background: var(--arr); }
 .pill.wanted::before { background: var(--sky); }
@@ -620,6 +622,8 @@ html:not(.tv) .cwrap.hasx .tag.wanted, html:not(.tv) .cwrap.hasx .tag.dim { top:
 .ownadd[open] > summary { margin-bottom: 8px; }
 .ownadd > .svcs { margin-top: 8px; }
 .fname { overflow-wrap: anywhere; }
+.seasonpick { display: inline-flex; align-items: center; gap: 6px; color: var(--soft); font: 600 13px/1.2 var(--body); }
+.seasonpick .field { width: 72px; }
 .missform { display: flex; gap: 8px; margin-top: 10px; }
 .missform[hidden] { display: none; }
 .missform .field { flex: 1 1 auto; min-width: 0; }

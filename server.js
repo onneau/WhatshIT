@@ -78,10 +78,26 @@ const jellyfin = createJellyfin(cfg.jellyfin);
 // Every Kodi has its own connection ('kodi', 'kodi2', ...); an unused one has no address and is never called.
 const kodis = Object.fromEntries(KODI_IDS.map((id) => [id, createKodi(cfg[id])]));
 const iptv = createIptv({ db, conf: cfg.iptv, enabled, log });
+// The folders of the file server: checking them, and playing what no server has.
+const files = createFiles({
+  db,
+  cfg,
+  tmdb,
+  log,
+  servers: () => [
+    enabled.plex && { id: 'plex', name: 'Plex', read: () => plex.fetchLibrary() },
+    enabled.jellyfin && { id: 'jellyfin', name: 'Jellyfin', read: () => jellyfin.fetchLibrary() },
+    ...kodiIds().map((id) => ({ id, name: kodiName(id), read: () => kodis[id].fetchLibrary() })),
+  ].filter(Boolean),
+  arrs: () => [
+    enabled.radarr && { type: 'movie', name: 'Radarr', read: () => arr.listMovies() },
+    enabled.sonarr && { type: 'tv', name: 'Sonarr', read: () => arr.listSeries() },
+  ].filter(Boolean),
+});
 // Afterwards: was it watched to the end? (Only for testing: waiting times in milliseconds.)
 const WATCH_TEST_MS = Number(process.env.IPTV_WATCH_TEST_MS) || 0;
 const iptvWatch = createIptvWatch({
-  iptv,
+  iptv: { activity: (src, kind, id) => (src === 'files' ? files : iptv).activity(src, kind, id) },
   // Played to the end: it is Watched, no question needed (watch is made a little further on; this runs long after that).
   finish: (userId, it) => watch.set({ userId, type: it.type, id: it.tmdb_id, season: it.season ?? null, episode: it.episode ?? null, watched: true }),
   ...(WATCH_TEST_MS
@@ -120,7 +136,7 @@ const pullTitle = async (user, type, id) => {
   await userSync.run(user, undefined, { title: { type, id } });
   writeback.flush({ userId: user.id }).catch(() => {});
 };
-const sources = createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, iptvWatch, users, streamlinks, pull: pullTitle, log, deadlines: process.env.WATCH_DEADLINE_MS ? Object.fromEntries(PARTS.map((n) => [n, Number(process.env.WATCH_DEADLINE_MS)])) : undefined }); // (the variable is only for the tests)
+const sources = createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, files, iptvWatch, users, streamlinks, pull: pullTitle, log, deadlines: process.env.WATCH_DEADLINE_MS ? Object.fromEntries(PARTS.map((n) => [n, Number(process.env.WATCH_DEADLINE_MS)])) : undefined }); // (the variable is only for the tests)
 const unlinked = createUnlinked({ db, tmdb });
 const sync = createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, unlinked, log, scheduleTickMs: Number(process.env.IPTV_SCHEDULE_TICK_MS) || 60e3 });
 
@@ -210,6 +226,7 @@ route('GET', /^\/api\/config$/, async () => ({
   images: cfg.tmdb.images,
   language: cfg.tmdb.language,
   regions: REGIONS,
+  has_files: files.any(), // a title of the file server: then the library gets it as a source to filter on
   trusted_header: !!cfg.trustedUserHeader,
 }));
 
@@ -657,24 +674,37 @@ route('POST', /^\/api\/unlinked\/undo$/, async ({ body }) => {
 
 /* ---- checking the folders of the file server ---- */
 
-const files = createFiles({
-  cfg,
-  log,
-  servers: () => [
-    enabled.plex && { id: 'plex', name: 'Plex', read: () => plex.fetchLibrary() },
-    enabled.jellyfin && { id: 'jellyfin', name: 'Jellyfin', read: () => jellyfin.fetchLibrary() },
-    ...kodiIds().map((id) => ({ id, name: kodiName(id), read: () => kodis[id].fetchLibrary() })),
-  ].filter(Boolean),
-  arrs: () => [
-    enabled.radarr && { type: 'movie', name: 'Radarr', read: () => arr.listMovies() },
-    enabled.sonarr && { type: 'tv', name: 'Sonarr', read: () => arr.listSeries() },
-  ].filter(Boolean),
-});
 route('GET', /^\/api\/files$/, async () => files.view(), { access: 'admin' });
 route('POST', /^\/api\/files\/check$/, async () => {
   files.start();
   return files.view();
 }, { access: 'admin' });
+route('POST', /^\/api\/files\/link$/, async ({ body }) => {
+  const { type, id } = ref(body.type, body.tmdb_id);
+  const season = optInt(body.season);
+  if (season > 99) throw httpError(400, t('Invalid request'));
+  const title = await files.link(String(body.path || ''), type, id, season);
+  return { ...await files.view(), title };
+}, { access: 'admin' });
+route('POST', /^\/api\/files\/unlink$/, async ({ body }) => {
+  files.unlink(body?.id);
+  return files.view();
+}, { access: 'admin' });
+// Playing a file of the file server: on Kodi, or in a player on this device (watch: "I am about to play this").
+const fileArgs = (body) => {
+  const { type, id } = ref(body.type, body.tmdb_id);
+  const season = optInt(body.season);
+  const episode = optInt(body.episode);
+  if (!!season !== !!episode) throw httpError(400, t('Give season and episode together'));
+  return [type, id, Number(body.link_id), String(body.file ?? ''), season ? { season, episode } : null];
+};
+route('POST', /^\/api\/files\/play$/, async ({ body, user, req }) => {
+  const args = fileArgs(body);
+  const out = await kodiPlay(t('File playing via Kodi on the TV'), body, () => sources.playFileOnKodi(user, ...args, originOf(req), kodiOf(body)));
+  watchAfterStop(body);
+  return out;
+});
+route('POST', /^\/api\/files\/watch$/, async ({ body, user }) => sources.watchFile(user, ...fileArgs(body)));
 route('POST', /^\/api\/files\/search$/, async ({ body }) => {
   const id = files.arrIdOf(body?.type, body?.name);
   if (!id) throw httpError(404, t('Radarr or Sonarr does not follow this title'));
@@ -706,7 +736,7 @@ const DISCOVER_MIN_SHOWN = 12; // a response tries to give at least this many ti
 
 // Handled: the user or the household has already done something with it, so it no longer needs to be discovered.
 const isProcessed = (s) => s.status !== 'unseen' || s.wanted || s.watchlist || s.lists > 0
-  || s.in_plex || s.in_jellyfin || s.in_kodi || !!s.arr;
+  || s.in_plex || s.in_jellyfin || s.in_kodi || s.in_files || !!s.arr;
 
 route('GET', /^\/api\/discover$/, async ({ query, user }) => {
   if (query.get('kind') === 'dismissed') {
@@ -1505,6 +1535,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return void res.writeHead(405).end();
     if (url.pathname.startsWith('/logos/')) return serveLogo(req, res, url.pathname);
     if (url.pathname.startsWith('/iptv/')) return serveIptv(req, res, url);
+    if (url.pathname.startsWith('/files/')) return void files.stream(req, res, url).catch(() => res.destroy());
     // The page of a list that someone shared with a link: the same page for every link, it fetches the list itself (public/share.js).
     if (/^\/s\/[\w-]{1,100}\/?$/.test(url.pathname)) {
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');

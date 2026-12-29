@@ -1700,6 +1700,10 @@ try {
     put(`${M}/Lost Film (2001)/BDMV/STREAM/00001.m2ts`);
     put(`${M}/@eaDir/x.mkv`);
     put('data/media/tv/Empty Show (2020)/tvshow.nfo');
+    const bytes = Buffer.from(Array.from({ length: 5000 }, (_, i) => i % 251));
+    fs.writeFileSync(path.join(root, M, 'Lost Film (2001)/BDMV/STREAM/00001.m2ts'), bytes);
+    fs.writeFileSync(path.join(root, 'secret.mkv'), 'secret');
+    fs.symlinkSync(path.join(root, 'secret.mkv'), path.join(root, M, 'Lost Film (2001)/link.mkv'));
     const S = mocks.state;
     const before = S.radarrMovies;
     S.radarrMovies = [...before, { id: 77, tmdbId: 5150, title: 'Wild Delta', year: 2013, path: '/films/Wild Delta (2013)', monitored: true, hasFile: false }];
@@ -1730,6 +1734,56 @@ try {
       assert.equal((await b.post('/api/files/search', { type: 'movie', name: 'Lost Film (2001)' })).status, 404);
       assert.equal((await b.post('/api/files/jellyfin-scan', {})).status, 200);
       assert.equal(S.jfScans, 1);
+
+      // Linking a folder to a title: a film, and a series between the films (to a series, season 2).
+      const lost = by('Lost').path;
+      assert.equal((await b.post('/api/files/link', { path: root, type: 'movie', tmdb_id: 155 })).status, 404, 'only a folder from the check');
+      v = (await b.post('/api/files/link', { path: lost, type: 'movie', tmdb_id: 155 })).data;
+      assert.equal(v.title, 'The Dark Knight');
+      assert.deepEqual(v.linked.map((k) => [k.name, k.tmdb_title]), [['Lost Film (2001)', 'The Dark Knight']]);
+      v = (await b.post('/api/files/link', { path: by('Clowns').path, type: 'tv', tmdb_id: 1399, season: 2 })).data;
+      assert.deepEqual(v.result.items.map((x) => x.status), ['empty', 'empty']);
+      const lib = (await b.get('/api/library?source=files&limit=50')).data.items;
+      assert.deepEqual(lib.map((i) => [i.tmdb_id, i.state.in_files, i.state.wanted]).sort(), [[1399, true, false], [155, true, false]]);
+
+      // Watch: the file itself, with a signed address that supports seeking.
+      const src = (await b.get('/api/sources/movie/155')).data.files;
+      const item = src.items.find((x) => x.name === '00001.m2ts');
+      const at = async (p, h = {}, method = 'GET') => fetch(b.base + p, { headers: h, method });
+      let r = await at(item.stream);
+      assert.deepEqual([r.status, r.headers.get('accept-ranges'), r.headers.get('content-type')], [200, 'bytes', 'video/mp2t']);
+      assert.ok(Buffer.from(await r.arrayBuffer()).equals(bytes));
+      r = await at(item.stream, { Range: 'bytes=100-199' });
+      assert.deepEqual([r.status, r.headers.get('content-range')], [206, 'bytes 100-199/5000']);
+      assert.ok(Buffer.from(await r.arrayBuffer()).equals(bytes.subarray(100, 200)));
+      r = await at(item.stream, { Range: 'bytes=-10' });
+      assert.ok(Buffer.from(await r.arrayBuffer()).equals(bytes.subarray(4990)));
+      r = await at(item.stream, { Range: 'bytes=9000-' });
+      assert.equal(r.status, 416);
+      r = await at(item.stream, {}, 'HEAD');
+      assert.deepEqual([r.status, r.headers.get('content-length')], [200, '5000']);
+      assert.equal((await at(item.stream.replace(/t=./, 't=x'))).status, 404, 'a wrong signature');
+      assert.equal((await at(item.stream.replace(/e=\d+/, 'e=1'))).status, 404, 'expired');
+      const leak = src.items.find((x) => x.name === 'link.mkv');
+      if (leak) assert.equal((await at(leak.stream)).status, 404, 'a symbolic link out of the folder is not served');
+
+      const ep = (await b.get('/api/sources/tv/1399?season=2&episode=1&part=files')).data.files;
+      assert.deepEqual(ep.items.map((x) => x.name), ['Clowns aflevering 1.mp4']);
+      assert.deepEqual((await b.get('/api/sources/tv/1399?season=1&episode=1&part=files')).data.files.items, []);
+      r = await b.post('/api/files/watch', { type: 'tv', tmdb_id: 1399, season: 2, episode: 1, link_id: ep.items[0].link_id, file: ep.items[0].file });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.match(r.data.label, /S02E01$/);
+      assert.equal((await b.post('/api/files/watch', { type: 'movie', tmdb_id: 155, link_id: item.link_id, file: '../../../../secret.mkv' })).status, 404);
+
+      // The check leaves a linked folder alone; a folder that is gone loses its link; undoing takes the title out of the library.
+      fs.rmSync(path.join(root, M, 'Clowns (1994)'), { recursive: true });
+      v = await check();
+      assert.match(v.result.notes.join(' '), /"Clowns \(1994\)" is no longer there/);
+      assert.deepEqual([v.linked.length, v.result.items.map((x) => x.status)], [1, ['empty', 'empty']]);
+      v = (await b.post('/api/files/unlink', { id: v.linked[0].id })).data;
+      assert.equal(v.linked.length, 0);
+      assert.equal((await b.get('/api/library?source=files')).data.total, 0);
+      assert.equal((await at(item.stream)).status, 404, 'an address of a link that is gone no longer works');
 
       assert.equal((await b.put('/api/server-settings', { values: { MEDIA_MOVIES_DIR: 'movies' } })).status, 400);
       assert.equal((await b.put('/api/server-settings', { values: { MEDIA_MOVIES_DIR: '/does/not/exist' } })).status, 200);
@@ -5603,7 +5657,7 @@ try {
       const onno = b.as((await b.get('/api/users')).data.users[0].id);
       const dropParts = ({ parts, pending, ...rest }) => rest;
       // The stream links are signed with an expiry time in whole seconds; two requests shortly after each other may differ in it.
-      const norm = (o) => JSON.parse(JSON.stringify({ plex: null, jellyfin: null, kodi: null, kodi2: null, kodi3: null, kodi4: null, kodi5: null, kodi6: null, iptv: null, ...o }).replace(/([?&])e=\d+&t=[0-9a-f]+/g, '$1e=_&t=_'));
+      const norm = (o) => JSON.parse(JSON.stringify({ plex: null, jellyfin: null, kodi: null, kodi2: null, kodi3: null, kodi4: null, kodi5: null, kodi6: null, files: null, iptv: null, ...o }).replace(/([?&])e=\d+&t=[0-9a-f]+/g, '$1e=_&t=_'));
 
       // The parts together are exactly the whole answer, for a movie, the next episode and a chosen episode.
       for (const q of ['movie/603', 'tv/1399', 'tv/1399?season=1&episode=3', 'movie/155']) {

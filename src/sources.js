@@ -13,7 +13,7 @@ import { t, fmtNum } from './i18n.js';
 const MIN = 60e3;
 const TOO_SLOW = Symbol(t('too slow'));
 // With a capital: the Kodi user name may be "kodi", and the log hides such words.
-const SHOWN = { plex: 'Plex', jellyfin: 'Jellyfin', iptv: 'IPTV', links: 'Streaming-links' };
+const SHOWN = { get files() { return t('File server'); }, plex: 'Plex', jellyfin: 'Jellyfin', iptv: 'IPTV', links: 'Streaming-links' };
 const shown = (part) => (isKodi(part) ? kodiName(part) : SHOWN[part]);
 
 // Known streaming apps. "packages" are Android package names that we try; the app also looks by itself for an installed app with the same
@@ -76,13 +76,13 @@ function memo(ttl) {
 
 // How long Watch waits for a part. A server that does not answer (Kodi on a TV that is off, a slow provider) no longer holds up the rest:
 // after that there is a message, and the request finishes in the background.
-export const DEADLINE = { plex: 8000, jellyfin: 8000, ...Object.fromEntries(KODI_IDS.map((id) => [id, 6000])), iptv: 12000, links: 7000 };
-export const PARTS = ['plex', 'jellyfin', ...KODI_IDS, 'iptv', 'links'];
+export const DEADLINE = { plex: 8000, jellyfin: 8000, ...Object.fromEntries(KODI_IDS.map((id) => [id, 6000])), files: 8000, iptv: 12000, links: 7000 };
+export const PARTS = ['plex', 'jellyfin', ...KODI_IDS, 'files', 'iptv', 'links'];
 
 // How long we wait for the other Kodi's to tell where they are before playing on one of them.
 const PULL_MS = 4000;
 
-export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, iptvWatch = { start() {}, done() {} }, users, streamlinks, pull = async () => {}, log = NO_LOG, deadlines = DEADLINE }) {
+export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, files, iptvWatch = { start() {}, done() {} }, users, streamlinks, pull = async () => {}, log = NO_LOG, deadlines = DEADLINE }) {
   const extOf = db.prepare('SELECT ext_id FROM library WHERE type = ? AND tmdb_id = ? AND source = ?');
   const atHome = db.prepare('SELECT 1 FROM library WHERE type = ? AND tmdb_id = ? LIMIT 1');
   const lastSeen = db.prepare(
@@ -277,6 +277,31 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
     } catch (e) {
       return { error: t('The IPTV provider is unreachable ({v1})', { v1: e.status ? e.message : t('no response') }) };
     }
+  }
+
+  /* ---- a folder of the file server, linked to this title (files.js) ---- */
+
+  async function filesSource({ user, type, id, target, resumeMs = 0 }) {
+    if (!files.hasTitle(type, id)) return null;
+    const mayKodi = user.role === 'admin' || !!user.can_kodi;
+    try {
+      const items = (await files.find(type, id, target)).map(({ key, ...x }) => x);
+      return { items, kodis: mayKodi ? kodiList() : [], resume_ms: resumeMs > 0 ? Math.round(resumeMs) : 0 };
+    } catch (e) {
+      return { error: t('The file server cannot be read ({message})', { message: e.code || e.message }) };
+    }
+  }
+  // What the website asks to play must be one of the files that belong to this title.
+  async function filePlan(user, type, id, linkId, file, wanted) {
+    const d = await tmdb.details(type, id);
+    const target = type === 'tv' ? wanted || await nextUp(user, id, d, queries.getState(user.id, type, id, d.total_episodes)) : null;
+    const hit = (await files.find(type, id, target)).find((x) => x.link_id === linkId && x.file === file);
+    if (!hit) throw httpError(404, t('The file is not there (any more)'));
+    const runtime = target ? await tmdb.seasonEpisodes(id, target.season).then((l) => l.find((e) => e.episode_number === target.episode)?.runtime).catch(() => null) : null;
+    return {
+      src: { id: 'files' }, playing: ['file', hit.key], path: hit.stream, type, id, season: target?.season ?? null, episode: target?.episode ?? null,
+      label: target ? `${d.title} ${ref(type, target.season, target.episode)}` : d.title, runtime: runtime || d.runtime || null,
+    };
   }
 
   // Why Kodi did not want to play, in plain words.
@@ -570,6 +595,25 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
       return { ok: true, label, kodi: kodiName(kodiId) };
     },
 
+    // The same for a file of the file server.
+    async playFileOnKodi(user, type, id, linkId, file, wanted, origin, kodiId) {
+      kodiId = pickKodi(kodiId);
+      if (!(user.role === 'admin' || user.can_kodi)) throw httpError(403, t('You may not watch via Kodi. Ask the admin.'));
+      const plan = await filePlan(user, type, id, linkId, file, wanted);
+      const watching = iptvWatch.start(user.id, plan);
+      try {
+        await kodis[kodiId].playFile(`${origin}${plan.path}`);
+      } catch (e) {
+        iptvWatch.done(user.id, watching);
+        throw kodiError(e, kodiId);
+      }
+      return { ok: true, label: plan.label, kodi: kodiName(kodiId) };
+    },
+    async watchFile(user, type, id, linkId, file, wanted) {
+      const plan = await filePlan(user, type, id, linkId, file, wanted);
+      return { ok: true, label: plan.label, id: iptvWatch.start(user.id, plan) };
+    },
+
     // The website is about to play an IPTV stream itself (in a player on this device): note what is being watched, so that afterwards
     // it can ask whether it was watched to the end.
     async watchIptv(user, type, id, extId, wanted, sourceId = 0) {
@@ -658,6 +702,7 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
         jellyfin: () => ({ error: t('Jellyfin is not responding. Try again in a moment.') }),
         iptv: () => ({ error: t('The IPTV provider is not responding. Try again in a moment.') }),
       };
+      tooSlow.files = () => ({ error: t('The file server is not responding. Try again in a moment.') });
       const kodiTooSlow = (kodiId) => () => {
         const error = t('{name} is not responding', { name: kodiName(kodiId) });
         noteKodiDown(kodiId, error);
@@ -670,6 +715,7 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
           const k = await run(kodiId, () => kodiSource({ kodiId, user, type, id, target }), kodiTooSlow(kodiId));
           return { [kodiId]: k && { ...k, position_ms: k.resumes ? resumeMs : 0 } };
         }])),
+        files: async () => ({ files: await run('files', () => filesSource({ user, type, id, target, resumeMs }), tooSlow.files) }),
         iptv: async () => ({ iptv: await run('iptv', () => iptvSource({ user, type, id, d, target, resumeMs }), tooSlow.iptv) }),
         links: async () => {
           const links = await run('links', () => attachLinks(rows, { type, id, target, seasons: realSeasons(d).map((x) => x.number), episodes: epList, d }), () => ({
@@ -687,6 +733,7 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
         plex: enabled.plex && !!showRef('plex'),
         jellyfin: enabled.jellyfin && !!showRef('jellyfin'),
         ...Object.fromEntries(KODI_IDS.map((kodiId) => [kodiId, kodiOn(kodiId) && !!showRef(kodiId) && (user.role === 'admin' || !!user.can_kodi)])),
+        files: files.hasTitle(type, id),
         iptv: (() => { // a lookup in the provider's list, not a request to the provider itself
           const srcs = iptv.sourcesFor(user);
           return srcs.length > 0 && iptv.find(srcs, type, id, d).length > 0;
@@ -703,7 +750,7 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
         return relevant[part] || part === 'links' ? jobs[part]() : { [part]: null };
       }
       const got = await Promise.all(PARTS.map((n) => jobs[n]()));
-      return { ...head, plex: null, jellyfin: null, ...Object.fromEntries(KODI_IDS.map((k) => [k, null])), iptv: null, streaming: rows, links: { enabled: !!enabled.streamlinks, note: null }, ...Object.assign({}, ...got) };
+      return { ...head, plex: null, jellyfin: null, ...Object.fromEntries(KODI_IDS.map((k) => [k, null])), files: null, iptv: null, streaming: rows, links: { enabled: !!enabled.streamlinks, note: null }, ...Object.assign({}, ...got) };
     },
   };
 }
