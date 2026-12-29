@@ -1642,6 +1642,51 @@ try {
     await b.stop();
   });
 
+  await step('titles without a number: found by name and year, otherwise listed for the administrator, who links them', async () => {
+    const S = mocks.state;
+    S.jfNoIds = 1;
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb, JELLYFIN_URL: mocks.urls.jellyfin, JELLYFIN_API_KEY: KEYS.jellyfin, JELLYFIN_USER: 'onno' });
+    try {
+      const run = async () => {
+        await b.post('/api/sync', {});
+        let s;
+        do {
+          await new Promise((r) => setTimeout(r, 100));
+          s = (await b.get('/api/sync')).data;
+        } while (s.running);
+        return s;
+      };
+      const films = async () => (await b.get('/api/library?limit=100')).data.items.filter((i) => i.type === 'movie').map((i) => i.tmdb_id);
+      let s = await run();
+      assert.match(s.sources.jellyfin.message, /4 of 5 titles linked, 1 without TMDB link skipped \("Holiday\.Film\.1994\.1080p\.BluRay"\)/);
+      assert.ok((await films()).includes(5150), 'the same name and year: linked by itself');
+      // The series with the same name is not at home; seen from the series, the film is.
+      assert.equal((await b.get('/api/sources/tv/5151?season=1&episode=1&part=links')).data.links.other.at_home, true);
+
+      let v = (await b.get('/api/unlinked')).data;
+      assert.deepEqual(v, { items: [{ type: 'movie', name: 'holiday film', year: 1994, title: 'Holiday.Film', sources: ['Jellyfin'] }], linked: [] });
+      const key = { type: 'movie', name: 'holiday film', year: 1994 };
+      assert.equal((await b.post('/api/unlinked/link', { ...key, tmdb_id: 'x' })).status, 400);
+      assert.equal((await b.post('/api/unlinked/link', { ...key, name: 'other', tmdb_id: 155 })).status, 404);
+      v = (await b.post('/api/unlinked/link', { ...key, tmdb_id: 155 })).data;
+      assert.deepEqual([v.items, v.linked.map((x) => [x.title, x.tmdb_id, x.tmdb_title]), v.title.title], [[], [['Holiday.Film', 155, 'The Dark Knight']], 'The Dark Knight']);
+      assert.ok((await films()).includes(155), 'in the library right away');
+      s = await run();
+      assert.match(s.sources.jellyfin.message, /5 of 5 titles linked/);
+      assert.ok((await films()).includes(155), 'and it stays');
+
+      v = (await b.post('/api/unlinked/undo', key)).data;
+      assert.equal(v.linked.length, 0);
+      await run();
+      assert.ok(!(await films()).includes(155));
+      assert.equal((await b.get('/api/unlinked')).data.items.length, 1);
+      assert.equal((await b.anon.get('/api/unlinked')).status, 401);
+    } finally {
+      S.jfNoIds = 0;
+      await b.stop();
+    }
+  });
+
   await step('Dutch services: known by name and app, and offered to search yourself without what the lists already gave', async () => {
     const b = await startApp({ TMDB_API_KEY: KEYS.tmdb });
     const at = async (p) => (await b.get(`/api/sources/${p}`)).data.search_at;
@@ -1664,7 +1709,7 @@ try {
 
   await step('nothing found: the same title as the other kind (a film that is offered as a series) is looked at by itself', async () => {
     const rowOf = (list, region) => list.find((r) => r.region === region);
-    const series = { type: 'tv', tmdb_id: 5151, title: 'Wild Delta', year: 2014 };
+    const series = { type: 'tv', tmdb_id: 5151, title: 'Wild Delta', year: 2014, at_home: false };
 
     // Without a key: what TMDB knows about the series, marked as such.
     let b = await startApp({ TMDB_API_KEY: KEYS.tmdb, STREAMLINKS_BASE_URL: mocks.urls.streamlinks });

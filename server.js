@@ -3,6 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createUnlinked } from './src/unlinked.js';
 import { cfg, enabled, REGIONS, KODI_IDS, isKodi, kodiOn, kodiIds, kodiList, kodiName } from './src/config.js';
 import { openDb } from './src/db.js';
 import { httpError } from './src/http.js';
@@ -119,7 +120,8 @@ const pullTitle = async (user, type, id) => {
   writeback.flush({ userId: user.id }).catch(() => {});
 };
 const sources = createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, iptvWatch, users, streamlinks, pull: pullTitle, log, deadlines: process.env.WATCH_DEADLINE_MS ? Object.fromEntries(PARTS.map((n) => [n, Number(process.env.WATCH_DEADLINE_MS)])) : undefined }); // (the variable is only for the tests)
-const sync = createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, log, scheduleTickMs: Number(process.env.IPTV_SCHEDULE_TICK_MS) || 60e3 });
+const unlinked = createUnlinked({ db, tmdb });
+const sync = createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, unlinked, log, scheduleTickMs: Number(process.env.IPTV_SCHEDULE_TICK_MS) || 60e3 });
 
 // Kodi has one watch status. If no user is linked to it yet, it becomes the first user.
 function adoptKodi() {
@@ -628,6 +630,29 @@ route('POST', /^\/api\/users\/(\d+)\/test$/, async ({ params, user: me }) => {
   }
   return { results };
 });
+
+/* ---- titles of the servers that could not be linked to TMDB ---- */
+
+const ownServers = () => [enabled.plex && 'plex', enabled.jellyfin && 'jellyfin', ...KODI_IDS.filter((id) => kodiOn(id))].filter(Boolean);
+const unlinkedView = () => {
+  const v = unlinked.list(ownServers());
+  return { ...v, items: v.items.map((i) => ({ ...i, sources: i.sources.map((s) => (isKodi(s) ? kodiName(s) : SERVICE[s])) })) };
+};
+const unlinkedKey = (b) => {
+  if (!['movie', 'tv'].includes(b?.type) || typeof b.name !== 'string' || !b.name || !(b.year == null || Number.isInteger(b.year))) throw httpError(400, t('Invalid request'));
+  return [b.type, b.name, b.year];
+};
+route('GET', /^\/api\/unlinked$/, async () => unlinkedView(), { access: 'admin' });
+route('POST', /^\/api\/unlinked\/link$/, async ({ body }) => {
+  const key = unlinkedKey(body);
+  if (!Number.isInteger(body.tmdb_id) || body.tmdb_id < 1) throw httpError(400, t('Invalid request'));
+  const title = await unlinked.link(...key, body.tmdb_id);
+  return { ...unlinkedView(), title };
+}, { access: 'admin' });
+route('POST', /^\/api\/unlinked\/undo$/, async ({ body }) => {
+  unlinked.unlink(...unlinkedKey(body));
+  return unlinkedView();
+}, { access: 'admin' });
 
 /* ---- discover, library, details ---- */
 

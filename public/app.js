@@ -1143,7 +1143,17 @@
       oninput: (e) => { clearTimeout(timer); timer = setTimeout(() => { f.q = e.target.value.trim(); load(); }, 250); },
     });
 
-    root.append(...[x.header, h('div', { class: 'toolbar' }, typeChips, statusChips, sourceChips, h('div', { class: 'row' }, filter, sort, count)), results].filter(Boolean));
+    // Why is a title of my server not here? The administrator gets the way to the titles that were not recognised.
+    const missing = h('p', { class: 'note', hidden: true });
+    if (list === 'library' && !x.listId && S.me?.admin) {
+      api('/api/unlinked').then((d) => {
+        if (!d.items.length) return;
+        fill(missing, `${tn(d.items.length, '{n} title on your servers was not recognised.', '{n} titles on your servers were not recognised.')} `, h('a', { href: '#settings/connections' }, t('Have a look')));
+        missing.hidden = false;
+      }).catch(() => {});
+    }
+
+    root.append(...[x.header, missing, h('div', { class: 'toolbar' }, typeChips, statusChips, sourceChips, h('div', { class: 'row' }, filter, sort, count)), results].filter(Boolean));
     load();
     root.reload = load;
     return root;
@@ -3131,6 +3141,7 @@
     /* ---- connections: addresses and keys of the servers ---- */
 
     const connBox = h('div');
+    const missBox = h('div');
     const souts = new Map();
     const sfield = (name) => ST.srv.fields.find((f) => f.name === name);
 
@@ -3288,12 +3299,80 @@
     }
     if (sub === 'connections') {
       drawConns();
+      if (admin) loadUnlinked();
       if (admin) {
         api('/api/server-settings')
           .then((v) => { ST.srv = v; ST.srvError = null; })
           .catch((e) => { ST.srvError = e.message; })
           .then(drawConns);
       }
+    }
+
+    // Titles of Plex, Jellyfin and Kodi that are not linked to TMDB, and so are nowhere in the app: choose the right title.
+    async function loadUnlinked() {
+      try {
+        drawUnlinked(await api('/api/unlinked'));
+      } catch (e) {
+        fill(missBox, h('p', { class: 'formerr' }, e.message));
+      }
+    }
+    function drawUnlinked(d) {
+      const kind = (x) => [x.year, TYPE_LABEL[x.type], x.sources?.join(', ')].filter(Boolean).join(' · ');
+      const send = async (path, x, extra) => {
+        const r = await api(`/api/unlinked/${path}`, { type: x.type, name: x.name, year: x.year, ...extra });
+        drawUnlinked(r);
+        return r;
+      };
+      const open = d.items.map((x) => {
+        const err = h('p', { class: 'formerr', role: 'alert' });
+        const hits = h('ul', { class: 'suggs' });
+        const q = h('input', { class: 'field', type: 'search', value: x.title, 'aria-label': t('Search TMDB'), autocomplete: 'off' });
+        const go = h('button', { class: 'btn small primary', type: 'submit' }, t('Search'));
+        const form = h('form', { class: 'missform', hidden: true, onsubmit: async (e) => {
+          e.preventDefault();
+          err.textContent = '';
+          go.disabled = true;
+          try {
+            const r = (await api(`/api/search?q=${encodeURIComponent(q.value.trim())}`)).results.filter((y) => y.type === x.type);
+            if (!r.length) err.textContent = x.type === 'movie' ? t('No film found. Try a shorter name.') : t('No series found. Try a shorter name.');
+            fill(hits, r.slice(0, 10).map((y) => h('li', { class: 'sugg' },
+              h('div', { class: 'sposter' }, y.poster ? img({ src: imgUrl(y.poster, 'w92'), alt: '', loading: 'lazy', decoding: 'async' }, () => h('span', { class: 'ph2' })) : h('span', { class: 'ph2' })),
+              h('div', { class: 'sinfo' }, h('b', {}, y.title), h('small', {}, y.year || '')),
+              h('div', { class: 'uact' }, h('button', { class: 'btn small', type: 'button', onclick: async (ev) => {
+                ev.target.disabled = true;
+                try {
+                  await send('link', x, { tmdb_id: y.tmdb_id });
+                  toast(t('{title} is now in your library', { title: y.title }));
+                } catch (e2) {
+                  err.textContent = e2.message;
+                  ev.target.disabled = false;
+                }
+              } }, t('This is it'))))));
+          } catch (e2) {
+            err.textContent = e2.message;
+          }
+          go.disabled = false;
+        } }, q, go);
+        const more = h('button', { class: 'btn small', type: 'button', onclick: () => {
+          form.hidden = !form.hidden;
+          hits.hidden = form.hidden;
+          if (!form.hidden && !hits.firstChild) form.requestSubmit();
+        } }, t('Choose title'));
+        return h('li', { class: 'urow' },
+          h('div', { class: 'shead' }, h('div', { class: 'uname' }, h('div', {}, h('b', {}, x.title)), h('small', {}, kind(x))), h('div', { class: 'uact' }, more)),
+          form, err, hits);
+      });
+      fill(missBox,
+        h('h2', {}, t('Not recognised')),
+        h('p', { class: 'lead' }, d.items.length
+          ? t('Your servers have these titles, but {app} does not know which film or series it is, so they are nowhere in the app. Choose the right title; that then counts for all your servers.')
+          : t('Every title that your servers reported at the last sync has been recognised.')),
+        h('ul', { class: 'ulist' }, open),
+        d.linked.length ? h('details', { class: 'ownadd' },
+          h('summary', {}, tn(d.linked.length, '{n} title that you linked yourself', '{n} titles that you linked yourself')),
+          h('ul', { class: 'ulist' }, d.linked.map((x) => h('li', { class: 'urow' }, h('div', { class: 'shead' },
+            h('div', { class: 'uname' }, h('div', {}, h('b', {}, x.title)), h('small', {}, `→ ${x.tmdb_title || x.tmdb_id}${x.tmdb_year ? ` (${x.tmdb_year})` : ''}`)),
+            h('div', { class: 'uact' }, h('button', { class: 'btn small', type: 'button', onclick: () => send('undo', x).then(() => toast(t('Undone. The title goes away with the next sync.')), (e) => toast(e.message, 'error')) }, t('Undo')))))))) : null);
     }
 
     // The bar with submenus. Ordinary links, so they work with the arrows and OK on a TV and with Back in the browser.
@@ -3366,6 +3445,7 @@
             t('Here you enter the addresses and keys of your services. It works immediately, without a restart, and takes precedence over the .env file on the server. '),
             t('Keys and tokens are never shown again. Only admins see and change these settings.')),
           connBox),
+        admin ? missBox : null,
       ],
       log: () => [
         h('div', {},
@@ -4056,7 +4136,8 @@
     if (!o) return null;
     const name = o.year ? `${o.title} (${o.year})` : o.title;
     return h('p', { class: 'note' },
-      found ? (o.type === 'tv' ? t('Offered as a series:') : t('Offered as a film:')) : (o.type === 'tv' ? t('There is also a series:') : t('There is also a film:')),
+      o.at_home ? (o.type === 'tv' ? t('You have this at home as a series:') : t('You have this at home as a film:'))
+        : found ? (o.type === 'tv' ? t('Offered as a series:') : t('Offered as a film:')) : (o.type === 'tv' ? t('There is also a series:') : t('There is also a film:')),
       ' ', h('button', { class: 'linkbtn', type: 'button', onclick: () => navigateToTitle(o.type, o.tmdb_id) }, name));
   }
 

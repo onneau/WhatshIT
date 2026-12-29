@@ -290,6 +290,27 @@ CREATE TABLE IF NOT EXISTS library (
 );
 CREATE INDEX IF NOT EXISTS idx_library_ext ON library (source, ext_id);
 
+-- Titles at a server without a link to TMDB, and the choice of the administrator (3.19.0), see unlinked.js. year 0 = unknown.
+CREATE TABLE IF NOT EXISTS library_unlinked (
+  source TEXT NOT NULL,
+  type TEXT NOT NULL,
+  ext_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  year INTEGER NOT NULL DEFAULT 0,
+  title TEXT NOT NULL,
+  added_at INTEGER,
+  PRIMARY KEY (source, type, ext_id)
+);
+CREATE TABLE IF NOT EXISTS library_links (
+  type TEXT NOT NULL,
+  name TEXT NOT NULL,
+  year INTEGER NOT NULL DEFAULT 0,
+  title TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (type, name, year)
+);
+
 CREATE TABLE IF NOT EXISTS arr (
   type TEXT NOT NULL,
   tmdb_id INTEGER NOT NULL,

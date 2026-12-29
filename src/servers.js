@@ -3,7 +3,7 @@ import { t } from './i18n.js';
 
 // Plex and Jellyfin return the same shape, so the rest of the app does not have to adapt to them.
 //
-//   fetchLibrary() -> { movies: [{ref, ids, addedAt}], shows: [{ref, ids, addedAt}] } (what is on the server)
+//   fetchLibrary() -> { movies: [{ref, ids, addedAt, title, originalTitle, year}], shows: [the same] } (what is on the server)
 //   fetchUser(...) -> { movies: [{ref, watchedAt, offset, duration, ts}],
 //                           episodes: [{showRef, ref, season, episode, watchedAt, offset, duration, ts}] }
 //                         only titles this user has watched or is in the middle of.
@@ -73,7 +73,7 @@ export function createPlex(conf) {
             data.noFile.push(m.title || String(m.ratingKey));
             continue;
           }
-          const entry = { ref: String(m.ratingKey), ids: plexIds(m), addedAt: secs(m.addedAt) };
+          const entry = { ref: String(m.ratingKey), ids: plexIds(m), addedAt: secs(m.addedAt), title: m.title || null, originalTitle: m.originalTitle || null, year: num(m.year) };
           (s.type === 'movie' ? data.movies : data.shows).push(entry);
         }
       }
@@ -251,7 +251,7 @@ export function createJellyfin(conf) {
       const movies = await items(uid, { IncludeItemTypes: 'Movie' });
       progress(t('Jellyfin: reading series'));
       const shows = await items(uid, { IncludeItemTypes: 'Series' });
-      const entry = (m) => ({ ref: m.Id, ids: jfIds(m), addedAt: when(m.DateCreated) });
+      const entry = (m) => ({ ref: m.Id, ids: jfIds(m), addedAt: when(m.DateCreated), title: m.Name || null, originalTitle: m.OriginalTitle || null, year: num(m.ProductionYear) });
       // Virtual items are what Jellyfin knows about but does not have as a file (missing episodes, for example).
       const noFile = [];
       const real = (m) => {

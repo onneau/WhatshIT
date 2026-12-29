@@ -619,6 +619,9 @@ html:not(.tv) .cwrap.hasx .tag.wanted, html:not(.tv) .cwrap.hasx .tag.dim { top:
 .ownadd > summary { cursor: pointer; color: var(--soft); font: 600 13px/1.4 var(--body); min-height: 28px; }
 .ownadd[open] > summary { margin-bottom: 8px; }
 .ownadd > .svcs { margin-top: 8px; }
+.missform { display: flex; gap: 8px; margin-top: 10px; }
+.missform[hidden] { display: none; }
+.missform .field { flex: 1 1 auto; min-width: 0; }
 .ownform .field { flex: 1 1 200px; }
 
 /* ---- buttons in the detail screen: equal in size and calmly aligned ---- */

@@ -84,6 +84,7 @@ const PULL_MS = 4000;
 
 export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, iptvWatch = { start() {}, done() {} }, users, streamlinks, pull = async () => {}, log = NO_LOG, deadlines = DEADLINE }) {
   const extOf = db.prepare('SELECT ext_id FROM library WHERE type = ? AND tmdb_id = ? AND source = ?');
+  const atHome = db.prepare('SELECT 1 FROM library WHERE type = ? AND tmdb_id = ? LIMIT 1');
   const lastSeen = db.prepare(
     `SELECT season, episode FROM watched WHERE user_id = ? AND type = 'tv' AND tmdb_id = ? AND season > 0
      ORDER BY season DESC, episode DESC LIMIT 1`,
@@ -377,7 +378,7 @@ export function createSources({ db, cfg, enabled, tmdb, queries, plex, jellyfin,
       const hit = await tmdb.counterpart(type, d);
       if (!hit) return null;
       const od = await tmdb.details(hit.type, hit.tmdb_id);
-      const other = { type: hit.type, tmdb_id: hit.tmdb_id, title: od.title, year: od.year };
+      const other = { type: hit.type, tmdb_id: hit.tmdb_id, title: od.title, year: od.year, at_home: !!atHome.get(hit.type, hit.tmdb_id) };
       const found = streaming(od, od.title).filter((r) => empty.includes(r.region)).map((r) => ({ ...r, other }));
       if (askLinks) {
         await Promise.all(empty.map(async (region) => {

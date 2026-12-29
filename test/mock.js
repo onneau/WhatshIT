@@ -166,6 +166,11 @@ const JF_MOVIES = [
   { id: 'jm1', name: 'Inception', tmdb: '27205', imdb: 'tt1375666', created: '2023-05-01T10:00:00.0000000Z' },
   { id: 'jm2', name: 'The Matrix', tmdb: '603', created: '2023-05-02T10:00:00.0000000Z' },
 ];
+// Not recognised by Jellyfin (no numbers): the first can be found by name and year, the second cannot. Only with state.jfNoIds.
+const JF_NOIDS = [
+  { Id: 'jx1', Name: 'Wild - Delta', Type: 'Movie', ProductionYear: 2013, ProviderIds: {}, UserData: {} },
+  { Id: 'jx2', Name: 'Holiday.Film.1994.1080p.BluRay', Type: 'Movie', ProviderIds: {}, UserData: {} },
+];
 const JF_SHOW = { id: 'js1', name: 'Game of Thrones', tmdb: '1399', tvdb: '121361', created: '2023-05-03T10:00:00.0000000Z' };
 const JF_EPS = [['je01', 0, 1], ['je11', 1, 1], ['je12', 1, 2], ['je13', 1, 3], ['je21', 2, 1]];
 
@@ -469,7 +474,7 @@ export async function startMocks() {
         items = [...JF_MOVIES.map((d) => movie(d, uid)), ...JF_EPS.map((d) => ep(d, uid))].filter((x) => q('Ids').split(',').includes(x.Id));
       } else {
         const type = q('IncludeItemTypes');
-        items = type === 'Movie' ? JF_MOVIES.map((d) => movie(d, uid)) : type === 'Series' ? [series(uid)] : type === 'Episode' ? JF_EPS.map((d) => ep(d, uid)) : [];
+        items = type === 'Movie' ? [...JF_MOVIES.map((d) => movie(d, uid)), ...(state.jfNoIds ? JF_NOIDS.slice(state.jfNoIds === 2 ? 1 : 0) : [])] : type === 'Series' ? [series(uid)] : type === 'Episode' ? JF_EPS.map((d) => ep(d, uid)) : [];
         // A series folder without a single episode as a file (only a tvshow.nfo): the series is there, the real episodes are not.
         if (type === 'Episode' && q('IsVirtualItem') === 'false' && state.jfEmptySeries) items = [];
         const f = q('Filters');

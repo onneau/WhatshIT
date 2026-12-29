@@ -239,6 +239,15 @@ export function createTmdb({ cfg, db }) {
       const r = await api('/search/multi', { query, page, include_adult: 'false' }, H);
       return { results: list(r), page: r.page || 1, total_pages: r.total_pages || 1 };
     },
+    // Only films or only series. Used for finding a title of your own server under its name.
+    async searchKind(type, query) {
+      try {
+        return list(await api(`/search/${type}`, { query, include_adult: 'false' }, D), type).filter((x) => x.type === type);
+      } catch (e) {
+        if (e?.status === 404) return [];
+        throw e;
+      }
+    },
     async discover(kind, page = 1) {
       if (kind === 'movies') return { results: list(await api('/movie/popular', { page }, 6 * H), 'movie') };
       if (kind === 'tv') return { results: list(await api('/tv/popular', { page }, 6 * H), 'tv') };

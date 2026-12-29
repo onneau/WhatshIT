@@ -12,7 +12,7 @@ const LABELS = { plex: 'Plex', jellyfin: 'Jellyfin', radarr: 'Radarr', sonarr: '
 // The name of a source as the person gave it (a Kodi can be called Living room).
 const nameOf = (k) => (isKodi(k) ? kodiName(k) : LABELS[k]);
 
-export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, log = NO_LOG, scheduleTickMs = 60e3 }) {
+export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, unlinked, log = NO_LOG, scheduleTickMs = 60e3 }) {
   const status = { running: false, progress: '', started_at: null, sources: {} };
   let sinceSlot = null; // set while the daily IPTV update runs
   // With getters, so that a connection that is switched on or off in Settings counts right away.
@@ -116,7 +116,16 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
     progress(t('{v1}: linking to TMDB', { v1: nameOf(source) }));
     // Only Kodi is checked; Plex and Jellyfin give reliable numbers.
     const check = isKodi(source);
-    const resolve = async (type, item) => (check ? resolveChecked(type, item) : { id: await resolveTmdb(type, item.ids), wrong: null });
+    const byName = []; // titles without a usable number, found by name and year
+    const resolve = async (type, item) => {
+      const chosen = unlinked.chosen(type, item); // what the administrator chose comes first
+      if (chosen) return { id: chosen, wrong: null };
+      const res = check ? await resolveChecked(type, item) : { id: await resolveTmdb(type, item.ids), wrong: null };
+      if (res.id) return res;
+      const id = await unlinked.byName(type, item);
+      if (id) byName.push(`"${item.title}"`);
+      return { ...res, id };
+    };
     const movieRes = await pool(data.movies, 8, (m) => resolve('movie', m));
     const showRes = await pool(data.shows, 8, (s) => resolve('tv', s));
     const t0 = Date.now();
@@ -153,6 +162,11 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
         insLib.run('tv', res.id, source, s.ref, s.addedAt ?? t0, t0);
       });
       delStale.run(source, t0);
+      // What is left without a link: the administrator can choose the right title (Settings, Connections).
+      unlinked.replace(source, [
+        ...data.movies.filter((m, i) => !movieRes[i]?.id).map((item) => ({ type: 'movie', item })),
+        ...data.shows.filter((s, i) => !showRes[i]?.id).map((item) => ({ type: 'tv', item })),
+      ]);
       // What was earlier taken over from Kodi for a title that Kodi is no longer linked to belonged to another title (the episodes of Tour
       // of Duty were for example marked as watched at Turned On). We remove that. What the user marked themselves or what came from Plex or
       // Jellyfin stays.
@@ -179,6 +193,7 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
         fixed: fixed.slice(0, 40), skipped: skipped.slice(0, 40), no_number: noIds.slice(0, 40),
       });
     }
+    if (byName.length) log.add('info', 'sync', t('{v1}: {n} titles without a number linked by name and year', { v1: nameOf(source), n: byName.length }), { names: byName.slice(0, 40) });
     // Titles that are in the library of the server but are not there as a file are left out: a request that has not been downloaded yet
     // belongs under Requested, not in the library.
     const noFile = data.noFile || [];
