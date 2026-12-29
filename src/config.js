@@ -80,8 +80,13 @@ export const FIELDS = [
   { name: 'IPTV_REFRESH_AT', group: 'iptv', label: t('Update the IPTV list every day at (hh:mm)'), kind: 'time', soft: true },
   { name: 'STREAMLINKS_API_KEY', group: 'streamlinks', label: t('RapidAPI key for Streaming Availability'), secret: true },
   { name: 'OMDB_API_KEY', group: 'omdb', label: t('OMDb key for ratings'), secret: true },
+  // Folders on the file server, only for the check of the folders (src/files.js).
+  { name: 'MEDIA_MOVIES_DIR', group: 'files', label: t('Folder with films'), kind: 'dirs', soft: true },
+  { name: 'MEDIA_SERIES_DIR', group: 'files', label: t('Folder with series'), kind: 'dirs', soft: true },
   { name: 'SYNC_INTERVAL_MINUTES', group: 'sync', label: t('Sync automatically'), kind: 'int' },
 ];
+
+const dirList = (v) => String(v || '').split(',').map((x) => x.trim()).filter((x) => x.startsWith('/'));
 
 // What was filled in in the app: { NAME: value }. An empty value does not count.
 let overrides = {};
@@ -142,6 +147,8 @@ function derive() {
     },
     // Addresses of titles and episodes in the apps of streaming services (Streaming Availability API, through RapidAPI).
     streamlinks: { key: get('STREAMLINKS_API_KEY'), base: url(env.STREAMLINKS_BASE_URL) || 'https://streaming-availability.p.rapidapi.com' },
+    // Folders on the file server, several separated by commas. Empty = look for them below root.
+    files: { root: trim(env.MEDIA_ROOT) || '/media', movies: dirList(get('MEDIA_MOVIES_DIR')), series: dirList(get('MEDIA_SERIES_DIR')) },
     // Ratings from IMDb, Rotten Tomatoes and Metacritic (OMDb, free key).
     omdb: { key: get('OMDB_API_KEY'), base: url(env.OMDB_BASE_URL) || 'https://www.omdbapi.com' },
     // Broadcast time and channel of series (TVmaze, no key). TVMAZE=off turns it off.
@@ -201,6 +208,6 @@ export function applyOverrides(next) {
   overrides = { ...next };
   const d = derive();
   cfg.syncMinutes = d.syncMinutes;
-  for (const k of ['tmdb', 'plex', 'jellyfin', ...KODI_IDS, 'radarr', 'sonarr', 'iptv', 'streamlinks', 'omdb']) Object.assign(cfg[k], d[k]);
+  for (const k of ['tmdb', 'plex', 'jellyfin', ...KODI_IDS, 'radarr', 'sonarr', 'iptv', 'streamlinks', 'omdb', 'files']) Object.assign(cfg[k], d[k]);
   setFlags();
 }

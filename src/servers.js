@@ -73,7 +73,7 @@ export function createPlex(conf) {
             data.noFile.push(m.title || String(m.ratingKey));
             continue;
           }
-          const entry = { ref: String(m.ratingKey), ids: plexIds(m), addedAt: secs(m.addedAt), title: m.title || null, originalTitle: m.originalTitle || null, year: num(m.year) };
+          const entry = { ref: String(m.ratingKey), ids: plexIds(m), addedAt: secs(m.addedAt), title: m.title || null, originalTitle: m.originalTitle || null, year: num(m.year), path: m.Media?.[0]?.Part?.[0]?.file || null };
           (s.type === 'movie' ? data.movies : data.shows).push(entry);
         }
       }
@@ -235,6 +235,10 @@ export function createJellyfin(conf) {
       adminId = null;
       legacy = false;
     },
+    // Has Jellyfin look for new files itself.
+    async scan() {
+      await call('/Library/Refresh', { method: 'POST' });
+    },
     users: async () => (await users()).map((u) => ({ id: u.Id, name: u.Name, admin: !!u.Policy?.IsAdministrator })),
 
     // A user we may read the library with, and the ID of the server itself (for links to a title).
@@ -248,10 +252,10 @@ export function createJellyfin(conf) {
     async fetchLibrary(progress = () => {}) {
       const uid = await libraryUserId();
       progress(t('Jellyfin: reading movies'));
-      const movies = await items(uid, { IncludeItemTypes: 'Movie' });
+      const movies = await items(uid, { IncludeItemTypes: 'Movie', Fields: 'ProviderIds,DateCreated,Path' });
       progress(t('Jellyfin: reading series'));
-      const shows = await items(uid, { IncludeItemTypes: 'Series' });
-      const entry = (m) => ({ ref: m.Id, ids: jfIds(m), addedAt: when(m.DateCreated), title: m.Name || null, originalTitle: m.OriginalTitle || null, year: num(m.ProductionYear) });
+      const shows = await items(uid, { IncludeItemTypes: 'Series', Fields: 'ProviderIds,DateCreated,Path' });
+      const entry = (m) => ({ ref: m.Id, ids: jfIds(m), addedAt: when(m.DateCreated), title: m.Name || null, originalTitle: m.OriginalTitle || null, year: num(m.ProductionYear), path: m.Path || null });
       // Virtual items are what Jellyfin knows about but does not have as a file (missing episodes, for example).
       const noFile = [];
       const real = (m) => {

@@ -454,7 +454,7 @@ export async function startMocks() {
       const x = state.jf[uid]?.[id] || {};
       return { Played: !!x.played, PlaybackPositionTicks: x.pos || 0, LastPlayedDate: x.last };
     };
-    const movie = (d, uid) => ({ Id: d.id, Name: d.name, Type: 'Movie', ProviderIds: { Tmdb: d.tmdb, ...(d.imdb ? { Imdb: d.imdb } : {}) }, DateCreated: d.created, RunTimeTicks: ticks(MOVIE_MS), UserData: udata(uid, d.id) });
+    const movie = (d, uid) => ({ Id: d.id, Name: d.name, Type: 'Movie', ProviderIds: { Tmdb: d.tmdb, ...(d.imdb ? { Imdb: d.imdb } : {}) }, Path: `/srv/films/${d.name} (x)/${d.name}.mkv`, DateCreated: d.created, RunTimeTicks: ticks(MOVIE_MS), UserData: udata(uid, d.id) });
     const series = (uid) => ({ Id: JF_SHOW.id, Name: JF_SHOW.name, Type: 'Series', ProviderIds: { Tmdb: JF_SHOW.tmdb, Tvdb: JF_SHOW.tvdb }, DateCreated: JF_SHOW.created, UserData: {}, ...(state.jfVirtual ? { LocationType: 'Virtual' } : {}) });
     const ep = ([id, s, e], uid) => ({ Id: id, Type: 'Episode', SeriesId: JF_SHOW.id, ParentIndexNumber: s, IndexNumber: e, RunTimeTicks: ticks(EP_MS), UserData: udata(uid, id) });
     const known = (id) => JF_MOVIES.some((d) => d.id === id) || JF_EPS.some((d) => d[0] === id);
@@ -466,6 +466,7 @@ export async function startMocks() {
 
     if (p === '/Users') return json(res, JF_USERS);
 
+    if (p === '/Library/Refresh' && req.method === 'POST') { state.jfScans = (state.jfScans || 0) + 1; res.writeHead(204).end(); return; }
     if (p === '/Items') {
       const uid = q('userId');
       if (!state.jf[uid]) return json(res, { Items: [], TotalRecordCount: 0 });
@@ -535,6 +536,7 @@ export async function startMocks() {
     if (!arrAuth(req, KEYS.radarr)) return json(res, { message: 'Unauthorized' }, 401);
     const p = url.pathname;
     if (p === '/api/v3/movie' && req.method === 'GET') return json(res, state.radarrMovies);
+    if (p === '/api/v3/command' && req.method === 'POST') { state.arrCommands = [...(state.arrCommands || []), body]; return json(res, { id: 1 }, 201); }
     if (p === '/api/v3/system/status') return json(res, { appName: 'Radarr', version: '5.2.0' });
     if (p === '/api/v3/qualityprofile') return json(res, [{ id: 4, name: 'HD-1080p' }, { id: 5, name: 'Any' }]);
     if (p === '/api/v3/rootfolder') return json(res, [{ id: 1, path: '/movies' }]);

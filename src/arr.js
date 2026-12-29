@@ -52,7 +52,7 @@ export function createArr({ cfg }) {
       const movies = await radarr('/movie');
       return movies
         .filter((m) => m.tmdbId)
-        .map((m) => ({ tmdb: m.tmdbId, id: m.id, monitored: !!m.monitored, hasFile: !!m.hasFile }));
+        .map((m) => ({ tmdb: m.tmdbId, id: m.id, monitored: !!m.monitored, hasFile: !!m.hasFile, path: m.path || null, title: m.title || null, year: m.year || null }));
     },
 
     async listSeries() {
@@ -64,7 +64,20 @@ export function createArr({ cfg }) {
         monitored: !!s.monitored,
         files: s.statistics?.episodeFileCount || 0,
         episodes: s.statistics?.episodeCount || 0,
+        path: s.path || null,
+        title: s.title || null,
+        year: s.year || null,
       }));
+    },
+
+    // Has Radarr or Sonarr search again for something it already follows.
+    async searchAgain(type, id) {
+      try {
+        if (type === 'movie') await radarr('/command', { method: 'POST', body: { name: 'MoviesSearch', movieIds: [id] } });
+        else await sonarr('/command', { method: 'POST', body: { name: 'SeriesSearch', seriesId: id } });
+      } catch (e) {
+        throw friendly(e);
+      }
     },
 
     async addMovie({ tmdbId, title, year }) {

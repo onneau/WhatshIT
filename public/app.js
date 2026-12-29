@@ -1963,6 +1963,14 @@
         t('Paste the key here. {app} remembers every answer for a week.')],
     },
     {
+      id: 'files', name: t('Folders on your file server'), what: t('only for the check of your folders, read-only (optional)'), test: false,
+      fields: [
+        ['MEDIA_MOVIES_DIR', { ph: '/media/movies', hint: t('Empty = {app} looks for a folder such as movies or films below /media.') }],
+        ['MEDIA_SERIES_DIR', { ph: '/media/series', hint: t('Empty = {app} looks for a folder such as series or tv below /media.') }],
+      ],
+      help: [t('These are folders as the server of {app} sees them. Mount the folder of your file server there first; read-only is enough.')],
+    },
+    {
       id: 'sync', name: t('Sync automatically'), test: false,
       fields: [['SYNC_INTERVAL_MINUTES', { ph: '60', hint: t('Minutes between two syncs. 0 = manual only, with the Sync button. Empty = every hour.') }]],
     },
@@ -3142,6 +3150,7 @@
 
     const connBox = h('div');
     const missBox = h('div');
+    const filesBox = h('div');
     const souts = new Map();
     const sfield = (name) => ST.srv.fields.find((f) => f.name === name);
 
@@ -3267,7 +3276,7 @@
 
     function serviceRow(svc) {
       const isSync = svc.id === 'sync';
-      const on = isSync ? null : isKodiId(svc.id) ? kodiList().some((k) => k.id === svc.id) : !!S.cfg[svc.id];
+      const on = isSync || svc.id === 'files' ? null : isKodiId(svc.id) ? kodiList().some((k) => k.id === svc.id) : !!S.cfg[svc.id];
       const editing = ST.srvEditing === svc.id;
       const out = h('div', { class: 'tres', 'aria-live': 'polite' });
       souts.set(svc.id, out);
@@ -3300,6 +3309,7 @@
     if (sub === 'connections') {
       drawConns();
       if (admin) loadUnlinked();
+      if (admin) loadFiles();
       if (admin) {
         api('/api/server-settings')
           .then((v) => { ST.srv = v; ST.srvError = null; })
@@ -3375,6 +3385,62 @@
             h('div', { class: 'uact' }, h('button', { class: 'btn small', type: 'button', onclick: () => send('undo', x).then(() => toast(t('Undone. The title goes away with the next sync.')), (e) => toast(e.message, 'error')) }, t('Undo')))))))) : null);
     }
 
+    // The folders of the file server next to what Plex, Jellyfin and Kodi have.
+    async function loadFiles(path) {
+      try {
+        const d = path ? await api(path, {}) : await api('/api/files');
+        drawFiles(d);
+        if (d.running) setTimeout(() => { if (filesBox.isConnected) loadFiles(); }, 1200);
+      } catch (e) {
+        fill(filesBox, h('p', { class: 'formerr' }, e.message));
+      }
+    }
+    function drawFiles(d) {
+      const r = d.result;
+      const found = d.dirs ? [...d.dirs.movie, ...d.dirs.tv] : [];
+      const press = (label, path, body, done) => {
+        const b = h('button', { class: 'btn small', type: 'button', onclick: async () => {
+          b.disabled = true;
+          try {
+            await api(path, body);
+            toast(done);
+          } catch (e) {
+            toast(e.message, 'error');
+            b.disabled = false;
+          }
+        } }, label);
+        return b;
+      };
+      const group = (title, text, items, side, extra) => (items.length ? h('details', { class: 'ownadd' },
+        h('summary', {}, `${title} (${items.length})`),
+        h('p', { class: 'note' }, text),
+        extra || null,
+        h('ul', { class: 'ulist' }, items.map((x) => h('li', { class: 'urow' }, h('div', { class: 'shead' },
+          h('div', { class: 'uname' }, h('div', { class: 'fname' }, h('b', {}, x.name)), h('small', {}, [TYPE_LABEL[x.type], side?.(x)].filter(Boolean).join(' · '))),
+          x.status === 'empty' && x.arr_id ? h('div', { class: 'uact' }, press(x.type === 'movie' ? t('Search again in Radarr') : t('Search again in Sonarr'), '/api/files/search', { type: x.type, name: x.name }, t('Search started'))) : null))))) : null);
+      const of = (s) => r.items.filter((x) => x.status === s);
+      const names = (x) => t('not in {names}', { names: x.missing.map((m) => m.name).join(', ') });
+      const jf = r?.items.some((x) => x.missing?.some((m) => m.id === 'jellyfin'));
+      fill(filesBox,
+        h('h2', {}, t('Check your folders')),
+        h('p', { class: 'lead' }, t('Compares the folders on your file server with Plex, Jellyfin and Kodi. {app} only reads the names and changes nothing.')),
+        d.dirs && !found.length ? h('p', { class: 'note' }, t('No folder with films or series found below {root} yet. Mount the folder of your file server there, or enter the folders above under Folders on your file server.', { root: d.root })) : null,
+        found.length ? h('p', { class: 'note' }, t('Folders: {list}', { list: found.join(', ') })) : null,
+        d.error ? h('p', { class: 'formerr' }, d.error) : null,
+        d.running ? h('p', { class: 'note', 'aria-live': 'polite' }, d.progress || t('Loading…')) : null,
+        found.length || d.running ? h('div', { class: 'uact' }, h('button', { class: 'btn primary', type: 'button', disabled: d.running, onclick: () => loadFiles('/api/files/check') }, t('Check folders'))) : null,
+        r && !d.running ? [
+          h('p', { class: 'note' }, `${tn(r.total, '{n} folder checked', '{n} folders checked')}. ${r.items.length ? tn(r.items.length, '{n} needs attention.', '{n} need attention.') : t('Everything is in order.')}`),
+          r.notes.map((n) => h('p', { class: 'note warn' }, n)),
+          group(t('No video in it'), t('The folder is there, but there is no film or episode in it. Often a download that failed or was not moved properly.'), of('empty'), (x) => (x.arr_id ? null : x.type === 'movie' ? t('Radarr does not follow this one') : t('Sonarr does not follow this one'))),
+          group(t('A series between the films'), t('There are several episodes in this folder. Move it to your folder with series, with names such as S01E01, and scan your library again.'), of('series'), (x) => tn(x.episodes, '{n} episode', '{n} episodes')),
+          group(t('Missing on every server'), t('There is a video, but no server has it. Have the library scanned; if that does not help, check the name of the folder.'), of('missing').filter((x) => x.everywhere), names,
+            jf ? h('div', { class: 'uact' }, press(t('Have Jellyfin scan'), '/api/files/jellyfin-scan', {}, t('Jellyfin is scanning. Check again in a few minutes.'))) : null),
+          group(t('Missing on some servers'), t('At least one server has it, but not all of them.'), of('missing').filter((x) => !x.everywhere), names),
+          group(t('Not readable'), t('{app} is not allowed to look in this folder. Check the rights on your file server.'), of('unreadable'), (x) => x.code),
+        ] : null);
+    }
+
     // The bar with submenus. Ordinary links, so they work with the arrows and OK on a TV and with Back in the browser.
     const nav = h('nav', { class: 'subnav', 'aria-label': t('Sections of Settings') });
     const drawNav = () => fill(nav, settingsSubs(admin).map((x) => h('a', { href: `#settings/${x.id}`, 'aria-current': x.id === sub ? 'page' : null }, x.label)));
@@ -3446,6 +3512,7 @@
             t('Keys and tokens are never shown again. Only admins see and change these settings.')),
           connBox),
         admin ? missBox : null,
+        admin ? filesBox : null,
       ],
       log: () => [
         h('div', {},

@@ -1687,6 +1687,62 @@ try {
     }
   });
 
+  await step('checking the folders of the file server: empty, a series between the films, missing, and nothing else', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'media-'));
+    const put = (f) => { fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true }); fs.writeFileSync(path.join(root, f), ''); };
+    const M = 'data/media/movies';
+    put(`${M}/Inception (x)/Inception.mkv`);
+    put(`${M}/The Matrix (x)/The Matrix.mkv`);
+    put(`${M}/Wild Delta (2013)/folder.jpg`);
+    put(`${M}/Wild Delta (2013)/Sample/wild-sample.mkv`);
+    put(`${M}/Clowns (1994)/Clowns aflevering 1.mp4`);
+    put(`${M}/Clowns (1994)/Clowns aflevering 2.mp4`);
+    put(`${M}/Lost Film (2001)/BDMV/STREAM/00001.m2ts`);
+    put(`${M}/@eaDir/x.mkv`);
+    put('data/media/tv/Empty Show (2020)/tvshow.nfo');
+    const S = mocks.state;
+    const before = S.radarrMovies;
+    S.radarrMovies = [...before, { id: 77, tmdbId: 5150, title: 'Wild Delta', year: 2013, path: '/films/Wild Delta (2013)', monitored: true, hasFile: false }];
+    const b = await startApp({
+      TMDB_API_KEY: KEYS.tmdb, JELLYFIN_URL: mocks.urls.jellyfin, JELLYFIN_API_KEY: KEYS.jellyfin, JELLYFIN_USER: 'onno',
+      RADARR_URL: mocks.urls.radarr, RADARR_API_KEY: KEYS.radarr, MEDIA_ROOT: root,
+    });
+    try {
+      const check = async () => {
+        let v = (await b.post('/api/files/check', {})).data;
+        while (v.running) {
+          await new Promise((r) => setTimeout(r, 50));
+          v = (await b.get('/api/files')).data;
+        }
+        return v;
+      };
+      let v = (await b.get('/api/files')).data;
+      assert.deepEqual(v.dirs, { movie: [path.join(root, M)], tv: [path.join(root, 'data/media/tv')] }, 'found below the media folder');
+      v = await check();
+      assert.equal(v.error, null);
+      assert.deepEqual(v.result.items.map((x) => [x.name, x.status]), [['Clowns (1994)', 'series'], ['Empty Show (2020)', 'empty'], ['Lost Film (2001)', 'missing'], ['Wild Delta (2013)', 'empty']]);
+      assert.equal(v.result.total, 6, '@eaDir is not a folder with a film');
+      const by = (n) => v.result.items.find((x) => x.name.startsWith(n));
+      assert.deepEqual([by('Clowns').episodes, by('Lost').missing, by('Lost').everywhere, by('Wild').arr_id, by('Empty').arr_id], [2, [{ id: 'jellyfin', name: 'Jellyfin' }], true, 77, null]);
+
+      assert.equal((await b.post('/api/files/search', { type: 'movie', name: 'Wild Delta (2013)' })).status, 200);
+      assert.deepEqual(S.arrCommands, [{ name: 'MoviesSearch', movieIds: [77] }]);
+      assert.equal((await b.post('/api/files/search', { type: 'movie', name: 'Lost Film (2001)' })).status, 404);
+      assert.equal((await b.post('/api/files/jellyfin-scan', {})).status, 200);
+      assert.equal(S.jfScans, 1);
+
+      assert.equal((await b.put('/api/server-settings', { values: { MEDIA_MOVIES_DIR: 'movies' } })).status, 400);
+      assert.equal((await b.put('/api/server-settings', { values: { MEDIA_MOVIES_DIR: '/does/not/exist' } })).status, 200);
+      v = await check();
+      assert.match(v.result.notes.join(' '), /\/does\/not\/exist cannot be read \(ENOENT\)/);
+      assert.equal((await b.anon.get('/api/files')).status, 401);
+    } finally {
+      S.radarrMovies = before;
+      await b.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   await step('Dutch services: known by name and app, and offered to search yourself without what the lists already gave', async () => {
     const b = await startApp({ TMDB_API_KEY: KEYS.tmdb });
     const at = async (p) => (await b.get(`/api/sources/${p}`)).data.search_at;

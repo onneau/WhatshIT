@@ -96,6 +96,15 @@ You do not have to put Plex, Jellyfin, Radarr and Sonarr in `.env`. Go to **Sett
 
 Only an admin sees and changes these settings (see Logging in and users below). A few things stay in `.env` only, because a mistake there makes the server unreachable or weakens security: `PORT`, `DATA_DIR`, `TRUSTED_USER_HEADER`, `TRUST_PROXY`, `ALLOWED_ORIGINS` and `DEFAULT_USER`.
 
+### Checking your folders
+
+Under **Settings**, **Connections**, below **Check your folders**, WhatshIT compares the folders on your file server with Plex, Jellyfin, Kodi, Radarr and Sonarr. You see which folders have no video, where a series is between the films, and what is missing on a server. For an empty folder that Radarr or Sonarr follows, you can have it search again right away. WhatshIT only reads the names of folders and files and changes nothing, so mounting read-only is enough. Playing does not go through these folders.
+
+WhatshIT looks below `/media` itself for a folder such as `movies` or `films` and a folder such as `series` or `tv`. If they have other names, enter them under **Folders on your file server** (or with `MEDIA_MOVIES_DIR` and `MEDIA_SERIES_DIR` in `.env`; separate several folders with a comma). In an LXC container on Proxmox you mount a storage of Proxmox like this, in the Shell of the node (`mp0` must still be free, check with `pct config CONTAINER-ID`):
+```
+pct set CONTAINER-ID -mp0 /mnt/pve/STORAGE,mp=/media,ro=1 && pct reboot CONTAINER-ID
+```
+
 ## Logging in and users
 
 WhatshIT has its own accounts. Without logging in you cannot get in; only the login screen and `/health` are open. There are two kinds of users:

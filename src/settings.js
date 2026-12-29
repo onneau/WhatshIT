@@ -51,6 +51,10 @@ function normalize(f, raw) {
     if (!ok) throw httpError(400, t('{label}: use a time such as 16:00', { label: f.label }));
     return ok;
   }
+  if (f.kind === 'dirs') {
+    if (!v.split(',').every((x) => x.trim().startsWith('/'))) throw httpError(400, t('{label}: a folder starts with /, for example /media/movies', { label: f.label }));
+    return v;
+  }
   if (f.kind === 'lang') {
     if (!/^[a-z]{2}(-[A-Z]{2})?$/.test(v)) throw httpError(400, t('{label}: use a code such as nl-NL or en-US', { label: f.label }));
     return v;

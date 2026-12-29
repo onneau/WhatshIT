@@ -120,7 +120,7 @@ export function createKodi(conf) {
       // and the number of episodes of a series.
       const read = async (method, key, extra) => {
         const base = ['uniqueid', 'dateadded'];
-        const tries = [[...base, 'title', 'originaltitle', 'year', extra], [...base, 'title', 'originaltitle', 'year'], base];
+        const tries = [[...base, 'title', 'originaltitle', 'year', ...extra], [...base, 'title', 'originaltitle', 'year'], base];
         for (let i = 0; ; i++) {
           try {
             return await pageAll(method, key, { properties: tries[i] });
@@ -131,12 +131,12 @@ export function createKodi(conf) {
       };
       const named = (x, ref) => ({
         ref: String(ref), ids: kodiIds(x.uniqueid), addedAt: when(x.dateadded),
-        title: x.title || x.label || null, originalTitle: x.originaltitle || null, year: num(x.year),
+        title: x.title || x.label || null, originalTitle: x.originaltitle || null, year: num(x.year), path: x.file || null,
       });
       progress(t('Kodi: reading movies'));
-      const movies = await read('VideoLibrary.GetMovies', 'movies', 'file');
+      const movies = await read('VideoLibrary.GetMovies', 'movies', ['file']);
       progress(t('Kodi: reading series'));
-      const shows = await read('VideoLibrary.GetTVShows', 'tvshows', 'episode');
+      const shows = await read('VideoLibrary.GetTVShows', 'tvshows', ['episode', 'file']);
       // The library of Kodi only counts what is there as a file: a movie without a file and a series without a single episode (for example
       // an empty folder that Radarr or Sonarr made, or what is left after the files were deleted) are not in the library. If this Kodi does
       // not tell (an old version), everything counts as it used to.

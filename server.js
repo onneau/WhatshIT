@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createUnlinked } from './src/unlinked.js';
+import { createFiles } from './src/files.js';
 import { cfg, enabled, REGIONS, KODI_IDS, isKodi, kodiOn, kodiIds, kodiList, kodiName } from './src/config.js';
 import { openDb } from './src/db.js';
 import { httpError } from './src/http.js';
@@ -652,6 +653,42 @@ route('POST', /^\/api\/unlinked\/link$/, async ({ body }) => {
 route('POST', /^\/api\/unlinked\/undo$/, async ({ body }) => {
   unlinked.unlink(...unlinkedKey(body));
   return unlinkedView();
+}, { access: 'admin' });
+
+/* ---- checking the folders of the file server ---- */
+
+const files = createFiles({
+  cfg,
+  log,
+  servers: () => [
+    enabled.plex && { id: 'plex', name: 'Plex', read: () => plex.fetchLibrary() },
+    enabled.jellyfin && { id: 'jellyfin', name: 'Jellyfin', read: () => jellyfin.fetchLibrary() },
+    ...kodiIds().map((id) => ({ id, name: kodiName(id), read: () => kodis[id].fetchLibrary() })),
+  ].filter(Boolean),
+  arrs: () => [
+    enabled.radarr && { type: 'movie', name: 'Radarr', read: () => arr.listMovies() },
+    enabled.sonarr && { type: 'tv', name: 'Sonarr', read: () => arr.listSeries() },
+  ].filter(Boolean),
+});
+route('GET', /^\/api\/files$/, async () => files.view(), { access: 'admin' });
+route('POST', /^\/api\/files\/check$/, async () => {
+  files.start();
+  return files.view();
+}, { access: 'admin' });
+route('POST', /^\/api\/files\/search$/, async ({ body }) => {
+  const id = files.arrIdOf(body?.type, body?.name);
+  if (!id) throw httpError(404, t('Radarr or Sonarr does not follow this title'));
+  await arr.searchAgain(body.type, id);
+  return { ok: true };
+}, { access: 'admin' });
+route('POST', /^\/api\/files\/jellyfin-scan$/, async () => {
+  if (!enabled.jellyfin) throw httpError(400, t('Jellyfin has not been set up'));
+  try {
+    await jellyfin.scan();
+  } catch (e) {
+    throw httpError(502, t('Jellyfin unreachable ({message})', { message: reason(e) }));
+  }
+  return { ok: true };
 }, { access: 'admin' });
 
 /* ---- discover, library, details ---- */
