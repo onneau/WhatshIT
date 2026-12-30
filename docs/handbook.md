@@ -401,7 +401,7 @@ Note: WhatshIT talks to Kodi over the network, without encryption. Only use it w
 With the add-on you open your own lists in Kodi 21 with the remote control, and Kodi keeps track of what is watched per person. It works on every Kodi in which you can install add-ons, so also on an Apple TV, a Shield, an Android TV and an Android phone.
 
 1. **Allow unknown sources.** In Kodi: Settings, System, Add-ons, **Unknown sources** on.
-2. **Add your server as a source.** In Kodi: Settings, File manager, **Add source**, and enter `http://IP-OF-YOUR-SERVER:8686/kodi/`. The right address is in WhatshIT under **Settings**, **Kodi**. On a phone you can also download the file there.
+2. **Add your server as a source.** In Kodi: Settings, File manager, **Add source**, **Browse**, **Add network location**. Choose **Web server directory (HTTP)** as the protocol, the IP address of your server as the server address, `kodi` as the remote path and `8686` as the port; the user name and password stay empty. Choose OK, select the new address in the list and choose OK again. What exactly to fill in is in WhatshIT under **Settings**, **Kodi**. On a phone you can also download the file there.
 3. **Install.** In Kodi: Settings, Add-ons, **Install from zip file**, choose the source and the file.
 4. **Link.** Open WhatshIT under the video add-ons. On your phone a request appears under **Settings**, **Kodi**. Tap **Show code** and enter the 6 digits in Kodi. Everybody in the house links their own account this way.
 

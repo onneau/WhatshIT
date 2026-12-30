@@ -3192,6 +3192,19 @@
     return box;
   }
 
+  // What to fill in at "Add network location" in Kodi, with the names that Kodi has for the fields.
+  function kodiSource(folder) {
+    const u = new URL(folder);
+    const https = u.protocol === 'https:';
+    return [
+      [t('Protocol'), https ? t('Web server directory (HTTPS)') : t('Web server directory (HTTP)')],
+      [t('Server address'), u.hostname],
+      [t('Remote path'), u.pathname.replace(/^\/|\/$/g, '')],
+      [t('Port'), u.port || (https ? '443' : '80')],
+      [t('Username and password'), t('leave empty')],
+    ];
+  }
+
   // The add-on for Kodi: how to install it, the code when a Kodi asks to be linked, and which ones are linked. Everybody links their own account.
   function kodiAddonBox() {
     const box = h('div', { class: 'appbox pubbox' }, h('p', { class: 'note' }, t('Loading…')));
@@ -3229,7 +3242,9 @@
           h('summary', {}, t('Install the add-on in Kodi 21')),
           h('ol', {},
             h('li', {}, t('In Kodi: Settings, System, Add-ons. Switch on Unknown sources.')),
-            h('li', {}, t('In Kodi: Settings, File manager, Add source. Enter this address:'), ' ', h('code', {}, d.folder)),
+            h('li', {}, t('In Kodi: Settings, File manager, Add source. Choose Browse and then Add network location. Fill in:'),
+              h('dl', { class: 'kv' }, kodiSource(d.folder).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+              t('Choose OK, select the new address in the list and choose OK again. Give the source a name, for example {app}.')),
             h('li', {}, t('In Kodi: Settings, Add-ons, Install from zip file. Choose the source you added and the file {file}.', { file: d.file })),
             h('li', {}, t('Open {app} under Add-ons, Video add-ons. Kodi then asks for a code, and it appears here.'))),
           // A TV has nothing to download a file with: there Kodi always gets it from the address.

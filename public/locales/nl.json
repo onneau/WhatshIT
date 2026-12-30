@@ -1715,8 +1715,7 @@
   "Unlink": "Ontkoppelen",
   "Install the add-on in Kodi 21": "De add-on installeren in Kodi 21",
   "In Kodi: Settings, System, Add-ons. Switch on Unknown sources.": "In Kodi: Instellingen, Systeem, Add-ons. Zet Onbekende bronnen aan.",
-  "In Kodi: Settings, File manager, Add source. Enter this address:": "In Kodi: Instellingen, Bestandsbeheer, Bron toevoegen. Vul dit adres in:",
-  "In Kodi: Settings, Add-ons, Install from zip file. Choose the source you added and the file {file}.": "In Kodi: Instellingen, Add-ons, Installeer vanuit zipbestand. Kies de bron die je toevoegde en het bestand {file}.",
+  "In Kodi: Settings, Add-ons, Install from zip file. Choose the source you added and the file {file}.": "In Kodi: Instellingen, Add-ons, Add-ons installeren via een zipbestand. Kies de locatie die je toevoegde en het bestand {file}.",
   "Open {app} under Add-ons, Video add-ons. Kodi then asks for a code, and it appears here.": "Open {app} bij Add-ons, Video-add-ons. Kodi vraagt dan om een code, en die verschijnt hier.",
   "Kodi on this device? Then you can also download the file and choose it there.": "Kodi op dit apparaat? Dan kun je het bestand ook downloaden en daar kiezen.",
   "Download the add-on": "Add-on downloaden",
@@ -1745,5 +1744,14 @@
   "Done": "Klaar",
   "Clear filters": "Filters wissen",
   "Open Kodi": "Kodi openen",
-  "Link Kodi": "Kodi koppelen"
+  "Link Kodi": "Kodi koppelen",
+  "In Kodi: Settings, File manager, Add source. Choose Browse and then Add network location. Fill in:": "In Kodi: Instellingen, Bestandsbeheer, Locatie toevoegen. Kies Bladeren en dan Netwerklocatie toevoegen. Vul in:",
+  "Choose OK, select the new address in the list and choose OK again. Give the source a name, for example {app}.": "Kies OK, selecteer het nieuwe adres in de lijst en kies weer OK. Geef de locatie een naam, bijvoorbeeld {app}.",
+  "Protocol": "Protocol",
+  "Web server directory (HTTPS)": "Webservermap (HTTPS)",
+  "Web server directory (HTTP)": "Webservermap (HTTP)",
+  "Server address": "Serveradres",
+  "Remote path": "Locatie op afstand",
+  "Username and password": "Gebruikersnaam en wachtwoord",
+  "leave empty": "leeg laten"
 }

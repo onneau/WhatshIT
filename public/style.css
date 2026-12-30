@@ -1203,3 +1203,6 @@ html.tv .sheetbody { gap: 10px; }
 html.tv .qmenu { max-height: calc(92vh / 1.25); } /* the page is enlarged, see html.tv */
 html.tv .sheet { width: min(100%, 640px); padding: 12px 18px; }
 html.tv .fopts .chip { height: 32px; }
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 8px 0; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
