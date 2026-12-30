@@ -32,9 +32,21 @@ Your movies are in Plex, your series are spread over three streaming services, a
 
 And more: film collections (every James Bond in order), requests to Radarr and Sonarr, ratings from IMDb and Rotten Tomatoes, recaps of what you already watched, and notifications on Android.
 
-### On every screen
+### Works on what you already have
 
-WhatshIT is a website: open it on your phone, tablet or computer, also on an iPhone. For **Android** and **Android TV** there is an app that opens Plex, Jellyfin or a streaming app right on the title. On the TV you control everything with the arrows of the remote.
+WhatshIT is a website, so there is nothing to install. Open it in a recent version of Safari, Chrome, Edge or Firefox.
+
+| Device | How you use it | Good to know |
+| --- | --- | --- |
+| **iPhone and iPad** | In Safari. Choose Share, **Add to Home Screen** and it behaves like an app | All features of the website. **Watch** opens Plex, Jellyfin or the streaming service as a web page; you play IPTV with VLC or Infuse |
+| **Mac, Windows, Linux** | In your browser | All features of the website |
+| **Android** (8 or newer) | In your browser or with the app | The app opens Plex, Jellyfin and streaming apps directly and gives notifications |
+| **Android TV** and Google TV | With the app | Everything with the arrows of your remote |
+| **Apple TV** and other TVs | No app of its own | With **Kodi** on your TV you start movies and series from your phone, with **Play on the TV**. Or open a stream from your IPTV or file server in **VLC** on your phone and send it from VLC to the TV, with AirPlay or Chromecast |
+
+Notifications outside the page only exist in the Android app. On other devices you see them as soon as you open WhatshIT. More about Apple is in the [handbook](docs/handbook.md#on-an-iphone-or-ipad).
+
+**The server** runs on anything with Docker (NAS, mini PC, server, Raspberry Pi with a 64-bit system) or on Proxmox.
 
 ![WhatshIT on the TV](docs/img/tv.png)
 
