@@ -7,6 +7,7 @@
 #
 #   bash whatshit-lxc.sh            new installation
 #   bash whatshit-lxc.sh update     update an existing installation to the newest version
+#   bash whatshit-lxc.sh auto       let an existing installation update itself every night
 #
 # You can skip every question by setting the value beforehand, for example
 #   WI_CTID=120 WI_RAM=1024 bash whatshit-lxc.sh
@@ -435,6 +436,74 @@ exit 1
 WI_INSTALL_EOF
 }
 
+# --- whatshit-autoupdate: update Debian, Node and WhatshIT every night --------------------------
+write_auto() {
+  cat > "$TMP/auto.sh" <<'WI_AUTO_EOF'
+#!/usr/bin/env bash
+# whatshit-autoupdate: updates Debian, Node and WhatshIT every night (started by whatshit-autoupdate.timer).
+# A part that fails does not hold up the rest. Read the report with: journalctl -u whatshit-autoupdate
+set -uo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+exec 9>"${WI_LOCK:-/run/whatshit-autoupdate.lock}"
+flock -n 9 || { echo "An update is already running."; exit 0; }
+
+PORT=$(sed -n 's/^PORT=//p' "${WI_CONF_DIR:-/etc/whatshit}/whatshit.env" 2>/dev/null | tail -n1 | tr -d '[:space:]')
+fails=0
+healthy() {
+  local _
+  for _ in $(seq 1 "${WI_WAIT:-40}"); do
+    curl -fsS --max-time 2 "http://127.0.0.1:${PORT:-8686}/health" >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+
+echo "--> Updating Debian and Node"
+apt=(apt-get -y -q -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+before=$(dpkg-query -W 2>/dev/null)
+dpkg --configure -a
+if "${apt[@]}" update && "${apt[@]}" upgrade; then
+  "${apt[@]}" clean
+else
+  echo "Error: updating Debian did not work." >&2; fails=1
+fi
+if [[ $(dpkg-query -W 2>/dev/null) != "$before" ]]; then
+  echo "Packages were renewed; WhatshIT restarts to use them."
+  systemctl restart whatshit
+fi
+
+echo "--> Updating WhatshIT"
+whatshit-update || fails=1
+
+if healthy; then echo "WhatshIT is running."; else echo "Error: WhatshIT does not answer." >&2; fails=1; fi
+exit "$fails"
+WI_AUTO_EOF
+  cat > "$TMP/auto.service" <<'WI_AUTO_EOF'
+[Unit]
+Description=Update WhatshIT, Debian and Node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/whatshit-autoupdate
+TimeoutStartSec=45min
+WI_AUTO_EOF
+  cat > "$TMP/auto.timer" <<'WI_AUTO_EOF'
+[Unit]
+Description=Update WhatshIT every night
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+WI_AUTO_EOF
+}
+
 # ----------------------------------------------------------------------------------------------
 # GitHub access
 # ----------------------------------------------------------------------------------------------
@@ -697,19 +766,8 @@ EOF
 # ----------------------------------------------------------------------------------------------
 # Updating
 # ----------------------------------------------------------------------------------------------
-update_mode() {
-  check_host
-  TMP=$(mktemp -d)
-  chmod 700 "$TMP"
-  local force=()
-  local a
-  for a in "$@"; do
-    case $a in
-      --force) force=(--force) ;;
-      *) die "Unknown option: $a" ;;
-    esac
-  done
-
+# Finds the container with WhatshIT (or asks for it) and makes sure that it runs.
+find_container() {
   if [[ -z $WI_CTID ]]; then
     local found=() id cfg
     for id in $(pct list 2>/dev/null | awk 'NR > 1 {print $1}'); do
@@ -732,6 +790,22 @@ update_mode() {
     pct start "$WI_CTID"
     sleep 5
   fi
+}
+
+update_mode() {
+  check_host
+  TMP=$(mktemp -d)
+  chmod 700 "$TMP"
+  local force=()
+  local a
+  for a in "$@"; do
+    case $a in
+      --force) force=(--force) ;;
+      *) die "Unknown option: $a" ;;
+    esac
+  done
+
+  find_container
 
   step "Updating"
   write_payloads
@@ -742,17 +816,45 @@ update_mode() {
   FINISHED=1
 }
 
+# auto = update by itself every night, auto off = turn that off again
+auto_mode() {
+  check_host
+  TMP=$(mktemp -d)
+  chmod 700 "$TMP"
+  find_container
+  case "${1:-}" in
+    on | '')
+      write_payloads
+      write_auto
+      pct push "$WI_CTID" "$TMP/update.sh" /usr/local/bin/whatshit-update
+      pct push "$WI_CTID" "$TMP/auto.sh" /usr/local/bin/whatshit-autoupdate
+      pct push "$WI_CTID" "$TMP/auto.service" /etc/systemd/system/whatshit-autoupdate.service
+      pct push "$WI_CTID" "$TMP/auto.timer" /etc/systemd/system/whatshit-autoupdate.timer
+      pct exec "$WI_CTID" -- chmod 755 /usr/local/bin/whatshit-update /usr/local/bin/whatshit-autoupdate
+      pct exec "$WI_CTID" -- systemctl daemon-reload
+      pct exec "$WI_CTID" -- systemctl enable --now whatshit-autoupdate.timer
+      ok "Container $WI_CTID updates itself every night around half past four" ;;
+    off)
+      pct exec "$WI_CTID" -- systemctl disable --now whatshit-autoupdate.timer
+      ok "Updating automatically is off" ;;
+    *) die "Choose on or off." ;;
+  esac
+  FINISHED=1
+}
+
 usage() {
   cat <<EOF
 Usage:
   bash $SELF            new installation of WhatshIT in an LXC container
   bash $SELF update     update WhatshIT in the existing container (--force = reinstall)
+  bash $SELF auto       let the container update itself every night (auto off = turn that off again)
 EOF
 }
 
 case "${1:-install}" in
   install) install_mode ;;
   update) shift; update_mode "$@" ;;
+  auto) shift; auto_mode "$@" ;;
   -h|--help|help) usage ;;
   *) usage; exit 1 ;;
 esac
