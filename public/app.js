@@ -456,7 +456,7 @@
       type: 'button',
       'data-type': item.type,
       'data-id': item.tmdb_id,
-      onclick: () => navigateToTitle(item.type, item.tmdb_id),
+      onclick: () => (SEL.bar && btn.closest('.cwrap') ? pickCard(btn) : navigateToTitle(item.type, item.tmdb_id)),
     },
     h('span', { class: 'frame' }, posterEl(item, 'w342'), tag, src.length ? h('span', { class: 'src' }, src) : null),
     h('span', { class: 'bar' }, pct ? h('i', { class: st.status === 'seen' ? 'seen' : 'partial', style: `width:${pct}%` }) : null),
@@ -529,6 +529,119 @@
       }, icon('check', 14)));
     }
     return wrap;
+  }
+
+  /* ------------------------- choosing several titles in Discover ------------------------- */
+
+  // With "Choose" a tap on a card puts a tick on it instead of opening it, and a bar at the bottom does the same thing with everything you
+  // chose. On a TV: OK puts the tick, Back jumps to the bar, and Back once more stops.
+  const SEL = { bar: null, picked: new Map(), last: null };
+  const SEL_MAX = 100; // the same limit as on the server
+
+  function startSelecting(first) {
+    if (SEL.bar) return;
+    SEL.picked.clear();
+    SEL.last = null;
+    SEL.bar = h('div', { id: 'selbar', role: 'region', 'aria-label': t('Choose several titles') });
+    $('#shell').append(SEL.bar);
+    document.body.classList.add('selecting');
+    if (first) pickCard(first);
+    drawSelBar();
+    if (isTvMode()) ($('#content button.card[aria-pressed="true"]') || $('#content button.card'))?.focus();
+  }
+
+  function stopSelecting() {
+    if (!SEL.bar) return;
+    const inBar = SEL.bar.contains(document.activeElement);
+    SEL.bar.remove();
+    SEL.bar = null;
+    SEL.picked.clear();
+    document.body.classList.remove('selecting');
+    for (const c of document.querySelectorAll('button.card[aria-pressed]')) c.removeAttribute('aria-pressed');
+    $('#selstart')?.setAttribute('aria-pressed', 'false');
+    if (inBar) (SEL.last?.isConnected && !SEL.last.closest('[hidden]') ? SEL.last : $('#selstart'))?.focus({ preventScroll: true });
+  }
+
+  function pickCard(btn) {
+    SEL.last = btn;
+    if (SEL.picked.has(btn)) SEL.picked.delete(btn);
+    else if (SEL.picked.size >= SEL_MAX) return toast(t('You can do {n} titles at a time at most.', { n: SEL_MAX }), 'error');
+    else SEL.picked.set(btn, CARD_ITEMS.get(btn));
+    btn.setAttribute('aria-pressed', String(SEL.picked.has(btn)));
+    drawSelBar();
+  }
+
+  // Escape or Back: first to the bar (only useful with the arrows), then stop.
+  function selBack() {
+    const first = SEL.bar.querySelector('button:not(:disabled)');
+    if (isTvMode() && SEL.picked.size && !SEL.bar.contains(document.activeElement)) first?.focus();
+    else stopSelecting();
+  }
+
+  function drawSelBar() {
+    const n = SEL.picked.size;
+    const key = SEL.bar.contains(document.activeElement) ? document.activeElement.dataset.k : null;
+    const btn = (k, name, text, run, off) => h('button', { class: 'btn', type: 'button', 'data-k': k, disabled: off, onclick: run }, icon(name, 16), h('span', {}, text));
+    fill(SEL.bar,
+      h('p', { role: 'status' }, n ? tn(n, '{n} title chosen', '{n} titles chosen') : t('Choose titles'),
+        isTvMode() ? h('small', {}, t('OK: put a tick. Back: to these buttons.')) : null),
+      btn('watched', 'eye', t('Watched'), () => runSelection('watched'), !n),
+      btn('dismiss', 'close', t('Not interested'), () => runSelection('dismiss'), !n),
+      btn('stop', 'back', t('Stop choosing'), stopSelecting));
+    if (key) SEL.bar.querySelector(`[data-k="${key}"]`)?.focus({ preventScroll: true });
+  }
+
+  // The cards disappear right away and the work runs in the background; what fails comes back, and Undo brings everything back.
+  function runSelection(action) {
+    const chosen = [...SEL.picked].map(([btn, item]) => ({ wrap: btn.closest('.cwrap'), type: item.type, tmdb_id: item.tmdb_id }));
+    if (!chosen.length) return;
+    const hide = (list, on) => { for (const c of list) c.wrap.hidden = on; };
+    const send = (list, on) => api('/api/bulk', { action, on, items: list.map(({ type, tmdb_id }) => ({ type, tmdb_id })) });
+    const same = (list) => (c) => list.some((x) => x.type === c.type && x.tmdb_id === c.tmdb_id);
+    hide(chosen, true);
+    stopSelecting();
+    // Everything on the page handled: fetch the next titles by itself.
+    if (!$('#content .cwrap:not([hidden])')) $('#content .btn.more:not([hidden])')?.click();
+    if (isTvMode()) ($('#content .cwrap:not([hidden]) button.card') || $('#selstart'))?.focus();
+    send(chosen, true).then((r) => {
+      noteWriteback(r.writeback);
+      const failed = chosen.filter(same(r.failed));
+      const done = chosen.filter((c) => !failed.includes(c));
+      hide(failed, false);
+      if (failed.length) toast(tn(failed.length, '{n} title did not work: {message}', '{n} titles did not work: {message}', { message: r.failed[0].message }), 'error');
+      if (!done.length) return;
+      toast(action === 'watched' ? tn(done.length, '{n} title marked as watched', '{n} titles marked as watched') : tn(done.length, '{n} title hidden from Discover', '{n} titles hidden from Discover'), null, {
+        label: t('Undo'),
+        run: async () => {
+          hide(done, false);
+          try {
+            noteWriteback((await send(done, false)).writeback);
+          } catch (e) {
+            hide(done, true);
+            toast(e.message, 'error');
+          }
+        },
+      });
+    }, (e) => {
+      hide(chosen, false);
+      toast(e.message, 'error');
+    });
+  }
+
+  /* ------------------------- languages you do not want in Discover ------------------------- */
+
+  const langName = (code) => {
+    try {
+      const n = new Intl.DisplayNames([i18n.locale], { type: 'language' }).of(code);
+      return n ? n[0].toUpperCase() + n.slice(1) : code;
+    } catch { return code; }
+  };
+  const langKey = (item) => (item.lang === 'cn' ? 'zh' : item.lang); // TMDB has a code of its own for Cantonese
+  const hiddenLangs = () => ({ movie: [...(S.me?.hide_langs?.movie || [])], tv: [...(S.me?.hide_langs?.tv || [])] });
+  async function saveLang(type, code, on) {
+    const v = hiddenLangs();
+    for (const k of [].concat(type)) v[k] = on ? [...new Set([...v[k], code])] : v[k].filter((c) => c !== code);
+    S.me = await api('/api/me', { hide_langs: v }, 'PUT');
   }
 
   /* ------------------------- long press: process a title quickly ------------------------- */
@@ -622,7 +735,7 @@
   // once the finger has been lifted (QM.blockClick); otherwise releasing immediately chooses the first option.
   function openQuick(b, fromTouch) {
     const item = CARD_ITEMS.get(b);
-    if (!item || QM.el || isOpen()) return;
+    if (!item || QM.el || SEL.bar || isOpen()) return;
     Object.assign(QM, { item, view: 'main', busy: false, confirm: null, lists: null, at: Date.now(), token: QM.token + 1 });
     if (fromTouch) QM.blockClick = Date.now() + 5000;
     QM.el = h('div', { id: 'qmenu', class: 'qwrap' },
@@ -806,6 +919,33 @@
       });
     }
 
+    if (S.view === 'discover' && !S.q && !S.colId) {
+      const lang = langKey(item);
+      if (/^[a-z]{2}$/.test(lang || '') && lang !== 'en' && lang !== i18n.lang) { // hiding your own language or English: only under Settings
+        const words = { language: langName(lang) };
+        out.push({
+          key: 'lang',
+          icon: 'eyeoff',
+          label: tv ? t('Hide all series in: {language}', words) : t('Hide all movies in: {language}', words),
+          sure: true,
+          run: () => quickAct({
+            call: async () => { await saveLang(item.type, lang, true); renderView(); },
+            undo: async () => { await saveLang(item.type, lang, false); renderView(); },
+            done: tv ? t('Series in {language} are hidden from Discover', words) : t('Movies in {language} are hidden from Discover', words),
+          }),
+        });
+      }
+      out.push({
+        key: 'select',
+        icon: 'check',
+        label: t('Choose several titles'),
+        run: () => {
+          closeQuick();
+          startSelecting(Array.from(document.querySelectorAll('#content button.card')).find((c) => CARD_ITEMS.get(c) === item));
+        },
+      });
+    }
+
     out.push({
       key: 'details',
       icon: 'chevron',
@@ -900,7 +1040,7 @@
     document.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' || e.isPrimary === false) return;
       const b = cardAt(e.target);
-      if (!b || QM.el || isOpen()) return;
+      if (!b || QM.el || SEL.bar || isOpen()) return;
       stop();
       opened = false;
       hold = b;
@@ -1005,13 +1145,74 @@
 
   /* --------------------------------- weergaven --------------------------------- */
 
+  // A collection in the search results: poster, name and that it is a collection.
+  const collectionLink = (c) => h('a', { class: 'colcard', href: `#discover/collection/${c.id}` },
+    h('span', { class: 'qthumb' }, thumbEl(imgUrl(c.poster, 'w92'))),
+    h('span', {}, h('b', {}, c.name), h('small', {}, t('Film collection'))), icon('chevron', 16));
+
+  const inHouse = (s) => s.in_plex || s.in_jellyfin || s.in_kodi || s.in_files;
+  const seenOf = (parts) => t('{done} of {total} watched', { done: parts.filter((p) => p.state.status === 'seen').length, total: parts.length });
+
+  // All films of one collection (James Bond), in the order in which they came out.
+  function collectionView(id) {
+    const root = h('section', { class: 'colview' });
+    const back = h('a', { class: 'back', href: '#discover' }, t('← Discover'));
+    fill(root, back, h('p', { class: 'note' }, t('Loading…')));
+    const load = async () => {
+      let c;
+      try {
+        c = await api(`/api/collection/${id}`);
+      } catch (e) {
+        return void fill(root, back, empty(t('Loading failed'), e.message));
+      }
+      const home = c.parts.filter((p) => inHouse(p.state)).length;
+      const asked = c.parts.filter((p) => !inHouse(p.state) && p.state.arr).length;
+      const missing = (p) => !inHouse(p.state) && !p.state.arr;
+      const send = async (e, action, parts, ask) => {
+        const btn = e.currentTarget;
+        if (!await askYesNo({ title: c.name, text: ask, yes: t('Yes'), no: t('No') })) return;
+        btn.disabled = true;
+        try {
+          const r = await api(`/api/collection/${id}`, { action, ids: parts.map((p) => p.tmdb_id) });
+          if (r.done.length) toast(action === 'request' ? tn(r.done.length, '{n} movie requested from Radarr', '{n} movies requested from Radarr') : tn(r.done.length, '{n} movie put on your watchlist', '{n} movies put on your watchlist'));
+          if (r.failed.length) toast(tn(r.failed.length, '{n} title did not work: {message}', '{n} titles did not work: {message}', { message: `${r.failed[0].title}: ${r.failed[0].message}` }), 'error');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+        await load();
+        root.querySelector('.colacts .btn:not(:disabled), button.card')?.focus({ preventScroll: true });
+      };
+      const all = c.parts.filter((p) => !p.state.watchlist);
+      const gaps = all.filter(missing);
+      const toAsk = S.cfg.radarr && S.me?.can_request ? c.parts.filter(missing) : [];
+      const act = (name, label, action, parts, ask) => (parts.length
+        ? h('button', { class: 'btn small', type: 'button', onclick: (e) => send(e, action, parts, ask) }, icon(name, 14), h('span', {}, label), h('small', {}, String(parts.length)))
+        : null);
+      const n = (parts) => tn(parts.length, '{n} movie', '{n} movies');
+      fill(root, back,
+        h('h1', { class: 'h' }, c.name),
+        h('p', { class: 'colsum' }, [seenOf(c.parts), home ? t('{n} at home', { n: home }) : null, asked ? t('{n} requested', { n: asked }) : null].filter(Boolean).join(' · ')),
+        c.overview ? h('p', { class: 'note' }, c.overview) : null,
+        h('div', { class: 'colacts' },
+          act('bookmark', t('All on my watchlist'), 'watchlist', all, t('This puts {movies} on your watchlist.', { movies: n(all) })),
+          gaps.length < all.length ? act('bookmark', t('Only what is missing on my watchlist'), 'watchlist', gaps, t('This puts {movies} on your watchlist: the ones that are not at home and not requested.', { movies: n(gaps) })) : null,
+          act('plus', t('Request what is missing from Radarr'), 'request', toAsk, t('This requests {movies} from Radarr. They are downloaded as soon as they are found, and they come on your watchlist.', { movies: n(toAsk) }))),
+        h('div', { class: 'grid' }, c.parts.map((p) => card(p))));
+    };
+    load();
+    return root;
+  }
+
   function discoverView() {
+    if (S.colId) return collectionView(S.colId);
     const root = h('section');
     if (S.q) {
+      const cols = h('div', { class: 'colcards' });
       root.append(h('h1', { class: 'h' }, t('Results for “{q}”', { q: S.q })));
-      root.append(pagedGrid(
+      root.append(cols, pagedGrid(
         async (i) => {
           const r = await api(`/api/search?q=${encodeURIComponent(S.q)}&page=${i + 1}`);
+          if (!i) fill(cols, (r.collections || []).map(collectionLink));
           return { items: r.results, hasMore: r.page < r.total_pages };
         },
         empty(t('Nothing found'), t('Try another spelling or the original title.')),
@@ -1020,7 +1221,15 @@
     }
     const kinds = [['trending', t('Trending this week')], ['movies', t('Popular movies')], ['tv', t('Popular series')]];
     if (!kinds.some(([k]) => k === S.kind)) S.kind = 'trending';
-    root.append(h('div', { class: 'toolbar' }, chipGroup(t('Show'), kinds, S.kind, (v) => { S.kind = v; saveFilters(); renderView(); })));
+    const choose = h('button', {
+      id: 'selstart', class: 'btn small', type: 'button', 'aria-pressed': 'false', title: t('Choose several titles'),
+      onclick: () => {
+        if (SEL.bar) return stopSelecting();
+        startSelecting();
+        choose.setAttribute('aria-pressed', 'true');
+      },
+    }, icon('check', 14), t('Choose'));
+    root.append(h('div', { class: 'toolbar' }, h('div', { class: 'row' }, chipGroup(t('Show'), kinds, S.kind, (v) => { S.kind = v; saveFilters(); renderView(); }), choose)));
     // The server skips watched, requested and hidden titles and says at which TMDB page it continues next time.
     let cursor = 1;
     root.append(pagedGrid(
@@ -2617,6 +2826,39 @@
     return box;
   }
 
+  // Languages you do not want in Discover, for films and series separately. Belongs to the person, so it applies on every device.
+  const LANGS = ['ar', 'bn', 'cs', 'da', 'de', 'el', 'en', 'es', 'fa', 'fi', 'fr', 'he', 'hi', 'hu', 'id', 'it', 'ja', 'kn', 'ko', 'ml', 'ms', 'nl', 'no', 'pa', 'pl', 'pt', 'ro', 'ru', 'sv', 'ta', 'te', 'th', 'tl', 'tr', 'uk', 'ur', 'vi', 'zh'];
+  function langsBox() {
+    const box = h('div', { class: 'langbox' });
+    const draw = (focus) => {
+      const cur = hiddenLangs();
+      const used = [...new Set([...cur.movie, ...cur.tv])].sort((a, b) => langName(a).localeCompare(langName(b)));
+      const save = async (type, code, on, key) => {
+        try {
+          await saveLang(type, code, on);
+        } catch (e) {
+          toast(e.message, 'error');
+        }
+        if (box.isConnected) draw(key);
+      };
+      const chip = (type, code, label) => {
+        const on = cur[type].includes(code);
+        return h('button', { class: 'chip', type: 'button', 'data-k': `${code}-${type}`, 'aria-pressed': String(on), 'aria-label': `${langName(code)}: ${label}`, onclick: () => save(type, code, !on, `${code}-${type}`) }, label);
+      };
+      const add = h('select', { class: 'field', 'aria-label': t('Hide a language'), 'data-k': 'add' },
+        h('option', { value: '' }, t('Hide a language…')),
+        LANGS.filter((c) => !used.includes(c)).map((c) => [c, langName(c)]).sort((a, b) => a[1].localeCompare(b[1])).map(([c, n]) => h('option', { value: c }, n)));
+      add.addEventListener('change', () => { if (add.value) save(['movie', 'tv'], add.value, true, `${add.value}-movie`); });
+      fill(box,
+        used.map((c) => h('div', { class: 'langrow' }, h('b', {}, langName(c)), chip('movie', c, t('Movies')), chip('tv', c, t('Series')))),
+        used.length ? null : h('p', { class: 'note' }, t('You see all languages.')),
+        add);
+      if (focus) (box.querySelector(`[data-k="${focus}"]`) || add).focus({ preventScroll: true });
+    };
+    draw();
+    return box;
+  }
+
   // With several Kodi's: which of them runs on this device itself (this choice only applies to this device, like the number of cards).
   function kodiHereBox() {
     const box = h('div', { class: 'colpick', role: 'group', 'aria-label': t('Kodi on this device') });
@@ -3549,6 +3791,10 @@
           h('h2', {}, t('Cards per row')),
           h('p', { class: 'lead' }, t('How many cards sit side by side. This only applies to this device: pick something different on your TV than on your phone.')),
           colsBox()),
+        h('div', {},
+          h('h2', {}, t('Languages in Discover')),
+          h('p', { class: 'lead' }, t('Choose the languages you never want to see in Discover, for movies and series separately. It is about the language something was made in. Searching still finds everything, and your library and lists stay as they are. This only applies to you, on all your devices.')),
+          langsBox()),
         APP && manyKodis() ? h('div', {},
           h('h2', {}, t('Kodi on this device')),
           h('p', { class: 'lead' }, t("You have set up several Kodi's. Which of them runs on this device itself? On a TV, {app} then starts that Kodi for you and brings you back after Stop. This only applies to this device.")),
@@ -3649,6 +3895,7 @@
   }
 
   function renderView() {
+    stopSelecting();
     const main = $('#content');
     for (const a of document.querySelectorAll('.tabs a')) {
       if (a.dataset.view === S.view) a.setAttribute('aria-current', 'page');
@@ -3714,7 +3961,7 @@
   }
 
   // The address of the current view, also when a list of your own is open.
-  const viewHash = () => (S.view === 'lists' && S.listId ? `lists/${S.listId}` : S.view === 'settings' && S.sub ? `settings/${S.sub}` : S.view === 'mine' ? `mine/${S.mine}` : S.view);
+  const viewHash = () => (S.view === 'discover' && S.colId ? `discover/collection/${S.colId}` : S.view === 'lists' && S.listId ? `lists/${S.listId}` : S.view === 'settings' && S.sub ? `settings/${S.sub}` : S.view === 'mine' ? `mine/${S.mine}` : S.view);
 
   function navigateToTitle(type, id) {
     T.pushed = true;
@@ -3741,7 +3988,7 @@
 
   async function openTitle(type, id) {
     const token = ++T.token;
-    Object.assign(T, { type, id, data: null, open: new Set(), eps: new Map(), sel: new Map(), busy: false, src: null, panel: null, extras: null, lastFocus: null, opener: null, hadPanel: false, focusPanel: false });
+    Object.assign(T, { type, id, data: null, open: new Set(), eps: new Map(), sel: new Map(), busy: false, src: null, panel: null, extras: null, lastFocus: null, opener: null, hadPanel: false, focusPanel: false, col: null });
     showDrawer();
     renderDrawer();
     try {
@@ -3749,6 +3996,7 @@
       if (token !== T.token) return;
       T.data = data;
       loadExtras(token);
+      if (data.collection) loadCollection(token);
       if (type === 'tv') {
         const s = data.seasons.find((x) => x.watched < x.episode_count) || null;
         if (s) {
@@ -3762,6 +4010,16 @@
     } catch (e) {
       if (token === T.token) renderDrawer(e);
     }
+  }
+
+  // The other films of the same collection. Just like the ratings: they appear when they are there.
+  async function loadCollection(token) {
+    try {
+      const c = await api(`/api/collection/${T.data.collection.id}`);
+      if (token !== T.token || c.parts.length < 2) return;
+      T.col = c;
+      renderDrawer();
+    } catch { /* the page works without */ }
   }
 
   // Ratings and broadcast time come from other sources and must not hold up the page: they appear when they are there.
@@ -4531,6 +4789,30 @@
     return out;
   }
 
+  // All parts of the collection this film belongs to, in the order in which they came out. A part replaces the film in the panel, so that
+  // closing still goes back to where you came from.
+  function collectionBlock(d) {
+    const c = T.col;
+    if (!c) return null;
+    const go = (id) => {
+      history.replaceState(history.state, '', `#${viewHash()}/movie/${id}`);
+      onRoute();
+    };
+    return h('section', { class: 'cast', 'aria-label': c.name },
+      h('div', { class: 'colhead' },
+        h('h3', {}, c.name),
+        h('small', {}, seenOf(c.parts)),
+        h('a', { class: 'btn small', href: `#discover/collection/${c.id}` }, t('Show all'))),
+      h('div', { class: 'castrow colrow' }, c.parts.map((p) => {
+        const st = p.tmdb_id === d.tmdb_id ? d.state : p.state;
+        const mark = st.status === 'seen' ? t('Watched') : inHouse(st) ? t('At home') : st.arr ? t('Requested') : null;
+        return h('button', { class: 'cp', type: 'button', 'aria-current': p.tmdb_id === d.tmdb_id ? 'true' : null, onclick: () => { if (p.tmdb_id !== d.tmdb_id) go(p.tmdb_id); } },
+          h('span', { class: 'cpf' }, posterEl(p, 'w185'), st.status === 'seen' ? h('span', { class: 'tag seen' }, icon('check', 12)) : null),
+          h('b', {}, p.title),
+          h('small', {}, [p.year || t('Unknown'), mark].filter(Boolean).join(' · ')));
+      })));
+  }
+
   // The lead actors, as a row that you can slide sideways.
   function castBlock(d) {
     if (!d.cast?.length) return null;
@@ -4912,6 +5194,7 @@
         panelBlock(d),
         resumeBlock(d),
         whereToWatch(d),
+        collectionBlock(d),
         isTv && d.seasons?.length ? h('div', { class: 'seasons' }, h('h3', {}, t('Episodes')), d.seasons.map(seasonSection)) : null));
     dr.scrollTop = top;
     if (T.jump) {
@@ -5088,6 +5371,8 @@
     const v = VIEWS.includes(view) ? view : 'discover';
     let listId = null;
     if (v === 'lists' && /^\d+$/.test(parts[0] || '')) listId = Number(parts.shift());
+    let colId = null;
+    if (v === 'discover' && parts[0] === 'collection' && /^\d+$/.test(parts[1] || '')) colId = Number(parts.splice(0, 2)[1]);
     let sub = '';
     const legacyId = LEGACY_IDS[v]?.[parts[0]];
     if (legacyId) { // a Dutch address from version 3.9.0 or earlier (the list Requested was already called that since 3.8.0)
@@ -5103,10 +5388,11 @@
       sub = S.mine;
     }
     const [type, id] = parts;
-    const key = `${v}:${listId ?? ''}:${sub}:${v === 'mine' ? S.seenMode : ''}`;
+    const key = `${v}:${colId ?? ''}:${listId ?? ''}:${sub}:${v === 'mine' ? S.seenMode : ''}`;
     if (key !== shownView) {
       S.view = v;
       S.listId = listId;
+      S.colId = colId;
       S.sub = v === 'settings' ? sub : '';
       shownView = key;
       renderView();
@@ -5494,7 +5780,7 @@
       if (!open && (input.value || S.q)) { // closing the field also wipes the search
         input.value = '';
         S.q = '';
-        if (S.view === 'discover') renderView();
+        if (S.view === 'discover' && !S.colId) renderView();
       }
       setOpen(open);
     });
@@ -5552,6 +5838,7 @@
         return quickBack();
       }
       if (isOpen()) closeDrawer();
+      else if (SEL.bar && $('#syncpanel').hidden && !$('#dlg')) selBack();
       else if (!$('#syncpanel').hidden) {
         toggleSyncPanel(false);
         $('#syncbtn').focus();
@@ -5563,7 +5850,7 @@
       clearTimeout(timer);
       timer = setTimeout(() => {
         S.q = input.value.trim();
-        if (S.view !== 'discover') location.hash = 'discover';
+        if (S.view !== 'discover' || S.colId) location.hash = 'discover';
         else renderView();
       }, 350);
     });
@@ -5571,7 +5858,7 @@
       e.preventDefault();
       clearTimeout(timer);
       S.q = input.value.trim();
-      if (S.view !== 'discover') location.hash = 'discover';
+      if (S.view !== 'discover' || S.colId) location.hash = 'discover';
       else renderView();
       input.blur();
     });

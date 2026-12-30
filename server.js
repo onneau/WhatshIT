@@ -500,6 +500,7 @@ route('PUT', /^\/api\/me$/, async ({ user, body }) => {
   const own = {};
   for (const k of ['name', 'plex_token', 'writeback']) if (body[k] !== undefined) own[k] = body[k];
   users.update(user.id, own);
+  if (body.hide_langs !== undefined) users.setHideLangs(user.id, body.hide_langs);
   return users.pub(users.get(user.id));
 });
 
@@ -733,9 +734,53 @@ route('POST', /^\/api\/files\/jellyfin-scan$/, async () => {
 route('GET', /^\/api\/search$/, async ({ query, user }) => {
   const q = (query.get('q') || '').trim();
   if (!q) return { results: [], page: 1, total_pages: 1 };
-  const r = await tmdb.search(q, intParam(query.get('page'), 1, 50) || 1);
-  return { ...r, results: queries.decorate(user.id, r.results) };
+  const page = intParam(query.get('page'), 1, 50) || 1;
+  const r = await tmdb.search(q, page);
+  // On the first page also the film collections with that name. If that fails, you simply do not see them.
+  const collections = page === 1 ? await tmdb.searchCollections(q).catch(() => []) : [];
+  return { ...r, results: queries.decorate(user.id, r.results), collections };
 });
+
+/* ---- film collections (James Bond) ---- */
+
+route('GET', /^\/api\/collection\/(\d+)$/, async ({ params, user }) => {
+  const c = await tmdb.collection(Number(params[0]));
+  return { ...c, parts: queries.decorate(user.id, c.parts) };
+});
+
+// Several films of a collection at once: action = watchlist or request. The website sends which ones (after you have seen how many it
+// is); only films that really are in the collection count, and what is already on it or already there is skipped.
+route('POST', /^\/api\/collection\/(\d+)$/, async ({ params, body, user }) => {
+  const action = body.action === 'request' ? 'request' : 'watchlist';
+  if (action === 'request') mayRequest(user, 'movie');
+  const c = await tmdb.collection(Number(params[0]));
+  const asked = new Set((Array.isArray(body.ids) ? body.ids : []).map(Number));
+  const todo = queries.decorate(user.id, c.parts.filter((p) => asked.has(p.tmdb_id)))
+    .filter((p) => (action === 'request' ? !atHome(p.state) : !p.state.watchlist));
+  const { done, failed } = await inTurn(todo, (p) => (action === 'request' ? requestTitle(user, 'movie', p.tmdb_id) : addToWatchlist(user.id, 'movie', p.tmdb_id)));
+  return { done, failed };
+});
+
+// Does one thing for several titles, a few at a time. What fails does not hold up the rest: { done: [ids], failed: [{ id, title, message }] }.
+async function inTurn(items, fn) {
+  const queue = [...items];
+  const done = [];
+  const failed = [];
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    for (let it = queue.shift(); it; it = queue.shift()) {
+      try {
+        const out = await fn(it);
+        done.push({ type: it.type, tmdb_id: it.tmdb_id, out });
+      } catch (e) {
+        failed.push({ type: it.type, tmdb_id: it.tmdb_id, title: it.title || '', message: e.message });
+      }
+    }
+  }));
+  return { done: done.map(({ type, tmdb_id }) => ({ type, tmdb_id })), failed, results: done.map((d) => d.out) };
+}
+
+// Already in the library, or with Radarr or Sonarr.
+const atHome = (s) => s.in_plex || s.in_jellyfin || s.in_kodi || s.in_files || !!s.arr;
 
 // Discover. Titles this user is "not interested" in are filtered out. kind=dismissed shows exactly those titles.
 const DISCOVER_MAX_PAGES = 10; // this many TMDB pages per list, at most
@@ -743,7 +788,7 @@ const DISCOVER_MIN_SHOWN = 12; // a response tries to give at least this many ti
 
 // Handled: the user or the household has already done something with it, so it no longer needs to be discovered.
 const isProcessed = (s) => s.status !== 'unseen' || s.wanted || s.watchlist || s.lists > 0
-  || s.in_plex || s.in_jellyfin || s.in_kodi || s.in_files || !!s.arr;
+  || atHome(s);
 
 route('GET', /^\/api\/discover$/, async ({ query, user }) => {
   if (query.get('kind') === 'dismissed') {
@@ -759,6 +804,9 @@ route('GET', /^\/api\/discover$/, async ({ query, user }) => {
   // page itself. The client passes `next` back.
   let page = intParam(query.get('page'), 1, DISCOVER_MAX_PAGES + 1) || 1;
   const hidden = queries.dismissedKeys(user.id);
+  const langs = users.pub(user).hide_langs;
+  // TMDB has a code of its own for Cantonese (cn); whoever hides Chinese means that too.
+  const unwanted = (x) => langs[x.type].includes(x.lang === 'cn' ? 'zh' : x.lang);
   const results = [];
   const have = new Set();
   let last = 0;
@@ -769,7 +817,7 @@ route('GET', /^\/api\/discover$/, async ({ query, user }) => {
     if (!last) break;
     const fresh = r.results.filter((x) => {
       const key = `${x.type}:${x.tmdb_id}`;
-      if (hidden.has(key) || have.has(key)) return false;
+      if (hidden.has(key) || have.has(key) || unwanted(x)) return false;
       have.add(key);
       return true;
     });
@@ -778,18 +826,35 @@ route('GET', /^\/api\/discover$/, async ({ query, user }) => {
   return { results, more: last > 0 && page <= DISCOVER_MAX_PAGES, next: page };
 });
 
+async function setDismissed(userId, type, id, on) {
+  if (!on) return void db.prepare('DELETE FROM dismissed WHERE user_id = ? AND type = ? AND tmdb_id = ?').run(userId, type, id);
+  // Store the title, so you can see it again later with its poster in the "Not interested" list. If that fails, we hide it anyway.
+  await tmdb.ensureTitle(type, id).catch(() => null);
+  db.prepare('INSERT OR REPLACE INTO dismissed(user_id, type, tmdb_id, at) VALUES(?, ?, ?, ?)').run(userId, type, id, Date.now());
+  // "Not interested" and "on your watchlist" at the same time do not go together.
+  db.prepare('DELETE FROM watchlist WHERE user_id = ? AND type = ? AND tmdb_id = ?').run(userId, type, id);
+}
+
 route('POST', /^\/api\/dismiss$/, async ({ body, user }) => {
   const { type, id } = ref(body.type, body.tmdb_id);
-  if (body.on === false) {
-    db.prepare('DELETE FROM dismissed WHERE user_id = ? AND type = ? AND tmdb_id = ?').run(user.id, type, id);
-  } else {
-    // Store the title, so you can see it again later with its poster in the "Not interested" list. If that fails, we hide it anyway.
-    await tmdb.ensureTitle(type, id).catch(() => null);
-    db.prepare('INSERT OR REPLACE INTO dismissed(user_id, type, tmdb_id, at) VALUES(?, ?, ?, ?)').run(user.id, type, id, Date.now());
-    // "Not interested" and "on your watchlist" at the same time do not go together.
-    db.prepare('DELETE FROM watchlist WHERE user_id = ? AND type = ? AND tmdb_id = ?').run(user.id, type, id);
-  }
+  await setDismissed(user.id, type, id, body.on !== false);
   return { state: queries.getState(user.id, type, id) };
+});
+
+// Several titles at once (choosing in Discover): action = watched or dismiss, on = false undoes it.
+const BULK_MAX = 100;
+route('POST', /^\/api\/bulk$/, async ({ body, user }) => {
+  if (!['watched', 'dismiss'].includes(body.action)) throw httpError(400, t('Unknown action'));
+  const items = (Array.isArray(body.items) ? body.items : []).map((x) => ref(x?.type, x?.tmdb_id));
+  if (!items.length) throw httpError(400, t('Choose one or more titles first.'));
+  if (items.length > BULK_MAX) throw httpError(400, t('You can do {n} titles at a time at most.', { n: BULK_MAX }));
+  const on = body.on !== false;
+  const r = await inTurn(items.map((x) => ({ type: x.type, tmdb_id: x.id })), (x) => (body.action === 'dismiss'
+    ? setDismissed(user.id, x.type, x.tmdb_id, on)
+    : watch.set({ userId: user.id, type: x.type, id: x.tmdb_id, season: null, episode: null, watched: on })));
+  // What could not be written back to Plex or Jellyfin right away, all together in one message.
+  const failed = [...new Set(r.results.flatMap((x) => x?.writeback?.failed || []))];
+  return { done: r.done, failed: r.failed, writeback: failed.length ? { failed } : null };
 });
 
 route('GET', /^\/api\/library$/, async ({ query, user }) =>
@@ -1033,13 +1098,17 @@ const putOnWatchlist = (userId, type, id) => {
   db.prepare('DELETE FROM dismissed WHERE user_id = ? AND type = ? AND tmdb_id = ?').run(userId, type, id);
 };
 
+async function addToWatchlist(userId, type, id) {
+  await tmdb.ensureTitle(type, id);
+  putOnWatchlist(userId, type, id);
+}
+
 route('POST', /^\/api\/watchlist$/, async ({ body, user }) => {
   const { type, id } = ref(body.type, body.tmdb_id);
   if (body.on === false) {
     db.prepare('DELETE FROM watchlist WHERE user_id = ? AND type = ? AND tmdb_id = ?').run(user.id, type, id);
   } else {
-    await tmdb.ensureTitle(type, id);
-    putOnWatchlist(user.id, type, id);
+    await addToWatchlist(user.id, type, id);
   }
   return { state: queries.getState(user.id, type, id) };
 });
@@ -1149,15 +1218,19 @@ route('POST', /^\/api\/lists\/(\d+)\/items$/, async ({ params, body, user }) => 
   return { list: lists.get(user.id, listIdOf(params[0])), state: queries.getState(user.id, type, id) };
 });
 
-// Adding to Radarr/Sonarr applies to everyone, not per user.
-route('POST', /^\/api\/add$/, async ({ body, user }) => {
-  if (!users.pub(user).can_request) throw httpError(403, t('You may not request anything from Radarr or Sonarr. Ask the admin.'));
-  const { type, id } = ref(body.type, body.tmdb_id);
-  const service = type === 'movie' ? 'radarr' : 'sonarr';
-  const name = type === 'movie' ? 'Radarr' : 'Sonarr';
-  if (!enabled[service]) throw httpError(400, t('{name} has not been set up. Enter the details under Settings, Connections.', { name }));
-  if (queries.getState(user.id, type, id).arr) throw httpError(409, t('Already in {name}', { name }));
+/* ---- requesting: Radarr and Sonarr belong to everyone, not to one user ---- */
 
+// May this user request something, and is Radarr (films) or Sonarr (series) there? Returns its name.
+function mayRequest(user, type) {
+  if (!users.pub(user).can_request) throw httpError(403, t('You may not request anything from Radarr or Sonarr. Ask the admin.'));
+  const name = type === 'movie' ? 'Radarr' : 'Sonarr';
+  if (!enabled[name.toLowerCase()]) throw httpError(400, t('{name} has not been set up. Enter the details under Settings, Connections.', { name }));
+  return name;
+}
+
+async function requestTitle(user, type, id) {
+  const name = mayRequest(user, type);
+  if (queries.getState(user.id, type, id).arr) throw httpError(409, t('Already in {name}', { name }));
   const d = await tmdb.ensureTitle(type, id);
   let created;
   if (type === 'movie') {
@@ -1170,6 +1243,12 @@ route('POST', /^\/api\/add$/, async ({ body, user }) => {
     .run(type, id, created.id);
   // Whoever requests something wants to watch it: it is on their own watchlist straight away. Requested stays the list for everyone.
   putOnWatchlist(user.id, type, id);
+  return name;
+}
+
+route('POST', /^\/api\/add$/, async ({ body, user }) => {
+  const { type, id } = ref(body.type, body.tmdb_id);
+  const name = await requestTitle(user, type, id);
   return { state: queries.getState(user.id, type, id), message: t('Added to {name} and to your watchlist', { name }) };
 });
 

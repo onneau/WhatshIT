@@ -274,8 +274,8 @@ export async function startMocks() {
     const append = (url.searchParams.get('append_to_response') || '').split(',');
     const en = url.searchParams.get('language') === 'en-US';
     if (append.includes('videos')) state.videoLang = url.searchParams.get('include_video_language');
-    const movieItem = (id) => ({ id, media_type: 'movie', title: MOVIES[id].title, release_date: MOVIES[id].date, poster_path: `/p${id}.jpg`, vote_average: 8.2, overview: 'x' });
-    const tvItem = (id) => ({ id, media_type: 'tv', name: TV[id].name, first_air_date: TV[id].date, poster_path: `/p${id}.jpg`, vote_average: 8.4, overview: 'x' });
+    const movieItem = (id) => ({ id, media_type: 'movie', title: MOVIES[id].title, release_date: MOVIES[id].date, poster_path: `/p${id}.jpg`, vote_average: 8.2, overview: 'x', original_language: id === 4242 ? 'ko' : 'en' });
+    const tvItem = (id) => ({ id, media_type: 'tv', name: TV[id].name, first_air_date: TV[id].date, poster_path: `/p${id}.jpg`, vote_average: 8.4, overview: 'x', original_language: id === 1396 ? 'ko' : 'en' });
     let m;
     if (p === '/search/multi') {
       const q = (url.searchParams.get('query') || '').toLowerCase();
@@ -283,6 +283,18 @@ export async function startMocks() {
         ? [movieItem(603), tvItem(1399), { id: 5, media_type: 'person', name: 'Someone' }]
         : q.includes('breaking') ? [tvItem(1396)] : [];
       return json(res, { page: 1, total_pages: 1, results });
+    }
+    if (p === '/search/collection') {
+      const q = (url.searchParams.get('query') || '').toLowerCase();
+      return json(res, { page: 1, results: q.includes('matrix') ? [{ id: 2344, name: 'The Matrix Collection', poster_path: '/c1.jpg' }] : [] });
+    }
+    // Deliberately not in order of date, and one without a date.
+    if (p === '/collection/2344') {
+      const part = (id, extra) => { const { media_type, ...r } = movieItem(id); return { ...r, ...extra }; };
+      return json(res, {
+        id: 2344, name: 'The Matrix Collection', overview: 'All of them', poster_path: '/c1.jpg', backdrop_path: null,
+        parts: [part(7777, { release_date: '' }), part(4242), part(155), part(603)],
+      });
     }
     // Per kind, for the same title as a film or a series.
     if (p === '/search/movie' || p === '/search/tv') {
@@ -327,6 +339,7 @@ export async function startMocks() {
       const x = MOVIES[m[1]];
       const out = {
         id: Number(m[1]), title: x.title, original_title: x.title, release_date: x.date, runtime: x.runtime,
+        belongs_to_collection: m[1] === '603' ? { id: 2344, name: 'The Matrix Collection' } : null,
         overview: x.noNl && !en ? '' : `${en ? 'About' : 'Over'} ${x.title}`, poster_path: `/p${m[1]}.jpg`, backdrop_path: `/b${m[1]}.jpg`, vote_average: 8.04,
         genres: [{ id: 1, name: 'Sci-Fi' }], tagline: 'Slogan', status: 'Released',
         external_ids: { imdb_id: x.imdb },

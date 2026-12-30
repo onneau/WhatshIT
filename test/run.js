@@ -4189,6 +4189,86 @@ try {
     }
   });
 
+  await step('Discover: languages hidden per person and per kind, and several titles at once', async () => {
+    const b = await startApp({ ...fullEnv });
+    try {
+      const anna = (await b.post('/api/users', { name: 'Anna' })).data;
+      const a = b.as(anna.id);
+      const ids = async (who, kind) => (await who.get(`/api/discover?kind=${kind}`)).data.results.map((x) => x.tmdb_id);
+      const both = await ids(a, 'movies');
+      assert.ok(both.includes(4242), JSON.stringify(both));
+      assert.deepEqual((await a.get('/api/me')).data.hide_langs, { movie: [], tv: [] });
+      // Rubbish is left out, and only the films of that language disappear, only for Anna.
+      let r = await a.put('/api/me', { hide_langs: { movie: ['ko', 'ko', 'x', 5, '<b>'], tv: 'ko' } });
+      assert.deepEqual(r.data.hide_langs, { movie: ['ko'], tv: [] });
+      assert.equal(r.data.name, 'Anna');
+      assert.deepEqual(await ids(a, 'movies'), both.filter((x) => x !== 4242));
+      assert.ok((await ids(a, 'tv')).includes(1396), 'the series is still there');
+      assert.ok((await ids(b, 'movies')).includes(4242), 'someone else sees everything');
+      await a.put('/api/me', { hide_langs: { movie: [], tv: ['ko'] } });
+      assert.ok(!(await ids(a, 'tv')).includes(1396));
+      assert.equal((await a.get('/api/search?q=breaking')).data.results[0].tmdb_id, 1396, 'searching still finds it');
+      await a.put('/api/me', { name: 'Anna' });
+      assert.deepEqual((await a.get('/api/me')).data.hide_langs.tv, ['ko'], 'another change leaves it alone');
+
+      // Several at once; what fails is reported and does not hold up the rest.
+      const items = [{ type: 'movie', tmdb_id: 4242 }, { type: 'tv', tmdb_id: 1396 }, { type: 'movie', tmdb_id: 66666 }];
+      r = await a.post('/api/bulk', { action: 'watched', items });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.deepEqual(r.data.done.map((x) => x.tmdb_id).sort(), [1396, 4242]);
+      assert.deepEqual(r.data.failed.map((x) => x.tmdb_id), [66666]);
+      assert.equal((await stateOf(a, 'movie', 4242)).status, 'seen');
+      assert.equal((await stateOf(a, 'tv', 1396)).status, 'seen');
+      assert.equal((await stateOf(b, 'movie', 4242)).status, 'unseen');
+      await a.post('/api/bulk', { action: 'watched', on: false, items: items.slice(0, 2) });
+      assert.equal((await stateOf(a, 'tv', 1396)).status, 'unseen');
+      await a.post('/api/bulk', { action: 'dismiss', items: items.slice(0, 2) });
+      assert.equal((await stateOf(a, 'movie', 4242)).dismissed, true);
+      await a.post('/api/bulk', { action: 'dismiss', on: false, items: items.slice(0, 2) });
+      assert.equal((await stateOf(a, 'movie', 4242)).dismissed, false);
+      assert.equal((await a.post('/api/bulk', { action: 'delete', items })).status, 400);
+      assert.equal((await a.post('/api/bulk', { action: 'dismiss', items: [] })).status, 400);
+      assert.equal((await a.post('/api/bulk', { action: 'dismiss', items: 'x' })).status, 400);
+      assert.equal((await a.post('/api/bulk', { action: 'dismiss', items: Array(101).fill(items[0]) })).status, 400);
+      assert.equal((await b.anon.post('/api/bulk', { action: 'dismiss', items })).status, 401);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('Film collections: found by name, in order of release, and added or requested in one go', async () => {
+    const b = await startApp({ ...fullEnv });
+    const before = [...mocks.state.radarrMovies];
+    mocks.state.radarrMovies = before.filter((x) => x.tmdbId !== 4242);
+    try {
+      assert.deepEqual((await b.get('/api/search?q=matrix')).data.collections, [{ id: 2344, name: 'The Matrix Collection', poster: '/c1.jpg' }]);
+      assert.deepEqual((await b.get('/api/search?q=matrix&page=2')).data.collections, []);
+      assert.deepEqual((await b.get('/api/search?q=breaking')).data.collections, []);
+      assert.deepEqual((await b.get('/api/title/movie/603')).data.collection, { id: 2344, name: 'The Matrix Collection' });
+      assert.equal((await b.get('/api/title/movie/155')).data.collection, null);
+      const c = (await b.get('/api/collection/2344')).data;
+      assert.deepEqual(c.parts.map((p) => p.tmdb_id), [603, 155, 4242, 7777], 'by release date, without a date last');
+      assert.ok(c.parts.every((p) => p.state));
+      assert.equal((await b.get('/api/collection/1')).status, 404);
+      // Watchlist: only what is asked, what is in the collection and what is not on it yet.
+      let r = await b.post('/api/collection/2344', { action: 'watchlist', ids: [155, 4242, 27205] });
+      assert.deepEqual(r.data.done.map((x) => x.tmdb_id).sort((x, y) => x - y), [155, 4242]);
+      assert.equal((await stateOf(b, 'movie', 27205)).watchlist, false);
+      assert.deepEqual((await b.post('/api/collection/2344', { action: 'watchlist', ids: [155] })).data.done, []);
+      // Requesting: skips what is there already; only for whoever may.
+      const anna = (await b.post('/api/users', { name: 'Anna' })).data;
+      assert.equal((await b.as(anna.id).post('/api/collection/2344', { action: 'request', ids: [4242] })).status, 403);
+      r = await b.post('/api/collection/2344', { action: 'request', ids: [4242] });
+      assert.deepEqual(r.data, { done: [{ type: 'movie', tmdb_id: 4242 }], failed: [] });
+      assert.ok((await stateOf(b, 'movie', 4242)).arr);
+      assert.deepEqual((await b.post('/api/collection/2344', { action: 'request', ids: [4242] })).data.done, []);
+      assert.equal((await b.anon.get('/api/collection/2344')).status, 401);
+    } finally {
+      mocks.state.radarrMovies = before;
+      await b.stop();
+    }
+  });
+
   await step('Profile picture from a poster: trending, films, series and cartoons to choose from, the server fetches the poster once and keeps it', async () => {
     const b = await startApp({ ...fullEnv, TMDB_IMAGE_BASE: `${mocks.urls.tmdb}/t/p` });
     try {

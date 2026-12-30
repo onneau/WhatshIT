@@ -441,6 +441,8 @@ function ensureColumns(db) {
   if (!hasColumn(db, 'users', 'disabled')) db.exec('ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0');
   // Profile picture (3.11.0): empty, 'icon:<name>:<colour>' or 'img:<number>' (src/avatars.js).
   if (!hasColumn(db, 'users', 'avatar')) db.exec('ALTER TABLE users ADD COLUMN avatar TEXT');
+  // Languages this user does not want to see in Discover (3.24.0): JSON, { movie: ['ko'], tv: [] }.
+  if (!hasColumn(db, 'users', 'hide_langs')) db.exec('ALTER TABLE users ADD COLUMN hide_langs TEXT');
   if (!hasColumn(db, 'users', 'can_kodi')) db.exec('ALTER TABLE users ADD COLUMN can_kodi INTEGER NOT NULL DEFAULT 1');
   if (!hasColumn(db, 'users', 'can_request')) {
     db.exec('ALTER TABLE users ADD COLUMN can_request INTEGER NOT NULL DEFAULT 0');

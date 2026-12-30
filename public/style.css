@@ -564,6 +564,54 @@ a.svc:hover { border-color: var(--mint); }
 }
 .xbtn:hover:not(:disabled) { background: rgba(8, 16, 20, 0.92); opacity: 1; }
 .xbtn:disabled { opacity: 0.5; }
+/* Choosing several titles: a bar at the bottom, a tick on the cards. */
+#selstart { margin-left: auto; }
+#selbar {
+  position: fixed; z-index: 45; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  width: min(640px, calc(100vw - 24px)); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px;
+  border: 1px solid var(--line); border-radius: 16px; background: var(--panel); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+}
+#selbar p { flex: 1 1 100%; margin: 0; font: 700 15px/1.3 var(--body); }
+#selbar p small { display: block; color: var(--muted); font-weight: 500; }
+#selbar .btn { flex: 1 1 auto; padding: 0 12px; font-size: 14px; }
+.selecting .shell { padding-bottom: 170px; }
+.selecting .toasts { bottom: calc(150px + env(safe-area-inset-bottom)); }
+.selecting .xbtn { display: none; }
+.selecting .cwrap .card .frame::after {
+  content: ""; position: absolute; top: 6px; left: 6px; width: 26px; height: 26px; box-sizing: border-box; border-radius: 999px;
+  border: 2px solid var(--text); background: rgba(8, 16, 20, 0.72);
+}
+.selecting .cwrap .card[aria-pressed="true"] .frame::after {
+  border-color: var(--coral);
+  background: var(--coral) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23101a20' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 12.5l4 4L18 8'/%3E%3C/svg%3E") center / 20px no-repeat;
+}
+.selecting .cwrap .card[aria-pressed="true"] .frame { box-shadow: inset 0 0 0 3px var(--coral); }
+.selecting .cwrap .card[aria-pressed="true"] .frame img { opacity: 0.55; }
+
+/* Film collections and languages. */
+.colcards { display: grid; gap: 8px; margin-bottom: 16px; }
+.colcards:empty { display: none; }
+.colcard { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 8px 14px 8px 8px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); text-decoration: none; }
+.colcard b, .colcard small { display: block; }
+.colcard small, .colsum { color: var(--muted); }
+.colview { display: grid; gap: 12px; }
+.colview .back { justify-self: start; }
+.colview .h, .colsum { margin: 0; }
+.colacts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.colacts:empty { display: none; }
+.colhead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.colhead small { color: var(--muted); }
+.colhead .btn { margin-left: auto; }
+.cp { flex: 0 0 96px; display: grid; gap: 3px; align-content: start; padding: 0; border: 0; background: none; color: inherit; text-align: left; scroll-snap-align: start; min-width: 0; }
+.cpf { position: relative; display: block; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; background: var(--panel-2); }
+.cpf img, .cpf > .ph { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cp b { font: 600 12px/1.25 var(--body); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.cp small { color: var(--muted); font-size: 11px; }
+.cp[aria-current] .cpf { box-shadow: 0 0 0 2px var(--coral); }
+.langbox { display: grid; gap: 10px; justify-items: start; }
+.langrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.langrow b { min-width: 120px; }
+
 /* A label with words does not fit next to the cross on a narrow card: then it goes under it. */
 html:not(.tv) .cwrap.hasx .tag.wanted, html:not(.tv) .cwrap.hasx .tag.dim { top: 38px; }
 .tag.dim { background: var(--panel-2); color: var(--muted); font-size: 10px; }

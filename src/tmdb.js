@@ -87,6 +87,7 @@ export function normalize(raw, typeHint) {
     poster: raw.poster_path || null,
     backdrop: raw.backdrop_path || null,
     rating: raw.vote_average ? Math.round(raw.vote_average * 10) / 10 : null,
+    lang: raw.original_language || null, // the language it was made in
   };
 }
 
@@ -120,6 +121,7 @@ function normalizeDetails(d, type, lang = 'nl') {
     total_seasons: isTv ? (d.number_of_seasons ?? null) : null,
     next_air_date: isTv ? d.next_episode_to_air?.air_date || null : null,
     release_date: isTv ? null : d.release_date || null,
+    collection: !isTv && d.belongs_to_collection?.id ? { id: d.belongs_to_collection.id, name: d.belongs_to_collection.name || '' } : null,
     networks: isTv ? (d.networks || []).map((n) => n.name).filter(Boolean) : [],
     providers: pickProviders(d),
     trailer: pickTrailer(d, lang),
@@ -312,13 +314,25 @@ export function createTmdb({ cfg, db }) {
       const r = await api(`/find/${imdbId}`, { external_source: 'imdb_id' }, 30 * D);
       return (type === 'movie' ? r.movie_results : r.tv_results)?.[0]?.id ?? null;
     },
-    // Fetches details and stores them in the titles table.
+    // Film collections at TMDB (all James Bond films). Films only: TMDB has nothing like it for series.
+    async searchCollections(query) {
+      const r = await api('/search/collection', { query, include_adult: 'false' }, D);
+      return (r?.results || []).filter((c) => c.id && c.name).slice(0, 6).map((c) => ({ id: c.id, name: c.name, poster: c.poster_path || null }));
+    },
+    async collection(id) {
+      const c = await api(`/collection/${id}`, {}, D);
+      // In the order in which they came out; what has no date yet comes last.
+      const parts = (c.parts || []).map((p) => ({ ...normalize(p, 'movie'), release_date: p.release_date || null })).filter((p) => p.type === 'movie');
+      parts.sort((a, b) => String(a.release_date || '9999').localeCompare(String(b.release_date || '9999')) || a.tmdb_id - b.tmdb_id);
+      return { id: c.id ?? id, name: c.name || '', overview: c.overview || '', poster: c.poster_path || null, backdrop: c.backdrop_path || null, parts };
+    },
     // The streaming services of a country with their logos: [{ name, logo }].
     async providerLogos(kind, region) {
       const r = await api(`/watch/providers/${kind}`, { watch_region: region }, 7 * D);
       return (r?.results || []).filter((p) => p.provider_name && p.logo_path).map((p) => ({ name: p.provider_name, logo: p.logo_path }));
     },
 
+    // Fetches details and stores them in the titles table.
     async ensureTitle(type, id) {
       const d = await details(type, id);
       upsertTitle.run(

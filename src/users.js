@@ -6,6 +6,16 @@ import { parseAvatar } from './avatars.js';
 
 const clean = (v) => (typeof v === 'string' ? v.trim() : v);
 
+// What is stored (or sent) as languages to hide, checked: only two-letter codes, each once.
+function hideLangs(u) {
+  let v = u?.hide_langs;
+  try {
+    if (typeof v === 'string') v = JSON.parse(v);
+  } catch { v = null; }
+  const codes = (x) => (Array.isArray(x) ? [...new Set(x.filter((c) => typeof c === 'string' && /^[a-z]{2}$/.test(c)))].slice(0, 60) : []);
+  return { movie: codes(v?.movie), tv: codes(v?.tv) };
+}
+
 export function createUsers({ db, cfg }) {
   const byId = db.prepare('SELECT * FROM users WHERE id = ?');
   const byName = db.prepare('SELECT * FROM users WHERE name = ? COLLATE NOCASE');
@@ -26,6 +36,7 @@ export function createUsers({ db, cfg }) {
     has_password: !!u.password_hash,
     can_kodi: u.role === 'admin' || !!u.can_kodi, // may watch through the administrator's Kodi
     can_request: u.role === 'admin' || !!u.can_request, // may request movies and series from Radarr and Sonarr
+    hide_langs: hideLangs(u), // languages left out of Discover: { movie: [], tv: [] }
     avatar: u.avatar || null, // 'icon:<name>:<colour>' or 'img:<number>', empty = the standard picture
   });
 
@@ -56,6 +67,7 @@ export function createUsers({ db, cfg }) {
       addItems.run(id, from, l.id);
       out.lists++;
     }
+    db.prepare('UPDATE users SET hide_langs = (SELECT hide_langs FROM users WHERE id = ?) WHERE id = ?').run(from, to);
     // The picture goes along too (an icon is just a value; an uploaded picture is a copy of the bytes).
     const pic = db.prepare('SELECT avatar FROM users WHERE id = ?').get(from);
     if (pic?.avatar) {
@@ -143,6 +155,10 @@ export function createUsers({ db, cfg }) {
     },
 
     // Only fields that are sent along change. plex_token "" wipes the token, leaving it out leaves it as it is.
+    setHideLangs(id, v) {
+      db.prepare('UPDATE users SET hide_langs = ? WHERE id = ?').run(JSON.stringify(hideLangs({ hide_langs: v })), id);
+    },
+
     update(id, body) {
       const u = byId.get(id);
       if (!u) throw httpError(404, t('User not found'));

@@ -20,7 +20,7 @@
   window.whatshitBack = function () {
     const drawer = $('#drawer');
     const panel = $('#syncpanel');
-    const open = (drawer && drawer.classList.contains('on')) || (panel && !panel.hidden) || $('#qmenu') || $('#dlg');
+    const open = (drawer && drawer.classList.contains('on')) || (panel && !panel.hidden) || $('#qmenu') || $('#dlg') || $('#selbar');
     if (!open) return false;
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     return true;
@@ -144,8 +144,9 @@
   // the focus go to the next zone: from the content up to the current tab, from the tabs up to the header and down to the content, and from
   // the header down to the current tab. Personal and Settings have a second row of tabs (the sections) under the main tabs: that is a zone
   // of its own, between the tabs and the content. Whoever enters a row from outside lands on the chosen tab of that row.
-  const zoneOf = (el) => (el.closest('.tabs') ? 'tabs' : el.closest('#subtabs') ? 'sub' : el.closest('.top') ? 'head' : 'body');
-  const NEXT_ZONE = { body: { up: 'sub' }, sub: { up: 'tabs', down: 'body' }, tabs: { up: 'head', down: 'sub' }, head: { down: 'tabs' } };
+  // The bar for choosing several titles (app.js) stays at the bottom of the screen and is a zone too: Back goes there, up leaves it.
+  const zoneOf = (el) => (el.closest('#selbar') ? 'bar' : el.closest('.tabs') ? 'tabs' : el.closest('#subtabs') ? 'sub' : el.closest('.top') ? 'head' : 'body');
+  const NEXT_ZONE = { bar: { up: 'body' }, body: { up: 'sub', down: 'bar' }, sub: { up: 'tabs', down: 'body' }, tabs: { up: 'head', down: 'sub' }, head: { down: 'tabs' } };
   const currentTab = () => $('.tabs a[aria-current="page"]') || $('.tabs a');
   const currentSub = () => $('#subtabs a[aria-current="page"]') || $('#subtabs a');
 
@@ -295,6 +296,7 @@
       e.preventDefault();
       if (e.repeat) return;
       cancelHold();
+      if ($('#selbar')) return void cur.click(); // choosing several titles: OK puts a tick on the card or takes it off
       const el = cur;
       hold = { el, fired: false, timer: setTimeout(() => { hold.fired = true; held = Date.now(); openMenuOn(el); }, HOLD_MS) };
       return;
