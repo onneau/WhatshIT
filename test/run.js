@@ -7,6 +7,7 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import vm from 'node:vm';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -93,7 +94,7 @@ async function startApp(env, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-te
     return { status: res.status, data, headers: res.headers };
   };
   const app = {
-    base, log, dir,
+    base, log, dir, pid: child.pid,
     get: (p, h) => call('GET', p, undefined, h),
     post: (p, b, h) => call('POST', p, b ?? {}, h),
     put: (p, b, h) => call('PUT', p, b ?? {}, h),
@@ -1797,20 +1798,45 @@ try {
     }
   });
 
+  await step('Security: an impossible address or a download that is broken off does not stop the server or keep files open', async () => {
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+    const port = Number(new URL(b.base).port);
+    const raw = (line, breakOff) => new Promise((resolve) => {
+      let got = '';
+      const s = net.connect(port, '127.0.0.1', () => s.write(`GET ${line} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`));
+      s.on('data', (c) => { got += c.toString('latin1'); if (breakOff) s.destroy(); });
+      s.on('error', () => {});
+      s.on('close', () => resolve(got.slice(9, 12)));
+    });
+    for (const line of ['//', '//[', 'http://[', '//a:b/']) assert.equal(await raw(line), '400', line);
+    assert.equal(await raw('/%'), '400');
+    assert.equal((await b.anon.get('/health')).status, 200, 'the server is still there');
+    const open = () => fs.readdirSync(`/proc/${b.pid}/fd`).length;
+    if (fs.existsSync(`/proc/${b.pid}/fd`)) { // Linux only
+      const before = open();
+      for (let i = 0; i < 40; i++) await raw('/app.js', true);
+      await new Promise((r) => setTimeout(r, 300));
+      assert.ok(open() < before + 10, `files stay open: ${before} -> ${open()}`);
+    }
+    await b.stop();
+  });
+
   await step('Logos of Dutch services: from TMDB, otherwise the icon of the service itself, kept on the server', async () => {
-    const { createServiceLogos, iconLinks, iconType } = await import('../src/servicelogos.js');
+    const { createServiceLogos, iconLinks } = await import('../src/servicelogos.js');
+    const { imageType } = await import('../src/avatars.js');
     const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40)]);
-    assert.equal(iconType(png), 'png');
-    assert.equal(iconType(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>')), null, 'no svg: that can hold scripts');
+    assert.equal(imageType(png), 'png');
+    assert.equal(imageType(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>')), null, 'no svg: that can hold scripts');
     assert.deepEqual(iconLinks('<link rel="icon" href="/f.ico"><link href="//cdn.example/a.png" rel="apple-touch-icon"><meta property="og:logo" content="/og.png"><link rel="icon" href="http://x/y.png">', 'https://a.example/b/'),
       ['https://cdn.example/a.png', 'https://a.example/og.png', 'https://a.example/f.ico', 'https://a.example/apple-touch-icon.png', 'https://a.example/favicon.ico'], 'the best first, only https');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'logos-'));
     const asked = [];
+    const answer = (body, status = 200) => ({ status, stream: Readable.from([Buffer.from(body)]) });
     const get = async (url) => {
       asked.push(url);
-      if (url === 'https://www.kijk.nl/') return new Response('<link rel="apple-touch-icon" href="/icons/apple.png">');
-      if (url === 'https://www.kijk.nl/icons/apple.png') return new Response(png);
-      return new Response('no', { status: 404 });
+      if (url === 'https://www.kijk.nl/') return answer('<link rel="apple-touch-icon" href="/icons/apple.png">');
+      if (url === 'https://www.kijk.nl/icons/apple.png') return answer(png);
+      return answer('no', 404);
     };
     const tmdb = { providerLogos: async () => [{ name: 'Videoland', logo: '/vl.jpg' }, { name: 'NPO Start', logo: '/npo.jpg' }] };
     const l = createServiceLogos({ tmdb, dir, enabled: { tmdb: true }, get });

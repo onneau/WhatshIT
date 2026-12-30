@@ -18,18 +18,28 @@ const MIN_PASSWORD = 10;
 const MAX_PASSWORD = 200;
 
 const DAY = 86400e3;
-export const SESSION_TTL = 30 * DAY; // slides along as long as you use the app
+const SESSION_TTL = 30 * DAY; // slides along as long as you use the app
 const SESSION_MAX = 90 * DAY; // after that, always log in again
 const SESSIONS_PER_USER = 20;
-export const COOKIE = `${brand.cookiePrefix}_session`;
+const COOKIE = `${brand.cookiePrefix}_session`;
 
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // without 0, O, 1, I and L
-const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const tsEqual = (a, b) => {
+export const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+// Compares without giving away by the time it takes how much was right.
+export const tsEqual = (a, b) => {
   const x = Buffer.from(String(a));
   const y = Buffer.from(String(b));
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
+
+// The value of one cookie, or null.
+export function cookieValue(req, name) {
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return null;
+}
 
 // Hash at most two passwords at the same time: each hash uses about 32 MB of memory.
 let busy = 0;
@@ -45,13 +55,13 @@ async function slot(fn) {
   }
 }
 
-export async function hashPassword(password) {
+async function hashPassword(password) {
   const salt = crypto.randomBytes(16);
   const key = await slot(() => scrypt(password, salt, SCRYPT.keylen, { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p, maxmem: 128 * 1024 * 1024 }));
   return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt.toString('base64')}$${key.toString('base64')}`;
 }
 
-export async function verifyPassword(password, stored) {
+async function verifyPassword(password, stored) {
   const [kind, N, r, p, salt, key] = String(stored).split('$');
   if (kind !== 'scrypt' || !key) return false;
   const want = Buffer.from(key, 'base64');
@@ -62,7 +72,7 @@ export async function verifyPassword(password, stored) {
 let dummy; // for a name that does not exist: still check a password
 const dummyHash = () => (dummy ??= hashPassword('geen-echt-wachtwoord')); // i18n-ignore: intern
 
-export function passwordProblem(password, name = '') {
+function passwordProblem(password, name = '') {
   if (typeof password !== 'string' || password.length < MIN_PASSWORD) return t('Choose a password of at least {MIN_PASSWORD} characters. A sentence you can remember is better than a short password with digits.', { MIN_PASSWORD });
   if (password.length > MAX_PASSWORD) return t('A password may be at most {MAX_PASSWORD} characters.', { MAX_PASSWORD });
   if (/^(.)\1+$/.test(password)) return t('This password is too simple.');
@@ -71,7 +81,7 @@ export function passwordProblem(password, name = '') {
 }
 
 // One-time codes (invitation, recovery, setup): 12 characters out of 31, shown as XXXX-XXXX-XXXX.
-export function newCode() {
+function newCode() {
   let s = '';
   for (let i = 0; i < 12; i++) s += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
   return `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8)}`;
@@ -128,13 +138,7 @@ export function createAuth({ db, cfg }) {
   }
   const clearCookie = (req) => `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${isHttps(req) ? '; Secure' : ''}`;
 
-  function tokenFrom(req) {
-    for (const part of String(req.headers.cookie || '').split(';')) {
-      const i = part.indexOf('=');
-      if (i > 0 && part.slice(0, i).trim() === COOKIE) return part.slice(i + 1).trim();
-    }
-    return null;
-  }
+  const tokenFrom = (req) => cookieValue(req, COOKIE);
 
   const blocked = (keys) => {
     const w = Math.max(...keys.map((k) => (k.startsWith('u:') ? perName : perIp).wait(k)));
@@ -270,10 +274,6 @@ export function createAuth({ db, cfg }) {
     },
     logoutOthers(user, req) {
       db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(user.id, api.tokenHash(req) || '');
-    },
-    revokeUser: (userId) => {
-      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
-      forgetTvProfiles(userId);
     },
 
     /* ---- first-time setup ---- */

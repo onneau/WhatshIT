@@ -6,8 +6,8 @@
 // replaced, an address is reduced to server and port (the path of a stream contains the login), and parameters such as username=, password=
 // and token= are removed. The callers do not log those things themselves either.
 
-export const LEVELS = ['debug', 'info', 'warn', 'error'];
-export const AREAS = ['iptv', 'sync', 'login', 'settings', 'kodi', 'app', 'server'];
+const LEVELS = ['debug', 'info', 'warn', 'error'];
+const AREAS = ['iptv', 'sync', 'login', 'settings', 'kodi', 'app', 'server'];
 
 const KEEP_ROWS = 10000;
 const KEEP_MS = 30 * 86400e3;

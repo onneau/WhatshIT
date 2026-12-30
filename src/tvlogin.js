@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { httpError } from './http.js';
 import brand from './brand.js';
-import { createLimiter } from './auth.js';
+import { cookieValue, createLimiter, sha256, tsEqual } from './auth.js';
 import { t } from './i18n.js';
 
 // Logging in on the TV ("Who is watching?"). Typing a password with a remote control is awkward, so:
@@ -23,13 +23,6 @@ const MAX_TRIES = 5;
 const MAX_DEVICES = 50;
 const MAX_PROFILES = 12;
 
-const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const same = (a, b) => {
-  const x = Buffer.from(String(a));
-  const y = Buffer.from(String(b));
-  return x.length === y.length && crypto.timingSafeEqual(x, y);
-};
-
 export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) {
   const enabled = () => !!cfg.tvProfiles && !cfg.trustedUserHeader;
   const needOn = () => {
@@ -41,17 +34,10 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
   const misses = createLimiter({ max: 20, windowMs: 15 * 60e3, lockMs: 15 * 60e3 });
   const requests = new Map(); // id -> { id, ip, at, expires, code, by, tries }
 
-  function cookieValue(req) {
-    for (const part of String(req.headers.cookie || '').split(';')) {
-      const i = part.indexOf('=');
-      if (i > 0 && part.slice(0, i).trim() === TV_COOKIE) return part.slice(i + 1).trim();
-    }
-    return null;
-  }
   const cookieFor = (token, req) => `${TV_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(DEVICE_TTL / 1000)}${auth.isHttps(req) ? '; Secure' : ''}`;
 
   function device(req) {
-    const tt = cookieValue(req);
+    const tt = cookieValue(req, TV_COOKIE);
     if (!tt || tt.length > 100) return null;
     const d = db.prepare('SELECT * FROM tv_devices WHERE token_hash = ?').get(sha256(tt));
     if (!d) return null;
@@ -197,7 +183,7 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
       const code = String(body?.code || '').replace(/\D/g, '');
       if (!r || !r.code || code.length !== 6) throw bad();
       r.tries++;
-      if (!same(code, r.code)) {
+      if (!tsEqual(code, r.code)) {
         if (r.tries >= MAX_TRIES) requests.delete(r.id);
         throw bad();
       }
@@ -233,10 +219,6 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
     },
     removeProfile(deviceId, userId) {
       db.prepare('DELETE FROM tv_profiles WHERE device_id = ? AND user_id = ?').run(deviceId, userId);
-    },
-    // Password changed or reset, or account switched off: TVs may no longer let this user log in without a password.
-    forgetUser(userId) {
-      db.prepare('DELETE FROM tv_profiles WHERE user_id = ?').run(userId);
     },
   };
   return api;

@@ -449,12 +449,12 @@ function ensureColumns(db) {
 }
 
 // There is always an administrator: if there is none, the first user becomes one (the owner of this installation).
-export function ensureAdmin(db) {
+function ensureAdmin(db) {
   if (db.prepare("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1").get()) return;
   db.prepare("UPDATE users SET role = 'admin', can_kodi = 1, can_request = 1, disabled = 0 WHERE id = (SELECT MIN(id) FROM users)").run();
 }
 
-export function ensureDefaultUser(db, o = {}) {
+function ensureDefaultUser(db, o = {}) {
   const existing = db.prepare('SELECT id FROM users ORDER BY id LIMIT 1').get();
   if (existing) return Number(existing.id);
   const r = db

@@ -7,7 +7,7 @@ import { STREAMERS } from './sources.js';
 // Watch panel and under "Where to watch". The server only keeps the address: it never opens it. The browser or the app does, when you tap it.
 // That is why only http and https addresses are accepted, without a login in them.
 
-export const MAX_LINKS = 8; // per title
+const MAX_LINKS = 8; // per title
 const MAX_URL = 500;
 const MAX_LABEL = 40;
 
@@ -16,7 +16,7 @@ const clean = (v) => String(v ?? '').replace(/[\u0000-\u001f\u007f\u200b-\u200f\
 
 // A tidy address, or an error that says what is wrong. "npo.nl/start/serie/x" (without https://) is fine too: whoever types an address
 // on a phone rarely types the first part.
-export function linkAddress(v) {
+function linkAddress(v) {
   let s = clean(v).trim();
   if (!s) throw httpError(400, t('Give the address of the page where you can watch it'));
   if (/\s/.test(s)) throw httpError(400, t('That address has a space in it'));
@@ -36,7 +36,7 @@ export function linkAddress(v) {
 }
 
 // What the link is called: what you typed, otherwise the name of the site (npo.nl/start is NPO Start, kijk.nl is KIJK).
-export function linkLabel(label, href) {
+function linkLabel(label, href) {
   const own = clean(label).replace(/\s+/g, ' ').trim();
   if ([...own].length > MAX_LABEL) throw httpError(400, t('The name may be at most {MAX_LABEL} characters', { MAX_LABEL }));
   if (own) return own;

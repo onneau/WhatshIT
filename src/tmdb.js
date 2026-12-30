@@ -11,7 +11,7 @@ const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0
 const year = (d) => (d ? parseInt(String(d).slice(0, 4), 10) || null : null);
 
 // Streaming services per country, only for NL, UK (GB) and US. No service is skipped.
-export function pickProviders(d) {
+function pickProviders(d) {
   const results = d['watch/providers']?.results || {};
   const out = {};
   for (const region of REGIONS) {
@@ -31,7 +31,7 @@ export function pickProviders(d) {
 }
 
 // Release dates of movies: cinema (type 2 and 3) and digital (type 4), per country, the earliest date per kind.
-export function pickReleases(d) {
+function pickReleases(d) {
   const out = [];
   for (const entry of d.release_dates?.results || []) {
     if (!REGIONS.includes(entry.iso_3166_1)) continue;
@@ -49,7 +49,7 @@ export function pickReleases(d) {
 }
 
 // The lead actors: name, role and photo (path at TMDB), in credit order.
-export function pickCast(d, limit = 12) {
+function pickCast(d, limit = 12) {
   return (d.credits?.cast || [])
     .filter((c) => c && c.id && c.name)
     .sort((a, b) => (a.order ?? 999) - (b.order ?? 999))
@@ -58,7 +58,7 @@ export function pickCast(d, limit = 12) {
 }
 
 // The best YouTube video for a title: preferably a trailer, in the language of the titles or in English, then a teaser.
-export function pickTrailer(d, lang = 'nl') {
+function pickTrailer(d, lang = 'nl') {
   const list = (d.videos?.results || []).filter(
     (v) => v.site === 'YouTube' && /^[\w-]{6,20}$/.test(v.key || '') && (v.type === 'Trailer' || v.type === 'Teaser'),
   );
@@ -104,7 +104,7 @@ function airedEpisodes(d) {
   return seasons.filter((s) => s.air_date && s.air_date <= today).reduce((a, s) => a + (s.episode_count || 0), 0);
 }
 
-export function normalizeDetails(d, type, lang = 'nl') {
+function normalizeDetails(d, type, lang = 'nl') {
   const base = normalize(d, type);
   if (!base) return null;
   const isTv = type === 'tv';

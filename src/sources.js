@@ -76,7 +76,7 @@ function memo(ttl) {
 
 // How long Watch waits for a part. A server that does not answer (Kodi on a TV that is off, a slow provider) no longer holds up the rest:
 // after that there is a message, and the request finishes in the background.
-export const DEADLINE = { plex: 8000, jellyfin: 8000, ...Object.fromEntries(KODI_IDS.map((id) => [id, 6000])), files: 8000, iptv: 12000, links: 7000 };
+const DEADLINE = { plex: 8000, jellyfin: 8000, ...Object.fromEntries(KODI_IDS.map((id) => [id, 6000])), files: 8000, iptv: 12000, links: 7000 };
 export const PARTS = ['plex', 'jellyfin', ...KODI_IDS, 'files', 'iptv', 'links'];
 
 // How long we wait for the other Kodi's to tell where they are before playing on one of them.

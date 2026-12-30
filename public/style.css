@@ -475,12 +475,6 @@ select.who { padding: 0 10px; line-height: normal; cursor: pointer; }
 .tres .ok b { color: var(--mint); }
 .tres .bad b { color: var(--coral); }
 .tres span { color: var(--soft); overflow-wrap: anywhere; }
-.conn { display: grid; }
-.crow { display: grid; grid-template-columns: 84px 1fr; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 14px; }
-.crow > span { display: grid; gap: 2px; }
-.crow .on { color: var(--mint); font-weight: 600; }
-.crow .off { color: var(--muted); }
-.crow small { color: var(--muted); font-size: 13px; }
 
 /* ---- sync panel and messages ---- */
 .syncpanel {

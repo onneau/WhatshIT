@@ -30,7 +30,7 @@ import { createServiceLogos } from './src/servicelogos.js';
 import { createIptvWatch } from './src/iptvwatch.js';
 import { createLists } from './src/lists.js';
 import { createTitleLinks } from './src/titlelinks.js';
-import { fetchPoster } from './src/avatars.js';
+import { fetchPoster, imageType } from './src/avatars.js';
 import { createAppDist } from './src/appdist.js';
 import { createKodiWatch } from './src/kodiwatch.js';
 import { createTvLogin } from './src/tvlogin.js';
@@ -206,9 +206,11 @@ const dateParam = (v, fallback) => {
   return v;
 };
 
+// The first value of a header that a proxy may have added to.
+const first = (v) => String(v || '').split(',')[0].trim();
+
 // The address with which this request reached the app, for a player that has to be able to reach the app itself (Kodi).
 function originOf(req) {
-  const first = (v) => String(v || '').split(',')[0].trim();
   const host = first(req.headers['x-forwarded-host']) || first(req.headers.host);
   if (!/^[\w.\-]+(:\d{1,5})?$|^\[[\da-f:]+\](:\d{1,5})?$/i.test(host)) throw httpError(400, t('Invalid Host header'));
   const proto = first(req.headers['x-forwarded-proto']) === 'https' ? 'https' : 'http';
@@ -518,10 +520,7 @@ route('GET', /^\/api\/app\/download$/, async ({ res }) => {
     'Content-Disposition': `attachment; filename="${brand.name}.apk"`,
     'Cache-Control': 'no-store',
   });
-  const stream = f.fh.createReadStream({ autoClose: true });
-  stream.on('error', () => res.destroy());
-  res.on('close', () => stream.destroy());
-  stream.pipe(res);
+  sendFile(res, f.fh.createReadStream({ autoClose: true }));
   return RAW;
 });
 
@@ -1294,10 +1293,7 @@ const logoList = () => Object.fromEntries(LOGO_NAMES.map((n) => {
 
 // Checks that the content really matches the chosen type, so that no arbitrary file ends up in the folder.
 function logoLooksValid(ext, buf) {
-  if (ext === 'png') return buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-  if (ext === 'webp') return buf.length > 12 && buf.subarray(0, 4).toString('latin1') === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WEBP';
-  if (ext === 'svg') return /<svg[\s>]/i.test(buf.subarray(0, 4096).toString('utf8'));
-  return false;
+  return ext === 'svg' ? /<svg[\s>]/i.test(buf.subarray(0, 4096).toString('utf8')) : imageType(buf) === ext;
 }
 
 const logoName = (raw) => {
@@ -1328,6 +1324,15 @@ route('DELETE', /^\/api\/logos\/(\w+)$/, async ({ params }) => {
   return { ok: true, logos: logoList() };
 }, { access: 'admin' });
 
+// Passes a file on. Whoever breaks off a download also closes the file: otherwise it stays open, and after enough of those the server can no
+// longer open anything. A file that has just disappeared ends this one answer, not the server.
+function sendFile(res, input) {
+  const stream = typeof input === 'string' ? fs.createReadStream(input) : input;
+  stream.on('error', () => res.destroy());
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
+}
+
 function serveLogo(req, res, pathname) {
   if (pathname.startsWith('/logos/service/')) {
     const icon = serviceLogos.file(pathname.slice('/logos/service/'.length));
@@ -1351,7 +1356,7 @@ function serveLogo(req, res, pathname) {
     'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
   });
   if (req.method === 'HEAD') res.end();
-  else fs.createReadStream(f.file).pipe(res);
+  else sendFile(res, f.file);
 }
 
 /* ------------------------------ video from the IPTV provider ------------------------------ */
@@ -1452,7 +1457,7 @@ function serveStatic(req, res, pathname) {
     }
     res.writeHead(200, headers);
     if (req.method === 'HEAD') res.end();
-    else fs.createReadStream(file).pipe(res);
+    else sendFile(res, file);
   });
 }
 
@@ -1491,7 +1496,6 @@ function send(res, status, data, extra = {}) {
 
 // A request that changes something has to come from the site itself. Another site can have a form or request sent to the app, but the
 // browser then always adds the origin (Origin), and that has to match the address of the app.
-const first = (v) => String(v || '').split(',')[0].trim().toLowerCase();
 function sameOrigin(req) {
   if (String(req.headers['sec-fetch-site'] || '') === 'cross-site') return false;
   const origin = req.headers.origin;
@@ -1502,7 +1506,7 @@ function sameOrigin(req) {
   } catch {
     return false; // also "null"
   }
-  if ([first(req.headers.host), first(req.headers['x-forwarded-host'])].includes(host)) return true;
+  if ([first(req.headers.host), first(req.headers['x-forwarded-host'])].some((h) => h.toLowerCase() === host)) return true;
   return cfg.allowedOrigins.includes(origin.toLowerCase()) || cfg.allowedOrigins.includes(host);
 }
 
@@ -1536,7 +1540,7 @@ if (process.argv[2] === '--code') {
   process.exit(0);
 }
 
-const server = http.createServer(async (req, res) => {
+async function handle(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'DENY');
@@ -1544,7 +1548,12 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   if (auth.isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=15552000'); // only if you already open the app over https
-  const url = new URL(req.url, 'http://localhost');
+  let url;
+  try {
+    url = new URL(req.url, 'http://localhost');
+  } catch {
+    return void res.writeHead(400).end(); // not an address, such as "//"
+  }
   const isApi = url.pathname.startsWith('/api/') || url.pathname === '/health';
 
   if (!isApi) {
@@ -1572,10 +1581,11 @@ const server = http.createServer(async (req, res) => {
     const t0 = Date.now(); // only in Verbose: without a search query and without a user
     res.on('finish', () => log.add('debug', 'server', `${req.method} ${url.pathname.split('/').slice(0, 3).join('/')} → ${res.statusCode} in ${Date.now() - t0} ms`));
   }
+  let user = null;
   try {
     if (req.method !== 'GET' && req.method !== 'HEAD' && !sameOrigin(req)) throw httpError(403, t('This request does not come from {app} itself and was refused.'));
     const access = match.r.access;
-    const user = identify(req, access === 'public');
+    user = identify(req, access === 'public');
     if (access === 'admin' && user.role !== 'admin') throw httpError(403, t('Only the admin may do this.'));
     const body = req.method === 'POST' || req.method === 'PUT' ? await readJson(req) : {};
     const out = await match.r.fn({
@@ -1587,8 +1597,19 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     const status = e.status && e.status >= 400 && e.status < 600 ? e.status : 500;
     if (status >= 500) log.add('error', 'server', `${req.method} ${url.pathname.split('/').slice(0, 3).join('/')}: ${e.message}`, e.stack ? String(e.stack).split('\n').slice(0, 6).join('\n') : undefined);
-    send(res, status, { error: e.message || t('Unknown error'), ...(e.busy ? { busy: true } : {}) }, e.retryAfter ? { 'Retry-After': String(e.retryAfter) } : {});
+    // An error that we did not foresee can hold details of the server (a path, a query): those are for the administrator and the log.
+    const text = e.status || user?.role === 'admin' ? e.message : t('Something went wrong on the server. The admin can find it in the log.');
+    send(res, status, { error: text || t('Unknown error'), ...(e.busy ? { busy: true } : {}) }, e.retryAfter ? { 'Retry-After': String(e.retryAfter) } : {});
   }
+}
+
+// Whatever goes wrong in one request may never stop the server for everybody (an error nobody catches does, see below).
+const server = http.createServer((req, res) => {
+  handle(req, res).catch((e) => {
+    log.add('error', 'server', t('A request failed: {message}', { message: e.message }), e.stack ? String(e.stack).split('\n').slice(0, 6).join('\n') : undefined);
+    if (res.headersSent) res.destroy();
+    else res.writeHead(500).end();
+  });
 });
 
 server.listen(cfg.port, () => {

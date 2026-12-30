@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import brand from './brand.js';
 
-export const SOURCE_LANGUAGE = 'en';
+const SOURCE_LANGUAGE = 'en';
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'locales');
 
 export function languages() {
@@ -21,9 +21,8 @@ export function languages() {
 
 let lang = SOURCE_LANGUAGE;
 let dict = {};
-const missing = new Set();
 
-export function setLanguage(next) {
+function setLanguage(next) {
   const want = String(next || SOURCE_LANGUAGE).toLowerCase().split(/[-_]/)[0];
   lang = languages().includes(want) ? want : SOURCE_LANGUAGE;
   dict = {};
@@ -34,7 +33,6 @@ export function setLanguage(next) {
       lang = SOURCE_LANGUAGE;
     }
   }
-  missing.clear();
 }
 setLanguage(brand.language);
 
@@ -45,17 +43,11 @@ const LOCALES = { nl: 'nl-NL', en: 'en-GB' };
 export const locale = () => LOCALES[lang] || lang;
 export const fmtNum = (x, fraction) => Number(x).toLocaleString(locale(), fraction == null ? undefined : { minimumFractionDigits: fraction, maximumFractionDigits: fraction });
 export const dictionary = () => dict;
-export const missingKeys = () => [...missing];
 
 const fill = (s, p) => s.replace(/\{(\w+)\}/g, (m, k) => (p && Object.hasOwn(p, k) ? String(p[k]) : k === 'app' ? brand.name : m));
 
 export function t(key, params) {
-  let s = dict[key];
-  if (typeof s !== 'string') {
-    s = key;
-    if (lang !== SOURCE_LANGUAGE) missing.add(key);
-  }
-  return fill(s, params);
+  return fill(typeof dict[key] === 'string' ? dict[key] : key, params);
 }
 
 // Singular or plural: both forms are a key of their own. {n} is the number.

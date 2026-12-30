@@ -17,7 +17,7 @@ const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0
 const streamerFor = (name) => STREAMERS.find((s) => s.re.test(name)) || null;
 
 // Same service? "Disney Plus" (TMDB) and "Disney+" (here), "Amazon Prime Video" and "Prime Video".
-export function sameService(a, b) {
+function sameService(a, b) {
   if (!a || !b) return false;
   const sa = streamerFor(a);
   if (sa && sa === streamerFor(b)) return true;

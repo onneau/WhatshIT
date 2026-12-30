@@ -26,7 +26,7 @@ export { parseName, normTitle };
 const HOUR = 3600e3;
 // A provider blocks anyone who asks too often. That is why we check at most once a day whether anything has changed, and after a failed
 // attempt just the same: trying again after a refusal only makes it worse.
-export const MAX_AGE = 24 * HOUR;
+const MAX_AGE = 24 * HOUR;
 const MIN_GAP = 30 * 60e3; // whoever deliberately wants to read again (button, API) waits this long after the previous attempt
 const STREAM_TTL = 24 * 3600; // how long a play address works (seconds)
 const MAX_ENTRIES = 400000; // we do not read more entries than this per source

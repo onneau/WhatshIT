@@ -14,7 +14,7 @@ import { t } from './i18n.js';
 // Nothing changes in the other person's lists without their approval, on both sides. The link works for this one list only and can be
 // switched off at any moment.
 
-export const SHARE_FORMAT = 1; // the version of what a link serves, so that a newer app can recognise an older server and the other way round
+const SHARE_FORMAT = 1; // the version of what a link serves, so that a newer app can recognise an older server and the other way round
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const MAX_PENDING = 50; // suggestions that may be waiting for approval per list
 const MAX_REMOTE_ITEMS = 500; // titles that we take over from someone else's list

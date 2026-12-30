@@ -11,23 +11,23 @@ import { t } from './i18n.js';
 // What you have watched of a title stays your own: a shared list shows each visitor their own watch status. A list you have no access to
 // does not exist for you (404), so that nobody can see which lists exist.
 
-export const MAX_LISTS = 100; // per user
-export const MAX_ITEMS = 2000; // per list
-export const MAX_SHARES = 50; // per list
+const MAX_LISTS = 100; // per user
+const MAX_ITEMS = 2000; // per list
+const MAX_SHARES = 50; // per list
 const MAX_NAME = 60;
 const MAX_DESC = 500;
 
 // Free text, but tidy: no invisible characters and no double spaces in the name.
 const clean = (v) => String(v ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '');
 
-export function listName(v) {
+function listName(v) {
   const name = clean(v).replace(/\s+/g, ' ').trim();
   if (!name) throw httpError(400, t('Give the list a name'));
   if ([...name].length > MAX_NAME) throw httpError(400, t('The name may be at most {MAX_NAME} characters', { MAX_NAME }));
   return name;
 }
 
-export function listDescription(v) {
+function listDescription(v) {
   const text = clean(v).replace(/\r\n?/g, '\n').trim();
   if ([...text].length > MAX_DESC) throw httpError(400, t('The description may be at most {MAX_DESC} characters', { MAX_DESC }));
   return text;
@@ -110,9 +110,8 @@ export function createLists({ db, tmdb }) {
 
   return {
     setExtras: (fn) => { extras = fn; },
-    // The list row for its owner (404 if it is not theirs to see, 403 if it is only shared with them), or for anyone who may see it.
+    // The list row for its owner (404 if it is not theirs to see, 403 if it is only shared with them).
     requireOwner: (userId, id) => owned(userId, id),
-    requireAccess: (userId, id) => access(userId, id),
 
     // All lists a user sees: own and shared. With type and tmdb_id, each list says whether the title is in it (`has`).
     all(userId, type = null, tmdbId = null) {

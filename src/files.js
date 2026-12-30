@@ -27,7 +27,7 @@ const natural = new Intl.Collator('en', { numeric: true }).compare;
 
 // Which episode is a file? S01E02 and 1x02 say it all; "Episode 2" has no season: that comes from a folder such as "Season 2" (or Dutch
 // "Seizoen 2"), otherwise from the link. Null if the name says nothing.
-export function episodeOf(rel, season = 1) {
+function episodeOf(rel, season = 1) {
   const name = path.posix.basename(rel);
   const m = /s(\d{1,2})[\s._-]*e(\d{1,3})/i.exec(name) || /(?:^|\D)(\d{1,2})x(\d{2,3})(?:\D|$)/i.exec(name);
   if (m) return { season: Number(m[1]), episode: Number(m[2]) };

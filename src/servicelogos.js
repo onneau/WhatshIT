@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { STREAMERS } from './sources.js';
 import { REGIONS } from './config.js';
+import { imageType, readAtMost } from './avatars.js';
+import { safeRequest } from './safe-net.js';
 
 // Logos for the Dutch streaming services that you can search yourself (searchAt in sources.js). The app contains no logos itself. TMDB has
 // one for most of them; what TMDB does not know (KIJK) comes from the website of the service itself: the icon it gives a phone for the home
@@ -9,22 +11,12 @@ import { REGIONS } from './config.js';
 
 const DAY = 24 * 3600e3;
 const MAX = 300 * 1024;
-export const ICON_TYPES = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', ico: 'image/x-icon' };
-
-// What it really is, by its first bytes. Never svg: that can hold scripts.
-export function iconType(buf) {
-  if (buf.length < 16) return null;
-  if (buf.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))) return 'png';
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
-  if (buf.subarray(0, 4).toString('latin1') === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WEBP') return 'webp';
-  if (buf.subarray(0, 4).equals(Buffer.from([0, 0, 1, 0]))) return 'ico';
-  return null;
-}
+const ICON_TYPES = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', ico: 'image/x-icon' };
 
 // The icons a page names, the best first: the one for a phone, then an ordinary one, and finally the fixed places.
 export function iconLinks(html, base) {
   const found = [];
-  for (const [tag] of String(html).slice(0, 500e3).matchAll(/<(?:link|meta)\b[^>]*>/gi)) {
+  for (const [tag] of String(html).slice(0, 500e3).matchAll(/<(?:link|meta)\b[^>]{0,2000}>/gi)) {
     const attr = (n) => new RegExp(`\\b${n}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag)?.slice(1).find((x) => x != null);
     const rel = attr('rel') || '';
     const href = /^<link/i.test(tag) ? attr('href') : (attr('property') || attr('name')) === 'og:logo' ? attr('content') : null;
@@ -44,23 +36,22 @@ export function iconLinks(html, base) {
 
 const slugOf = (s) => s.name.normalize('NFD').toLowerCase().replace(/[^a-z0-9]+/g, '');
 
-export function createServiceLogos({ tmdb, dir, enabled, get = fetch, off = false }) {
+export function createServiceLogos({ tmdb, dir, enabled, get = safeRequest, off = false }) {
   const services = STREAMERS.filter((s) => s.home);
   const known = new Map(); // service -> { logo } (a path at TMDB) or { logo_url } (an address in this app)
   let next = 0; // when to look again
   let busy = null;
 
+  // The page of a service names the address of its icon. That address may only be on the public internet, never something in your own network
+  // (safe-net.js checks that, also after a redirect).
   const read = async (url, max) => {
-    const res = await get(url, { signal: AbortSignal.timeout(10e3), headers: { Accept: '*/*', 'User-Agent': 'Mozilla/5.0' } });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const parts = [];
-    let n = 0;
-    for await (const chunk of res.body) {
-      n += chunk.length;
-      if (n > max) throw new Error('too large'); // i18n-ignore: never shown
-      parts.push(chunk);
+    const res = await get(url, { headers: { Accept: '*/*', 'User-Agent': 'Mozilla/5.0' }, timeoutMs: 10e3 });
+    try {
+      if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+      return await readAtMost(res.stream, max);
+    } finally {
+      res.stream.destroy();
     }
-    return { buf: Buffer.concat(parts), url: res.url || url };
   };
 
   function onDisk(s) {
@@ -75,10 +66,10 @@ export function createServiceLogos({ tmdb, dir, enabled, get = fetch, off = fals
 
   async function fromSite(s) {
     const page = await read(s.home, 3e6).catch(() => null);
-    for (const url of iconLinks(page ? page.buf.toString('utf8') : '', page?.url || s.home)) {
+    for (const url of iconLinks(page ? page.toString('utf8') : '', s.home)) {
       try {
-        const { buf } = await read(url, MAX);
-        const ext = iconType(buf);
+        const buf = await read(url, MAX);
+        const ext = imageType(buf);
         if (!ext) continue;
         fs.mkdirSync(dir, { recursive: true });
         for (const other of Object.keys(ICON_TYPES)) fs.rmSync(path.join(dir, `${slugOf(s)}.${other}`), { force: true });

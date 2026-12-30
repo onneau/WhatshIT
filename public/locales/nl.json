@@ -1473,5 +1473,7 @@
   "Did {name} open on its front page?": "Kwam {name} uit op het hoofdmenu?",
   "That happens when it asks for a profile first. Now that the profile has been chosen, it can go straight to {title}.": "Dat gebeurt als de app eerst om een profiel vraagt. Nu het profiel gekozen is, kan de app direct naar {title}.",
   "Open again": "Opnieuw openen",
-  "Not needed": "Niet nodig"
+  "Not needed": "Niet nodig",
+  "Something went wrong on the server. The admin can find it in the log.": "Er ging iets mis op de server. De beheerder vindt het in het logboek.",
+  "A request failed: {message}": "Een verzoek ging mis: {message}"
 }

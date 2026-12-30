@@ -687,7 +687,8 @@ Good to know (container $WI_CTID):
 Tips:
   - Make sure the container always keeps the same address: reserve the address in your router (DHCP reservation)
     or choose a fixed IP address during installation. Otherwise the address in the Android app stops working one day.
-  - WhatshIT has its own login, but only open the port to the internet behind https (a reverse proxy); at home or over your VPN it needs nothing extra.
+  - Do not open the port directly to the internet. Use WhatshIT at home, through your VPN, or behind a
+    reverse proxy with https (see "Safely over the internet" in the handbook).
   - If Plex or Jellyfin are at an address that your phone sees differently, also fill in the address "for your phone"
     under Settings, Connections.
 EOF
