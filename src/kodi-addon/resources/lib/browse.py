@@ -54,9 +54,17 @@ def item(label, art=None, kind=None, title=None, year=None, plot=None, watched=N
     return li
 
 
-def asked(x):
-    """With a resume point Kodi itself asks where to start, before the add-on is called: then we do not ask again."""
-    return 1 if x['position_ms'] and x['duration_ms'] else None
+def asked(position, length):
+    """With a resume point Kodi 20 itself asks where to start, before the add-on is called: then we do not ask again. Kodi 21 does not ask."""
+    return 1 if c.KODI < 21 and position and length else None
+
+
+def answered(p):
+    """What was already answered about where to start: True, False, or None = the add-on asks. Kodi always gives resume:true or resume:false as
+    the last argument, also when it asked nothing, so false only means "from the beginning" when it really did ask."""
+    if sys.argv[3:] == ['resume:true']:
+        return True
+    return False if 'asked' in p else None
 
 
 def marks(**which):
@@ -103,7 +111,7 @@ class Screen:
             length = (x['duration_ms'] or (x.get('minutes') or 0) * 60000) if movie else 0
             li = item(x['title'], pictures(x) or None, 'movie' if movie else 'tvshow', year=x['year'], plot=x.get('plot'), watched=x['watched'], position=x['position_ms'], duration=length, info=x)
             li.addContextMenuItems(marks(type=x['type'], id=x['id']))
-            self.add(li, url(a='play' if movie else 'show', type=x['type'], id=x['id'], asked=asked(x)), not movie)
+            self.add(li, url(a='play' if movie else 'show', type=x['type'], id=x['id'], asked=asked(x['position_ms'], length)), not movie)
         until = offset + len(got['items'])
         if got['items'] and until < got['total']:
             self.add(item(tr(30014), icon('next')), url(a='list', list=which, name=name, offset=until))
@@ -128,10 +136,11 @@ class Screen:
         s = c.as_person(self.person, 'show/%s/%s' % (number, season))
         for e in s['episodes']:
             info = {**{k: s.get(k) for k in ('genres', 'cast', 'sources')}, 'rating': e.get('rating')}
+            length = e['duration_ms'] or e['minutes'] * 60000
             li = item('%d. %s' % (e['episode'], e['title']), pictures({'poster': s['poster'], 'fanart': s['fanart'], 'still': e.get('still')}), 'episode', info=info, title=e['title'], plot=e['overview'], watched=e['watched'], position=e['position_ms'],
-                      duration=e['duration_ms'] or e['minutes'] * 60000, setSeason=int(season), setEpisode=e['episode'], setTvShowTitle=s['title'], setFirstAired=e['aired'])
+                      duration=length, setSeason=int(season), setEpisode=e['episode'], setTvShowTitle=s['title'], setFirstAired=e['aired'])
             li.addContextMenuItems(marks(type='tv', id=number, season=season, episode=e['episode']))
-            self.add(li, url(a='play', type='tv', id=number, season=season, episode=e['episode'], asked=asked(e)), False)
+            self.add(li, url(a='play', type='tv', id=number, season=season, episode=e['episode'], asked=asked(e['position_ms'], length)), False)
         self.end('episodes', s['title'])
 
 
@@ -169,9 +178,7 @@ def run():
             return
         which = {k: int(p[k]) for k in ('season', 'episode') if k in p}
         if action == 'play':
-            # Kodi says what was answered as the last argument: resume:true or resume:false.
-            resume = sys.argv[3:] == ['resume:true'] if 'asked' in p else None
-            play.play(who, p['type'], int(p['id']), resume=resume, **which)
+            play.play(who, p['type'], int(p['id']), resume=answered(p), **which)
         elif action == 'mark':
             c.as_person(who, 'mark', {'type': p['type'], 'id': int(p['id']), 'watched': p['on'] == '1', **which})
             c.refresh()

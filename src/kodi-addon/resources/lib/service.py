@@ -9,7 +9,7 @@ from . import common as c
 from .common import tr
 
 QUEUE = os.path.join(c.DATA, 'queue.json')
-EVERY = 5 * 60  # seconds between two messages while something plays
+EVERY = 2 * 60  # seconds between two messages while something plays
 RETRY = 60
 KEEP = 60 * 86400  # after this long a message that could not be sent is dropped
 STATE = ['playcount', 'lastplayed', 'resume']

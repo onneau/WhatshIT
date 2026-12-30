@@ -16,6 +16,7 @@ ID = ADDON.getAddonInfo('id')
 VERSION = ADDON.getAddonInfo('version')
 DATA = xbmcvfs.translatePath(ADDON.getAddonInfo('profile'))
 HERE = xbmcvfs.translatePath(ADDON.getAddonInfo('path'))
+KODI = int(xbmc.getInfoLabel('System.BuildVersion').split('.')[0] or 21)  # 20, 21, ...
 HOME = 10000  # Kodi's home window: properties there are seen by the add-on and by the service, until Kodi closes
 WHO_LASTS = 4 * 3600  # so long after the last use, "Who is watching?" is asked again
 

@@ -410,7 +410,7 @@ What you do with it then:
 
 - **Open your lists.** Continue watching, your watchlist and your own lists. Kodi plays a title from its own library, from your file server or from your IPTV provider, from the point where you left off. With every title you see the description, genres, rating and length, and above that where it is available. If there is more than one possibility, you choose; per source you see the category or the size, and what the name tells (such as 4K or HDR). If Kodi cannot play a title, you see which streaming services have it.
 - **Who is watching?** If several accounts are linked, Kodi asks once, and again when nothing happened for four hours. You can switch in the add-on.
-- **Up to date at once.** At a pause, at stop and every five minutes the point goes to your account; from 90% the title is marked as watched. That also holds for what you simply start from Kodi's library. If your server is off for a while, Kodi keeps it and sends it later.
+- **Up to date at once.** At a pause, at stop and every two minutes the point goes to your account; from 90% the title is marked as watched. That also holds for what you simply start from Kodi's library. If your server is off for a while, Kodi keeps it and sends it later.
 - **The watch status of Kodi stays with one person.** If it belongs to somebody else (see step 3 above), the add-on puts back what Kodi had after you have watched. What you watch does not count for the other person.
 
 There is no password in Kodi, only a key that belongs to your account and only opens these functions. You can unlink on your phone or in the add-on. Use it in your own network; the add-on does not work through the port for shared lists.
