@@ -21,7 +21,7 @@
     settings: { weergave: 'display', gebruikers: 'users', koppelingen: 'connections', logboek: 'log', over: 'about' },
   };
   // The submenus of Settings (the address is #settings/<name>).
-  const SETTINGS_SUBS = ['display', 'account', 'iptv', 'app', 'users', 'connections', 'log', 'about', 'start'];
+  const SETTINGS_SUBS = ['display', 'account', 'iptv', 'kodi', 'app', 'users', 'connections', 'log', 'about', 'start'];
   const $ = (sel, el = document) => el.querySelector(sel);
 
   /* ------------------------------- hulpjes ------------------------------- */
@@ -66,6 +66,13 @@
     list: '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
     back: '<path d="M15 6l-6 6 6 6"/>',
     search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/>',
+    filter: '<path d="M4 7h16M7 12h10M10 17h4"/>',
+    more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>',
+    edit: '<path d="M4 20l1-4L16 5l3 3L8 19z"/>',
+    trash: '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>',
+    home: '<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>',
+    compass: '<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>',
+    calendar: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
     power: '<path d="M12 3v8"/><path d="M6.6 6.6a8 8 0 1 0 10.8 0"/>',
   };
   // The logo: a bookmark with a play button as a cut-out (the same as in the header, the tab icon and the app).
@@ -1204,6 +1211,118 @@
     return group;
   }
 
+  /* ---- a sheet: slides up from the bottom on a phone, in the middle on a wide screen ---- */
+
+  // draw(close) gives what is in it. Returns { redraw, close }. redraw keeps the focus on the same choice (data-k), for the arrows on a TV.
+  let SHEET = null; // the one that is open
+  function openSheet({ title, draw }) {
+    if ($('#dlg')) return null;
+    const opener = document.activeElement;
+    const shell = $('#shell');
+    const was = shell.inert; // from the detail screen the page behind it already is
+    const head = h('div', { class: 'synchead' }, h('h2', { id: 'dlgt', class: 'qt' }, title),
+      h('button', { class: 'qclose', type: 'button', 'aria-label': t('Close'), onclick: () => close() }, icon('close', 18)));
+    const body = h('div', { class: 'sheetbody' });
+    const wrap = h('div', { id: 'dlg', class: 'qwrap' },
+      h('div', { class: 'qscrim', onclick: () => close() }),
+      h('div', { class: 'qmenu sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'dlgt' }, head, body));
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    };
+    function close() {
+      document.removeEventListener('keydown', onKey, true);
+      SHEET = null;
+      wrap.remove();
+      shell.inert = was;
+      try { (opener?.isConnected ? opener : $('#content .fbtn-open'))?.focus?.({ preventScroll: true }); } catch { /* the button is gone */ }
+    }
+    function redraw() {
+      const key = body.contains(document.activeElement) ? document.activeElement.dataset.k : null;
+      fill(body, draw(close));
+      if (key) [...body.querySelectorAll('[data-k]')].find((el) => el.dataset.k === key)?.focus({ preventScroll: true });
+    }
+    document.body.append(wrap);
+    shell.inert = true;
+    document.addEventListener('keydown', onKey, true);
+    redraw();
+    (body.querySelector('[aria-pressed="true"], button, input') || head.lastChild).focus({ preventScroll: true });
+    SHEET = { redraw, close };
+    return SHEET;
+  }
+
+  // A menu in a sheet: items = [{ label, icon, note, on, danger, run }] (empty ones are skipped). The menu closes before run.
+  const openMenu = (title, items) => openSheet({
+    title,
+    draw: (close) => h('div', { class: 'qbody' }, items.filter(Boolean).map((x) => h('button', {
+      class: `qopt${x.on ? ' on' : ''}`, type: 'button', disabled: x.disabled, 'aria-pressed': x.on == null ? null : String(x.on), onclick: () => { close(); x.run(); },
+    }, icon(x.icon), h('span', { class: 'ql' }, x.label, x.note ? h('small', { class: 'qsub' }, x.note) : null)))),
+  });
+
+  // One row above a list: the button Filter, what is chosen (with a cross to take it off), the number of titles and a field to look for a title.
+  // groups() = [{ label, options: [[value, text]], value, standard, set, pill }]. pill: a choice that always applies (the order), shown as text
+  // instead of as a filter. note = an explanation at the bottom of the sheet. q = { value, set }. extra = a button at the end of the row.
+  function filterBar({ groups, note, q, extra }) {
+    const el = h('div', { class: 'toolbar' });
+    const row = h('div', { class: 'fbar' });
+    const chosen = h('div', { class: 'fchosen' });
+    const count = h('span', { class: 'count' });
+    let sheet = null;
+    let shown = '';
+    const textOf = (g) => g.options.find(([v]) => v === g.value)?.[1] || '';
+    const active = () => groups().filter((g) => !g.pill && g.value !== g.standard);
+    const change = (g, v) => { g.set(v); draw(); sheet?.redraw(); };
+    const open = () => {
+      sheet = openSheet({
+        title: t('Filter'),
+        draw: (close) => [
+          groups().map((g) => h('div', { class: 'fgroup' }, h('p', {}, g.label), h('div', { class: 'fopts', role: 'group', 'aria-label': g.label },
+            g.options.map(([v, text, logo]) => h('button', { class: 'chip', type: 'button', 'data-k': `${g.label}:${v}`, 'aria-pressed': String(v === g.value), onclick: () => change(g, v) }, logo || null, text))))),
+          note ? h('p', { class: 'note' }, note) : null,
+          h('div', { class: 'dlgbtns' },
+            h('button', { class: 'btn', type: 'button', 'data-k': 'clear', disabled: !active().length, onclick: () => { for (const g of active()) g.set(g.standard); draw(); sheet.redraw(); } }, t('Clear filters')),
+            h('button', { class: 'btn primary fshow', type: 'button', 'data-k': 'show', onclick: close }, shown ? t('Show {titles}', { titles: shown }) : t('Done'))),
+        ],
+      });
+    };
+    const button = h('button', { class: 'btn small fbtn-open', type: 'button', 'aria-haspopup': 'dialog', onclick: open }, icon('filter', 16), t('Filter'));
+    const field = q ? h('input', {
+      class: 'field', type: 'search', placeholder: t('Filter by title'), 'aria-label': t('Filter by title'), value: q.value, hidden: !q.value,
+    }) : null;
+    if (field) {
+      let timer;
+      field.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => q.set(field.value.trim()), 250); });
+    }
+    const look = q ? h('button', { class: 'btn small flook', type: 'button', 'aria-label': t('Filter by title'), title: t('Filter by title'), 'aria-expanded': String(!!q.value), onclick: () => {
+      field.hidden = !field.hidden;
+      look.setAttribute('aria-expanded', String(!field.hidden));
+      if (!field.hidden) field.focus();
+      else if (field.value) { field.value = ''; q.set(''); }
+    } }, icon('search', 16)) : null;
+    function draw() {
+      const on = active();
+      row.classList.toggle('has', on.length > 0);
+      fill(chosen,
+        groups().filter((g) => g.pill).map((g) => h('button', { class: 'btn small fpill', type: 'button', 'aria-label': `${g.label}: ${textOf(g)}`, onclick: open }, h('span', {}, textOf(g)))),
+        on.map((g) => h('button', { class: 'chip fon', type: 'button', 'aria-pressed': 'true', 'aria-label': t('Remove filter {name}', { name: textOf(g) }), onclick: () => { change(g, g.standard); button.focus({ preventScroll: true }); } }, textOf(g), icon('close', 12))));
+    }
+    draw();
+    fill(row, button, chosen, count, look, extra);
+    fill(el, row, field);
+    return {
+      el,
+      draw,
+      setCount(text) {
+        shown = text;
+        count.textContent = text;
+        const b = $('#dlg .fshow');
+        if (b) b.textContent = text ? t('Show {titles}', { titles: text }) : t('Done');
+      },
+    };
+  }
+
   /* --------------------------------- weergaven --------------------------------- */
 
   // A collection in the search results: poster, name and that it is a collection.
@@ -1290,22 +1409,23 @@
         choose.setAttribute('aria-pressed', 'true');
       },
     }, icon('check', 14), t('Choose'));
-    root.append(h('div', { class: 'toolbar' }, h('div', { class: 'row' }, chipGroup(t('Show'), kinds, S.kind, (v) => { S.kind = v; saveFilters(); renderView(); }), choose)));
     const hint = h('p', { class: 'note' });
-    setTimeout(() => $('.toolbar [aria-pressed="true"]', root)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })); // the row can be wider than the screen
+    const pick = (key) => (v) => { S[key] = v; saveFilters(); renderView(); };
+    const bar = filterBar({
+      extra: choose,
+      groups: () => [
+        { label: t('Show'), options: kinds, value: S.kind, standard: 'trending', set: pick('kind'), pill: true },
+        ...(S.kind === 'new' ? [{ label: t('Streaming service'), options: [['', t('All services')], ...(S.services || []).map((x) => [x.key, x.name, serviceLogo(x)])], value: S.service, standard: '', set: pick('service') }] : []),
+      ],
+    });
+    root.append(bar.el);
     if (S.kind === 'new') {
-      const row = h('div', { class: 'svcpick' });
-      root.append(row, hint);
-      const draw = (list) => fill(row, [{ key: '', name: t('All services') }, ...list].map((s) => h('button', {
-        class: 'chip', type: 'button', 'aria-pressed': String(s.key === S.service), onclick: () => { S.service = s.key; saveFilters(); renderView(); },
-      }, s.key ? serviceLogo(s) : null, s.name)));
-      setTimeout(() => $('[aria-pressed="true"]', row)?.scrollIntoView({ block: 'nearest', inline: 'center' }));
-      const known = S.services;
-      if (known) draw(known);
-      else {
+      root.append(hint);
+      if (!S.services) {
         api('/api/discover/services').then((r) => {
           S.services = r.services;
-          if (S.service && !r.services.some((s) => s.key === S.service)) { S.service = ''; renderView(); } else draw(r.services);
+          if (S.service && !r.services.some((x) => x.key === S.service)) { S.service = ''; renderView(); } else bar.draw();
+          SHEET?.redraw();
         }, () => {});
       }
     }
@@ -1347,11 +1467,11 @@
 
     let body;
     if (key === 'dismissed') body = dismissedView();
-    else if (key === 'seen') body = seenView();
-    else body = libraryView(key);
-    // The buttons are the second row of tabs under the main tabs (renderView hangs them there), the explanation is above the list.
+    else if (key === 'seen') body = seenView(MINE_HINTS[id]);
+    else body = libraryView(key, { note: MINE_HINTS[id] });
+    // The buttons are the second row of tabs under the main tabs (renderView hangs them there), the explanation is in the sheet with the filters.
     root.subnav = nav;
-    root.append(h('p', { class: 'listhint' }, MINE_HINTS[id]), body);
+    root.append(...[key === 'dismissed' ? h('p', { class: 'listhint' }, MINE_HINTS[id]) : null, body].filter(Boolean));
     return root;
   }
 
@@ -1389,20 +1509,20 @@
   }
 
   // Watched: the titles you watched, or the timeline per day (the former History).
-  function seenView() {
+  function seenView(note) {
     const root = h('section');
     const modes = [['titles', t('Titles')], ['days', t('By day')]];
-    root.append(h('div', { class: 'toolbar' }, chipGroup(t('View'), modes, S.seenMode, (v) => { S.seenMode = v; saveFilters(); renderView(); })));
-    root.append(S.seenMode === 'days' ? historyView() : libraryView('seen'));
+    const groups = [{ label: t('View'), options: modes, value: S.seenMode, standard: 'titles', set: (v) => { S.seenMode = v; saveFilters(); SHEET?.close(); renderView(); } }];
+    if (S.seenMode === 'days') root.append(filterBar({ groups: () => groups, note }).el, historyView());
+    else root.append(libraryView('seen', { groups, note }));
     return root;
   }
 
-  // x (only for a list of your own): { listId, filters, header, sortOptions, makeCard, onList, emptyNode }
+  // x (only for a list of your own): { listId, filters, header, sortOptions, makeCard, onList, emptyNode }. For every list: groups (more choices for the sheet) and note.
   function libraryView(list, x = {}) {
     const f = x.filters || S.filters[list];
     const root = h('section');
     const results = h('div');
-    const count = h('span', { class: 'count' });
 
     const load = () => {
       saveFilters();
@@ -1414,7 +1534,7 @@
       if (f.source && list === 'library') params.set('source', f.source);
       if (f.seen && list === 'wanted') params.set('seen', f.seen);
       if (f.q) params.set('q', f.q);
-      count.textContent = '';
+      bar.setCount('');
       results.replaceChildren(pagedGrid(
         async (i) => {
           params.set('offset', String(i * 60));
@@ -1435,40 +1555,32 @@
                   : list === 'seen'
                     ? empty(t('Nothing seen yet'), t('Sync with Plex, Jellyfin or Kodi, or mark a title as watched.'))
                     : empty(t('Your library is still empty'), t("The library is what you have at home: what's in Plex, Jellyfin, Kodi, Radarr or Sonarr. Enter those under Settings, Connections and choose Sync. Or search for a title in Discover.")),
-        (n) => { count.textContent = tn(n, '{n} title', '{n} titles', { n: nf.format(n) }); },
+        (n) => bar.setCount(tn(n, '{n} title', '{n} titles', { n: nf.format(n) })),
         x.makeCard,
       ));
     };
 
-    const typeChips = h('div');
-    const statusChips = h('div');
-    const sourceChips = h('div');
     // Only the sources you have set up, and only if there is more than one.
     const sources = [['plex', 'Plex'], ['jellyfin', 'Jellyfin'], ['kodi', 'Kodi']].filter(([k]) => S.cfg?.[k]);
     if (S.cfg?.has_files) sources.push(['files', t('File server')]);
     if (!sources.some(([k]) => k === f.source)) f.source = '';
     if (list === 'library' && !['', 'unseen'].includes(f.status)) f.status = '';
-    const drawChips = () => {
-      typeChips.replaceChildren(chipGroup(t('Type'), [['', t('All')], ['movie', t('Movies')], ['tv', t('Series')]], f.type, (v) => { f.type = v; drawChips(); load(); }));
-      // A list of your own filters on status. The default lists do not: each list is already a status itself. Only the library can still
-      // tell apart what you already watched and what is still to watch, and by source.
-      if (x.listId) statusChips.replaceChildren(chipGroup(t('Status'), [['', t('Any')], ['unseen', t('Unwatched')], ['partial', t('In progress')], ['seen', t('Watched')]], f.status, (v) => { f.status = v; drawChips(); load(); }));
-      else if (list === 'wanted') {
-        statusChips.replaceChildren(chipGroup(t('Already watched?'), [['', t('All')], ['no', t('Still to watch')], ['next', t('Watched, waiting for more')], ['over', t('Watched, and it has ended')]], f.seen, (v) => { f.seen = v; drawChips(); load(); }));
-      } else if (list === 'library') {
-        statusChips.replaceChildren(chipGroup(t('Status'), [['', t('All')], ['unseen', t('Still to watch')]], f.status, (v) => { f.status = v; drawChips(); load(); }));
-        if (sources.length > 1) sourceChips.replaceChildren(chipGroup(t('Source'), [['', t('All sources')], ...sources], f.source, (v) => { f.source = v; drawChips(); load(); }));
-      }
-    };
-    drawChips();
-
-    const sort = h('select', { class: 'field', 'aria-label': t('Sort'), onchange: (e) => { f.sort = e.target.value; load(); } },
-      (x.sortOptions || [['recent', t('Last active')], ['added', t('Last added')], ['title', t('Title')], ['year', t('Year')], ['rating', t('Rating')]])
-        .map(([v, tt]) => h('option', { value: v, selected: v === f.sort }, tt)));
-    let timer;
-    const filter = h('input', {
-      class: 'field grow', type: 'search', placeholder: t('Filter by title'), 'aria-label': t('Filter by title'), value: f.q,
-      oninput: (e) => { clearTimeout(timer); timer = setTimeout(() => { f.q = e.target.value.trim(); load(); }, 250); },
+    const sorts = x.sortOptions || [['recent', t('Last active')], ['added', t('Last added')], ['title', t('Title')], ['year', t('Year')], ['rating', t('Rating')]];
+    const group = (label, key, options, more) => ({ label, options, value: f[key], standard: '', set: (v) => { f[key] = v; load(); }, ...more });
+    // A list of your own filters on status. The default lists do not: each list is already a status itself. Only the library can still tell
+    // apart what is still to watch, and by source.
+    const bar = filterBar({
+      note: x.note,
+      q: { value: f.q, set: (v) => { f.q = v; load(); } },
+      groups: () => [
+        ...(x.groups || []),
+        group(t('Type'), 'type', [['', t('All')], ['movie', t('Movies')], ['tv', t('Series')]]),
+        x.listId ? group(t('Status'), 'status', [['', t('Any')], ['unseen', t('Unwatched')], ['partial', t('In progress')], ['seen', t('Watched')]]) : null,
+        list === 'wanted' ? group(t('Already watched?'), 'seen', [['', t('All')], ['no', t('Still to watch')], ['next', t('Watched, waiting for more')], ['over', t('Watched, and it has ended')]]) : null,
+        list === 'library' ? group(t('Status'), 'status', [['', t('All')], ['unseen', t('Still to watch')]]) : null,
+        list === 'library' && sources.length > 1 ? group(t('Source'), 'source', [['', t('All sources')], ...sources]) : null,
+        group(t('Order'), 'sort', sorts, { pill: true }),
+      ].filter(Boolean),
     });
 
     // Why is a title of my server not here? The administrator gets the way to the titles that were not recognised.
@@ -1481,7 +1593,7 @@
       }).catch(() => {});
     }
 
-    root.append(...[x.header, missing, h('div', { class: 'toolbar' }, typeChips, statusChips, sourceChips, h('div', { class: 'row' }, filter, sort, count)), results].filter(Boolean));
+    root.append(...[x.header, missing, bar.el, results].filter(Boolean));
     load();
     root.reload = load;
     return root;
@@ -1738,20 +1850,6 @@
     };
     api(`/api/lists/${list.id}/together`).then((r) => draw(r.questions)).catch(() => {});
     return box;
-  }
-
-  // May the others in this list see what you watched?
-  function seenToggle(list) {
-    const input = h('input', { type: 'checkbox', id: 'show-seen', checked: list.show_seen });
-    input.addEventListener('change', async () => {
-      try {
-        list.show_seen = (await api(`/api/lists/${list.id}/prefs`, { show_seen: input.checked }, 'PUT')).show_seen;
-      } catch (e) {
-        toast(e.message, 'error');
-      }
-      input.checked = list.show_seen;
-    });
-    return h('span', { class: 'check seentoggle' }, input, h('label', { for: 'show-seen' }, t('The others see what I watched of this list')));
   }
 
   // The link of a list: for sending through Signal, WhatsApp or another messenger. Whoever has it sees the list and may suggest titles;
@@ -2076,7 +2174,6 @@
     const filters = (S.filters[key] ||= { type: '', status: '', sort: 'listed', q: '' });
     const header = h('div', { class: 'lhead lone' });
     const perm = { canEdit: true, shared: false };
-    let confirming = false;
     let sharing = false;
     let linking = false;
     let known = null; // the suggestions as we last saw them
@@ -2107,65 +2204,44 @@
         refreshCards();
       }, () => { sharing = false; drawHeader(l); }) : null;
 
-      let actions;
-      if (l.mine) {
-        const del = h('button', { class: 'btn small', type: 'button' }, confirming ? t('Sure? Delete the list') : t('Delete'));
-        del.addEventListener('click', async () => {
-          if (!confirming) {
-            confirming = true;
-            drawHeader(l);
-            setTimeout(() => { if (confirming) { confirming = false; if (header.isConnected) drawHeader(l); } }, 5000);
-            return;
-          }
-          del.disabled = true;
+      // On the page itself only the thing you do most (Invite), the rest is behind the dots.
+      const gone = async (path, method, body, text) => {
+        try {
+          await api(path, body, method);
+          delete S.filters[key];
+          toast(text);
+          location.hash = 'lists';
+        } catch (e) {
+          toast(e.message, 'error');
+        }
+      };
+      const link = l.mine && !l.subscribed ? h('button', { class: 'btn small', type: 'button', 'aria-expanded': String(linking), onclick: () => { linking = !linking; sharing = false; drawHeader(l); } }, icon('plus', 14), t('Invite')) : null;
+      const menu = () => openMenu(l.name, [
+        l.mine && { label: t('Share at home'), icon: 'home', note: t('With people who use this server too'), run: () => { sharing = true; linking = false; drawHeader(l); header.querySelector('.sharebox')?.scrollIntoView({ block: 'nearest' }); } },
+        l.mine && { label: t('Edit name and description'), icon: 'edit', run: () => header.replaceChildren(back, listForm(l, (u) => { drawHeader(u); toast(t('Saved')); }, () => drawHeader(l))) },
+        l.together && { label: t('The others see what I watched of this list'), icon: l.show_seen ? 'check' : 'eyeoff', on: l.show_seen, run: async () => {
           try {
-            await api(`/api/lists/${l.id}`, undefined, 'DELETE');
-            confirming = false;
-            delete S.filters[key];
-            toast(t('List “{name}” deleted. The titles themselves remain.', { name: l.name }));
-            location.hash = 'lists';
+            l.show_seen = (await api(`/api/lists/${l.id}/prefs`, { show_seen: !l.show_seen }, 'PUT')).show_seen;
+            toast(l.show_seen ? t('The others see what you watched of this list') : t('The others no longer see what you watched of this list'));
           } catch (e) {
-            del.disabled = false;
             toast(e.message, 'error');
           }
-        });
-        const edit = h('button', { class: 'btn small', type: 'button', onclick: () => {
-          header.replaceChildren(back, listForm(l, (u) => { drawHeader(u); toast(t('Saved')); }, () => drawHeader(l)));
-        } }, t('Edit'));
-        const share = h('button', { class: 'btn small', type: 'button', 'aria-expanded': String(sharing), onclick: () => { sharing = !sharing; linking = false; drawHeader(l); } }, icon('plus', 14), t('Share at home'));
-        const link = l.subscribed ? null : h('button', { class: 'btn small', type: 'button', 'aria-expanded': String(linking), onclick: () => { linking = !linking; sharing = false; drawHeader(l); } }, icon('plus', 14), t('Invite'));
-        actions = [share, link, edit, del];
-      } else {
-        const leave = h('button', { class: 'btn small', type: 'button' }, confirming ? t('Sure? Leave the list') : t('Leave list'));
-        leave.addEventListener('click', async () => {
-          if (!confirming) {
-            confirming = true;
-            drawHeader(l);
-            setTimeout(() => { if (confirming) { confirming = false; if (header.isConnected) drawHeader(l); } }, 5000);
-            return;
-          }
-          leave.disabled = true;
-          try {
-            await api(`/api/lists/${l.id}/leave`, {});
-            confirming = false;
-            delete S.filters[key];
-            toast(t('You no longer see “{name}”. {name2} keeps the list.', { name: l.name, name2: l.owner.name }));
-            location.hash = 'lists';
-          } catch (e) {
-            leave.disabled = false;
-            toast(e.message, 'error');
-          }
-        });
-        actions = [leave];
-      }
+        } },
+        l.mine && { label: t('Delete list'), icon: 'trash', run: async () => {
+          if (await askYesNo({ title: t('Delete “{name}”?', { name: l.name }), text: t('The titles themselves remain.'), yes: t('Delete'), no: t('Cancel') })) gone(`/api/lists/${l.id}`, 'DELETE', undefined, t('List “{name}” deleted. The titles themselves remain.', { name: l.name }));
+        } },
+        !l.mine && { label: t('Leave list'), icon: 'close', run: async () => {
+          if (await askYesNo({ title: t('Leave “{name}”?', { name: l.name }), text: t('{name} keeps the list.', { name: l.owner.name }), yes: t('Leave list'), no: t('Cancel') })) gone(`/api/lists/${l.id}/leave`, 'POST', {}, t('You no longer see “{name}”. {name2} keeps the list.', { name: l.name, name2: l.owner.name }));
+        } },
+      ]);
+      const dots = h('button', { class: 'btn small dots', type: 'button', 'aria-label': t('More'), title: t('More'), 'aria-haspopup': 'dialog', onclick: menu }, icon('more', 18));
       fill(header, back,
-        h('h1', { class: 'h' }, l.name),
+        h('div', { class: 'lhtop' }, h('h1', { class: 'h' }, l.name), h('div', { class: 'lactions' }, link, dots)),
         by,
         l.description ? h('p', { class: 'ldescfull' }, l.description) : null,
         l.together ? togetherBox(l, () => refreshCards()) : null,
         waiting, l.subscribed?.pending > 0 ? followed : null, // what waits for you comes first
-        h('div', { class: 'lactions' }, actions),
-        sharedBox, linkBox, l.together ? seenToggle(l) : null, l.subscribed?.pending > 0 ? null : followed);
+        sharedBox, linkBox, l.subscribed?.pending > 0 ? null : followed);
       // Looking at the list is enough to know who opened it: the notification is gone after this.
       if (l.invites > 0 && !greeted) {
         greeted = true;
@@ -2319,7 +2395,6 @@
   function calendarView() {
     const c = S.cal;
     const root = h('section');
-    const bar = h('div', { class: 'toolbar cal' });
     const list = h('div');
     let items = [];
     let seq = 0;
@@ -2354,24 +2429,18 @@
         h('p', { class: 'credit' }, t('For series the date is the first broadcast. On a streaming service a new season may appear on a different day.')));
     }
 
-    function drawBar() {
-      const names = serviceNames();
-      const service = names.length
-        ? h('select', { class: 'field mini', 'aria-label': t('Streaming service'), onchange: (e) => { c.service = e.target.value; saveFilters(); drawList(); } },
-          h('option', { value: '' }, t('All services')),
-          names.map((n) => h('option', { value: n, selected: n === c.service }, n)))
-        : null;
-      fill(bar,
-        chipGroup(t('Whose'), [['mine', t('For me')], ['all', t('All in library')]], c.scope, (v) => { c.scope = v; c.service = ''; load(); }, true),
-        h('div', { class: 'row' },
-          chipGroup(t('Type'), [['', t('All')], ['movie', t('Movies')], ['tv', t('Series')]], c.type, (v) => { c.type = v; load(); }, true),
-          service));
-    }
+    const bar = filterBar({
+      groups: () => [
+        { label: t('Whose'), options: [['mine', t('For me')], ['all', t('All in library')]], value: c.scope, standard: 'mine', set: (v) => { c.scope = v; c.service = ''; load(); }, pill: true },
+        { label: t('Type'), options: [['', t('All')], ['movie', t('Movies')], ['tv', t('Series')]], value: c.type, standard: '', set: (v) => { c.type = v; load(); } },
+        { label: t('Streaming service'), options: [['', t('All services')], ...serviceNames().map((n) => [n, n])], value: c.service, standard: '', set: (v) => { c.service = v; saveFilters(); drawList(); } },
+      ],
+    });
 
     async function load() {
       const my = ++seq;
       saveFilters();
-      drawBar();
+      bar.draw();
       fill(list, h('p', { class: 'note' }, t('Loading…')));
       try {
         const p = new URLSearchParams({ scope: c.scope });
@@ -2380,7 +2449,8 @@
         if (my !== seq) return;
         items = r.items;
         if (c.service && !serviceNames().includes(c.service)) c.service = '';
-        drawBar();
+        bar.draw();
+        SHEET?.redraw();
         drawList();
       } catch (e) {
         if (my !== seq) return;
@@ -2389,7 +2459,7 @@
       }
     }
 
-    root.append(h('h1', { class: 'h' }, t('Release calendar')), bar, list);
+    root.append(h('h1', { class: 'h' }, t('Release calendar')), bar.el, list);
     load();
     return root;
   }
@@ -3162,8 +3232,10 @@
             h('li', {}, t('In Kodi: Settings, File manager, Add source. Enter this address:'), ' ', h('code', {}, d.folder)),
             h('li', {}, t('In Kodi: Settings, Add-ons, Install from zip file. Choose the source you added and the file {file}.', { file: d.file })),
             h('li', {}, t('Open {app} under Add-ons, Video add-ons. Kodi then asks for a code, and it appears here.'))),
-          h('p', { class: 'note' }, t('Kodi on this device? Then you can also download the file and choose it there.')),
-          h('p', {}, h('a', { class: 'btn small', href: `/kodi/${d.file}`, download: d.file }, t('Download the add-on')))));
+          // A TV has nothing to download a file with: there Kodi always gets it from the address.
+          onTv() ? null : h('p', { class: 'note' }, t('Kodi on this device? Then you can also download the file and choose it there.')),
+          onTv() ? null : h('p', {}, h('a', { class: 'btn small', href: `/kodi/${d.file}`, download: d.file }, t('Download the add-on')))),
+        onTv() && APP ? h('p', {}, h('button', { class: 'btn small', type: 'button', onclick: () => openNative(KODI_APP, '') }, t('Open Kodi'))) : null);
     }
     // As long as this screen is open, look every few seconds whether a Kodi asks something.
     async function look() {
@@ -3181,8 +3253,8 @@
       if (!box.isConnected) clearInterval(timer);
       else if (document.visibilityState === 'visible') look();
     }, 3000);
-    return h('div', {}, h('h2', { class: 'sub' }, 'Kodi'),
-      h('p', { class: 'note' }, t('With the add-on for Kodi you open your lists on the TV with the remote control, and what you watch in Kodi is kept up to date for your own account. Each person links their own account.')), box);
+    return h('div', {}, h('h2', {}, 'Kodi'),
+      h('p', { class: 'lead' }, t('With the add-on for Kodi you open your lists on the TV with the remote control, and what you watch in Kodi is kept up to date for your own account. Each person links their own account.')), box);
   }
 
   // Cards per row: Automatic or 3 up to and including 8. Works right away, without saving.
@@ -3649,6 +3721,7 @@
   // Android app, or a browser where the app can be downloaded).
   function settingsSubs(admin) {
     const subs = [{ id: 'display', label: t('View') }, { id: 'account', label: t('Account') }, { id: 'iptv', label: t('My IPTV') }];
+    if (S.session.mode === 'accounts') subs.push({ id: 'kodi', label: 'Kodi' });
     if (APP || appInfo.data?.available) subs.push({ id: 'app', label: isTvMode() ? 'App' : t('Android app') }); // on the TV it does not fit on one row otherwise
     if (admin) subs.push({ id: 'users', label: t('Users') }, { id: 'connections', label: t('Connections') }, { id: 'log', label: t('Log') });
     subs.push({ id: 'about', label: t('About') });
@@ -4388,8 +4461,10 @@
           h('h2', {}, t('My account')),
           h('p', { class: 'lead' }, t('You are logged in as {name}. Your watchlist, watch history, resume points and lists are yours.', { name: S.me.name })),
           accountBox()),
-        S.session.mode === 'accounts' && !onTv() ? kodiAddonBox() : null,
+        // The add-on of version 3.28.0 still says that it is here.
+        S.session.mode === 'accounts' ? h('p', {}, h('a', { class: 'btn', href: '#settings/kodi' }, t('Link Kodi'))) : null,
       ],
+      kodi: () => [kodiAddonBox()],
       iptv: () => [
         h('div', {},
           h('h2', {}, t('My IPTV')),
@@ -4485,6 +4560,7 @@
       if (a.dataset.view === S.view) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
+    $('#userlabel').classList.toggle('here', S.view === 'settings'); // on a phone your picture is the way to Settings
     let node;
     if (S.view === 'settings') node = settingsView();
     else if (S.meError) node = empty(t('You were not recognised'), S.meError);
@@ -5424,12 +5500,15 @@
           h('span', { class: 'svcs' }, list)))));
     }
 
+    // The panel Watch already shows every service, with a button: then only the dates are left here.
+    const twice = !!T.src?.data;
+    if (twice && !notes.length) return null;
     return h('div', { class: 'watch' },
-      h('h3', {}, t('Where to watch')),
+      h('h3', {}, twice ? t('Release') : t('Where to watch')),
       notes.map((n) => h('p', { class: 'relnote' }, n)),
-      blocks.length ? blocks : h('p', { class: 'note' }, t('No streaming service known yet ({countries}).', { countries: regions.map(regionName).join(', ') })),
-      d.own_links?.length ? ownLinks(d.own_links, { collapsed: true }) : null,
-      T.extras?.streaming?.some((r) => r.items.some((i) => i.extra)) ? h('p', { class: 'credit' }, t('Extra streaming services: '), h('a', { href: 'https://www.movieofthenight.com/', target: '_blank', rel: 'noopener noreferrer' }, 'Streaming Availability'), '.') : null,
+      twice ? null : blocks.length ? blocks : h('p', { class: 'note' }, t('No streaming service known yet ({countries}).', { countries: regions.map(regionName).join(', ') })),
+      !twice && d.own_links?.length ? ownLinks(d.own_links, { collapsed: true }) : null,
+      !twice && T.extras?.streaming?.some((r) => r.items.some((i) => i.extra)) ? h('p', { class: 'credit' }, t('Extra streaming services: '), h('a', { href: 'https://www.movieofthenight.com/', target: '_blank', rel: 'noopener noreferrer' }, 'Streaming Availability'), '.') : null,
       T.extras?.airtime ? h('p', { class: 'credit' }, t('Broadcast times: '), h('a', { href: 'https://www.tvmaze.com', target: '_blank', rel: 'noopener noreferrer' }, 'TVmaze'), '.') : null,
       T.extras?.ratings ? h('p', { class: 'credit' }, t('Scores: '), h('a', { href: 'https://www.omdbapi.com', target: '_blank', rel: 'noopener noreferrer' }, 'OMDb'), t(' (IMDb, Rotten Tomatoes, Metacritic).')) : null);
   }
@@ -5824,60 +5903,39 @@
 
     const seen = st.status === 'seen';
     const partial = isTv && !seen && st.watched_count > 0;
-    // The status is shown as a box by the pills; the button itself only shows what a click does (eye, or crossed-out eye).
     if (seen) pills.push(h('span', { class: 'pill seen' }, isTv ? t('All watched') : t('Watched')));
     else if (partial) pills.push(h('span', { class: 'pill seen' }, t('Watched: {done} of {total}', { done: st.watched_count, total: st.total_episodes ?? '?' })));
     const watchTitle = isTv ? (seen ? t('Mark all as unwatched') : t('Mark all as watched')) : (seen ? t('Mark as unwatched') : t('Mark as watched'));
     const rs = st.resume;
     const resumeHint = rs ? (isTv && rs.season ? `${epCode(rs.season, rs.episode)} · ${hms(rs.position_ms)}` : hms(rs.position_ms)) : null;
+    const watchBtn = h('button', { class: 'btn primary watch-btn', type: 'button', onclick: () => loadSources(null, null) },
+      icon('play', 14), h('span', {}, t('Watch')), resumeHint ? h('small', {}, t('resume at {resumeHint}', { resumeHint })) : null);
     const actions = [
-      h('button', { class: 'btn primary watch-btn', type: 'button', onclick: () => loadSources(null, null) },
-        icon('play', 14), h('span', {}, t('Watch')), resumeHint ? h('small', {}, t('resume at {resumeHint}', { resumeHint })) : null),
       h('button', {
-        class: 'btn', type: 'button', title: watchTitle, 'aria-label': watchTitle, disabled: T.busy,
+        class: 'actb', type: 'button', title: watchTitle, 'aria-label': watchTitle, 'aria-pressed': String(seen), disabled: T.busy,
         onclick: () => act(() => api('/api/watched', { type: d.type, tmdb_id: d.tmdb_id, watched: !seen }), { reload: isTv }),
-      }, icon(seen ? 'eyeoff' : 'eye'), h('span', {}, seen ? t('Not watched') : t('Watched')), partial ? h('small', {}, `${st.watched_count}/${st.total_episodes ?? '?'}`) : null),
+      }, icon(seen ? 'check' : 'eye', 21), h('span', {}, t('Watched')), partial ? h('small', {}, `${st.watched_count}/${st.total_episodes ?? '?'}`) : null),
       h('button', {
-        class: 'btn', type: 'button', 'aria-pressed': String(st.watchlist), disabled: T.busy,
+        class: 'actb', type: 'button', 'aria-pressed': String(st.watchlist), disabled: T.busy,
         title: st.watchlist ? t('Remove from your watchlist') : t('Add to your watchlist'),
         onclick: () => act(() => api('/api/watchlist', { type: d.type, tmdb_id: d.tmdb_id, on: !st.watchlist })),
-      }, icon('bookmark'), t('Watchlist')),
+      }, icon('bookmark', 21), h('span', {}, t('Watchlist'))),
     ];
 
-    // Small buttons: lists, trailer, recap (only for a series of which you watched something), request and "not interested". All buttons
-    // the same size, two side by side. If one is left over, it gets the full width.
-    const minor = [h('button', {
-      class: 'btn', type: 'button', 'aria-expanded': String(T.panel?.kind === 'lists'), onclick: openListsPanel,
-    }, icon('plus'), h('span', {}, st.lists ? t('Lists ({count})', { count: st.lists }) : t('Lists')))];
-    if (st.dismissed || (!st.watchlist && st.status === 'unseen')) {
-      minor.push(h('button', {
-        class: 'btn', type: 'button', disabled: T.busy,
-        title: st.dismissed ? t('Put this title back in Discover') : t('Hide this title from Discover'),
-        onclick: () => act(() => api('/api/dismiss', { type: d.type, tmdb_id: d.tmdb_id, on: !st.dismissed })),
-      }, icon(st.dismissed ? 'plus' : 'close'), h('span', {}, st.dismissed ? t('Interested after all') : t('Not interested'))));
-    }
-    if (d.shared_lists?.length) {
-      minor.push(h('button', {
-        class: 'btn', type: 'button', 'aria-expanded': String(T.panel?.kind === 'together'), onclick: () => togglePanel('together'),
-      }, icon('eye'), h('span', {}, t('Together'))));
-    }
-    if (isTv && st.watched_count > 0) {
-      minor.push(h('button', {
-        class: 'btn', type: 'button', 'aria-expanded': String(T.panel?.kind === 'recap'), onclick: openRecap,
-      }, icon('rewind'), h('span', {}, 'Recap')));
-    }
-    if (arrOn && !st.arr) {
-      minor.push(h('button', {
-        class: 'btn', type: 'button', disabled: T.busy, title: t('Add to {arrName}', { arrName }),
-        onclick: () => act(() => api('/api/add', { type: d.type, tmdb_id: d.tmdb_id })),
-      }, icon('plus'), h('span', {}, arrName)));
-    }
-    if (d.trailer) {
-      minor.push(h('button', {
-        class: 'btn', type: 'button', 'aria-expanded': String(T.panel?.kind === 'trailer'), onclick: () => togglePanel('trailer'),
-      }, icon('play', 14), h('span', {}, 'Trailer')));
-    }
-    if (minor.length % 2 === 1) minor[minor.length - 1].classList.add('wide');
+    // What you do less often is behind More: the trailer, a recap (only for a series of which you watched something), requesting, and so on.
+    const rest = [
+      d.trailer && { label: 'Trailer', icon: 'play', run: () => togglePanel('trailer') },
+      isTv && st.watched_count > 0 && { label: 'Recap', icon: 'rewind', note: t('What happened in the episodes you watched'), run: openRecap },
+      arrOn && !st.arr && { label: t('Request in {name}', { name: arrName }), icon: 'plus', disabled: T.busy, run: () => act(() => api('/api/add', { type: d.type, tmdb_id: d.tmdb_id })) },
+      d.shared_lists?.length > 0 && { label: t('Watched together'), icon: 'eye', run: () => togglePanel('together') },
+      (st.dismissed || (!st.watchlist && st.status === 'unseen')) && {
+        label: st.dismissed ? t('Put this title back in Discover') : t('Not interested'), icon: st.dismissed ? 'plus' : 'close', note: st.dismissed ? null : t('Hide this title from Discover'), disabled: T.busy,
+        run: () => act(() => api('/api/dismiss', { type: d.type, tmdb_id: d.tmdb_id, on: !st.dismissed })),
+      },
+    ].filter(Boolean);
+    const lists = h('button', { class: 'actb', type: 'button', 'aria-expanded': String(T.panel?.kind === 'lists'), onclick: openListsPanel },
+      icon('plus', 21), h('span', {}, t('List')), st.lists ? h('small', {}, tn(st.lists, 'In {n} list', 'In {n} lists')) : null);
+    const more = rest.length ? h('button', { class: 'actb', type: 'button', 'aria-haspopup': 'dialog', onclick: () => openMenu(d.title, rest) }, icon('more', 21), h('span', {}, t('More'))) : null;
 
     dr.replaceChildren(
       h('div', { class: 'dback' }, backdrop ? img({ src: backdrop, alt: '' }) : null, close),
@@ -5888,7 +5946,7 @@
         d.genres?.length ? h('p', { class: 'genres' }, d.genres.join(', ')) : null,
         h('div', { class: 'where' }, pills),
         aboutBlock(d),
-        h('div', { class: 'actions main' }, [...actions, ...minor]),
+        h('div', { class: 'actions main' }, watchBtn, h('div', { class: 'actrow' }, [...actions, lists, more])),
         castBlock(d),
         sourcesBlock(),
         panelBlock(d),
@@ -6054,6 +6112,7 @@
   let shownView = null;
 
   function onRoute() {
+    SHEET?.close(); // another address: what was open belonged to the previous one
     const parts = location.hash.replace(/^#\/?/, '').split('/');
     let view = parts.shift();
     let daysFromHistory = false;
@@ -6518,7 +6577,11 @@
     } catch { /* without ResizeObserver the pass at every view suffices */ }
   }
 
+  // The tabs with an icon: on a phone they are at the bottom of the screen (style.css).
+  const TAB_ICONS = { discover: 'compass', mine: 'bookmark', lists: 'list', calendar: 'calendar' };
+
   function wire() {
+    for (const a of document.querySelectorAll('.tabs a')) if (TAB_ICONS[a.dataset.view]) a.prepend(icon(TAB_ICONS[a.dataset.view], 23));
     wireSearchAndExit();
     $('#scrim').addEventListener('click', closeDrawer);
     $('#syncbtn').addEventListener('click', () => toggleSyncPanel());

@@ -60,8 +60,8 @@ msgid "{{app}}: mark as not watched"
 msgstr "{{app}}: markeer als niet gezien"
 
 msgctxt "#30020"
-msgid "On your phone, open {{app}}, go to Settings, Account and look for Kodi. Tap Show code there. Then press OK here and enter the 6 digits."
-msgstr "Open {{app}} op je telefoon, ga naar Instellingen, Account en zoek Kodi op. Tik daar op Toon code. Druk daarna hier op OK en vul de 6 cijfers in."
+msgid "On your phone, open {{app}}, go to Settings, Kodi and tap Show code. Then press OK here and enter the 6 digits."
+msgstr "Open {{app}} op je telefoon, ga naar Instellingen, Kodi en tik op Toon code. Druk daarna hier op OK en vul de 6 cijfers in."
 
 msgctxt "#30021"
 msgid "Code on your phone"

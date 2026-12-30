@@ -542,9 +542,7 @@ a.svc:hover { border-color: var(--mint); }
 .epinfo .btn.play { min-height: 30px; padding: 0 12px; font-size: 12px; margin-left: 10px; vertical-align: middle; }
 .epinfo .btn .ico { margin: 0; color: inherit; }
 
-/* ---- calendar: small, calm buttons ---- */
-.toolbar.cal { gap: 6px; margin-bottom: 14px; }
-.toolbar.cal .row { gap: 8px; }
+/* ---- small, calm buttons ---- */
 .chips.mini { gap: 6px; }
 .chips.mini .chip { height: 26px; padding: 0 10px; font-size: 12px; border-color: transparent; background: var(--panel-2); }
 .chips.mini .chip[aria-pressed="true"] { background: none; border-color: var(--muted); color: var(--text); }
@@ -681,13 +679,21 @@ html:not(.tv) .cwrap.hasx .tag.wanted, html:not(.tv) .cwrap.hasx .tag.dim { top:
 .missform .field { flex: 1 1 auto; min-width: 0; }
 .ownform .field { flex: 1 1 200px; }
 
-/* ---- buttons in the detail screen: equal in size and calmly aligned ---- */
-.actions.main { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+/* ---- the detail screen: one big button, and a calm row with what you do most ---- */
+.actions.main { display: grid; gap: 14px; }
 .actions.main .btn { min-height: 46px; min-width: 0; padding: 0 12px; white-space: nowrap; }
-.actions.main .btn > span:not(.ico) { overflow: hidden; text-overflow: ellipsis; }
-.actions.main .btn small { font: 600 12px/1 var(--body); opacity: 0.8; }
-.actions.main .watch-btn, .actions.main .wide { grid-column: 1 / -1; }
-.actions.main .watch-btn small { color: inherit; }
+.actions.main .watch-btn small { font: 600 12px/1 var(--body); opacity: 0.8; color: inherit; }
+.actrow { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
+.actb {
+  display: grid; justify-items: center; align-content: start; gap: 6px; min-width: 0; padding: 4px 0; border: 0; border-radius: 14px;
+  background: none; color: var(--soft); font: 600 13px/1.2 var(--body); text-align: center;
+}
+.actb .ico { display: grid; place-items: center; width: 50px; height: 50px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel-2); }
+.actb small { color: var(--muted); font: 500 12px/1.2 var(--body); }
+.actb:hover .ico { border-color: var(--muted); }
+.actb:disabled { opacity: 0.55; }
+.actb[aria-pressed="true"] { color: var(--mint); }
+.actb[aria-pressed="true"] .ico { border-color: var(--mint); background: transparent; }
 .pill.seen::before { background: var(--mint); }
 
 /* ---- Kodi in streaming style, scores with logo, choosing logos ---- */
@@ -761,6 +767,9 @@ html.tv .search input:focus { outline-offset: 0; }
 html.tv .actions.main { gap: 8px; }
 html.tv .actions.main .btn { min-height: 36px; padding: 0 10px; font-size: 12px; gap: 6px; }
 html.tv .actions.main .btn small { font-size: 11px; }
+html.tv .actb .ico { width: 42px; height: 42px; }
+html.tv .actb:focus { outline: none; }
+html.tv .actb:focus .ico { border-color: var(--coral); box-shadow: 0 0 0 3px var(--coral); }
 html.tv .kbtns .btn { min-height: 32px; padding: 0 12px; font-size: 12px; }
 html.tv .svcbtn { min-height: 32px; }
 html.tv .sact .btn { min-height: 32px; padding: 0 12px; font-size: 12px; }
@@ -1125,5 +1134,72 @@ body:has(.guide) #nokey { display: none; }
 .schedule, .schedrest { display: grid; gap: 8px; justify-items: start; }
 .schedule > select { width: 100%; }
 .schedtime { display: flex; gap: 8px; align-items: center; }
-.svcpick { display: flex; gap: 8px; overflow-x: auto; margin: 0 0 10px; padding-bottom: 4px; }
-.svcpick .chip { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+
+/* ---- one row with filters above a list, and the sheet with the choices (app.js: filterBar, openSheet) ---- */
+.fbar { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.fbar > * { flex: none; }
+.fbar .btn.small { min-height: 38px; }
+.fchosen { flex: 1 1 auto; min-width: 0; display: flex; gap: 8px; overflow-x: auto; padding: 6px 4px; margin: -6px -4px; scrollbar-width: none; }
+.fchosen::-webkit-scrollbar { display: none; }
+.fpill { min-width: 0; max-width: 100%; color: var(--soft); background: none; }
+.fpill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3; }
+.chip.fon { display: inline-flex; align-items: center; gap: 7px; height: 38px; }
+.fbar .count { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.fbar .count:empty { display: none; }
+.fbar .flook, .btn.dots { width: 38px; padding: 0; }
+.fbar #selstart { margin-left: 0; }
+.toolbar > .field[hidden] { display: none; }
+@media (max-width: 719px) { .fbar.has .fpill { display: none; } }
+.sheet { padding: 18px 18px calc(18px + env(safe-area-inset-bottom)); }
+.sheet .synchead { margin-bottom: 6px; }
+.sheet .qt { font-size: 19px; }
+.sheetbody { display: grid; gap: 16px; }
+.fgroup p { margin: 0 0 8px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.fopts { display: flex; flex-wrap: wrap; gap: 8px; }
+.fopts .chip { display: inline-flex; align-items: center; gap: 6px; height: 38px; color: var(--text); }
+.fopts .chip[aria-pressed="true"] { color: var(--ink); }
+.sheet .dlgbtns { margin-top: 4px; }
+.sheet .dlgbtns .fshow { flex: 2; }
+.sheet .dlgbtns .btn { flex: 1; }
+.qsub { display: block; margin-top: 4px; }
+.qopt small.qsub { line-height: 1.3; }
+.lhtop { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.lhtop .h { margin: 4px 0 0; min-width: 0; overflow-wrap: anywhere; }
+.lhtop .lactions { flex: none; flex-wrap: nowrap; margin: 0; }
+.lhtop .btn.small { min-height: 38px; }
+
+/* ---- a phone: the four main parts at the bottom of the screen, always in view. Settings is behind your own picture. ---- */
+.tabs .ico { display: none; }
+@media (max-width: 719px) {
+  html:not(.tv) { --nav-h: calc(62px + env(safe-area-inset-bottom)); }
+  html:not(.tv) .tabs, html:not(.tv) .tabwrap.has-sub .tabs {
+    position: fixed; z-index: 35; left: 0; right: 0; bottom: 0; margin: 0; height: var(--nav-h); gap: 0; overflow: visible;
+    padding: 0 4px env(safe-area-inset-bottom); border: 0; border-top: 1px solid var(--line);
+  }
+  html:not(.tv) .tabs a {
+    position: relative; flex: 1 1 0; min-width: 0; display: grid; place-content: center; justify-items: center; gap: 4px; margin: 0; padding: 0;
+    border: 0; border-radius: 12px; background: none; font: 600 12px/1.1 var(--body);
+  }
+  html:not(.tv) .tabs a[aria-current="page"] { background: none; color: var(--coral); font-weight: 700; }
+  html:not(.tv) .tabs a[data-view="settings"] { display: none; }
+  html:not(.tv) .tabs .ico { display: block; height: 23px; }
+  html:not(.tv) .tabs .tabnum, html:not(.tv) .tabs a[aria-current="page"] .tabnum { position: absolute; top: 5px; left: calc(50% + 6px); margin: 0; background: var(--coral); color: var(--on-coral); }
+  html:not(.tv) .shell { padding-bottom: calc(var(--nav-h) + 32px); }
+  html:not(.tv) .toasts { bottom: calc(var(--nav-h) + 12px); }
+  html:not(.tv) .top { padding-bottom: 6px; }
+  html:not(.tv) #userlabel.here { border-color: var(--coral); box-shadow: 0 0 0 1px var(--coral); }
+  /* While you type or choose several titles, that has the room. */
+  html:not(.tv) .selecting .tabs, html:not(.tv):has(#content :is(input:not([type="checkbox"]), textarea):focus) .tabs { display: none; }
+  html:not(.tv) .selecting .shell { padding-bottom: 170px; }
+  html:not(.tv) .selecting .toasts { bottom: calc(150px + env(safe-area-inset-bottom)); }
+}
+#dlg { z-index: 90; } /* above a message that is still on the screen */
+/* On the TV everything has to fit on one screen, and the arrows find the search button when it is near. */
+html.tv .fchosen { flex: 0 1 auto; }
+html.tv .fbar .count { margin: 0; }
+html.tv .fgroup { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: baseline; }
+html.tv .fgroup p { margin: 0; }
+html.tv .sheetbody { gap: 10px; }
+html.tv .qmenu { max-height: calc(92vh / 1.25); } /* the page is enlarged, see html.tv */
+html.tv .sheet { width: min(100%, 640px); padding: 12px 18px; }
+html.tv .fopts .chip { height: 32px; }
