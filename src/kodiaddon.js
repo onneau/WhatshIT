@@ -152,6 +152,12 @@ export function createKodiAddon({ db, auth, users, cfg, brand, tmdb, queries, li
     remove(user, lid) {
       db.prepare('DELETE FROM kodi_links WHERE id = ? AND user_id = ?').run(lid, user.id);
     },
+    // A name of your own for a linked Kodi: two of them often call themselves just "Kodi".
+    rename(user, lid, body) {
+      const name = text(body?.name, 40);
+      if (!name) throw httpError(400, t('Give a name'));
+      db.prepare('UPDATE kodi_links SET name = ? WHERE id = ? AND user_id = ?').run(name, lid, user.id);
+    },
     // The add-on lets go of its own key.
     leave(req) {
       who(req);

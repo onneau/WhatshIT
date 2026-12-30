@@ -1137,6 +1137,10 @@ route('DELETE', /^\/api\/kodi-addon\/requests\/([0-9a-f]{32})$/, async ({ params
   kodiAddon.deny(params[0], user);
   return { ok: true };
 });
+route('PUT', /^\/api\/kodi-addon\/links\/(\d+)$/, async ({ params, body, user }) => {
+  kodiAddon.rename(user, Number(params[0]), body);
+  return { links: kodiAddon.links(user) };
+});
 route('DELETE', /^\/api\/kodi-addon\/links\/(\d{1,9})$/, async ({ params, user }) => {
   kodiAddon.remove(user, Number(params[0]));
   return { links: kodiAddon.links(user) };

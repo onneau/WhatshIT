@@ -3270,6 +3270,17 @@
     const box = h('div', { class: 'appbox pubbox' }, h('p', { class: 'note' }, t('Loading…')));
     const codes = new Map(); // request -> code, only kept on this screen
     let last = '';
+    let naming = null; // the linked Kodi that is getting another name
+    const nameForm = (l, d) => {
+      const field = h('input', { class: 'field', id: 'kodi-name', maxlength: '40', autocomplete: 'off', value: l.name, placeholder: t('For example Living room') });
+      const go = h('button', { class: 'btn small primary', type: 'submit' }, t('Save'));
+      return h('li', { class: 'sugg invite' }, h('form', { class: 'lform', novalidate: true, onsubmit: (e) => {
+        e.preventDefault();
+        act(go, async () => { await api(`/api/kodi-addon/links/${l.id}`, { name: field.value }, 'PUT'); naming = null; });
+      } },
+      h('label', { class: 'lbl', for: 'kodi-name' }, t('Name'), field),
+      h('div', { class: 'uact' }, go, h('button', { class: 'btn small', type: 'button', onclick: () => { naming = null; draw(d); } }, t('Cancel')))));
+    };
     const act = async (btn, fn) => {
       btn.disabled = true;
       try {
@@ -3292,9 +3303,11 @@
             code ? null : button(t('Show code'), async () => { codes.set(r.id, (await api(`/api/kodi-addon/requests/${r.id}`, {})).code); }, 'primary'),
             button(t('Decline'), () => api(`/api/kodi-addon/requests/${r.id}`, undefined, 'DELETE'))));
       });
-      const links = d.links.map((l) => h('li', { class: 'sugg invite' },
+      const links = d.links.map((l) => (naming === l.id ? nameForm(l, d) : h('li', { class: 'sugg invite' },
         h('div', { class: 'sinfo' }, h('b', {}, l.name), h('small', {}, t('Linked on {date}', { date: new Date(l.created_at).toLocaleDateString(i18n.locale, { day: 'numeric', month: 'long', year: 'numeric' }) }))),
-        h('div', { class: 'uact' }, button(t('Unlink'), () => api(`/api/kodi-addon/links/${l.id}`, undefined, 'DELETE')))));
+        h('div', { class: 'uact' },
+          h('button', { class: 'btn small', type: 'button', onclick: () => { naming = l.id; draw(d); $('#kodi-name', box)?.focus(); } }, t('Change name')),
+          button(t('Unlink'), () => api(`/api/kodi-addon/links/${l.id}`, undefined, 'DELETE'))))));
       fill(box,
         requests.length ? h('ul', { class: 'suggs' }, requests) : null,
         links.length ? h('ul', { class: 'suggs' }, links) : null,
@@ -3317,6 +3330,7 @@
       try {
         const d = await api('/api/kodi-addon');
         const now = JSON.stringify([d, [...codes.keys()]].map((x) => (x.requests ? { ...x, requests: x.requests.map((r) => r.id) } : x)));
+        if (naming !== null && last) return; // do not take away what is being typed
         if (now !== last) draw(d);
         last = now;
       } catch (e) {
@@ -3328,8 +3342,23 @@
       if (!box.isConnected) clearInterval(timer);
       else if (document.visibilityState === 'visible') look();
     }, 3000);
-    return h('div', {}, h('h2', {}, 'Kodi'),
+    return h('div', {}, h('h2', {}, t('Add-on for Kodi')),
       h('p', { class: 'lead' }, t('With the add-on for Kodi you open your lists on the TV with the remote control, and what you watch in Kodi is kept up to date for your own account. Each person links their own account.')), box);
+  }
+
+  // The Kodi's that {app} can play on. The address and the login are under Connections; here you see which ones there are and add the next.
+  function kodiPlayersBox() {
+    const go = (id) => { ST.srvEditing = id; ST.srvJump = id; location.hash = 'settings/connections'; };
+    const list = kodiList();
+    const free = KODI_IDS.find((id) => !list.some((k) => k.id === id));
+    return h('div', {}, h('h2', {}, t('Playing on several Kodi\'s')),
+      h('p', { class: 'lead' }, t('Give every Kodi in the house a name of its own, such as Living room or Bedroom. Under Watch you then choose where it plays.')),
+      h('div', { class: 'appbox pubbox' },
+        list.length ? h('ul', { class: 'suggs' }, list.map((k) => h('li', { class: 'sugg invite' },
+          h('div', { class: 'sinfo' }, h('b', {}, k.name)),
+          h('div', { class: 'uact' }, h('button', { class: 'btn small', type: 'button', onclick: () => go(k.id) }, t('Name and address')))))) : null,
+        free ? h('p', {}, h('button', { class: `btn small${list.length ? '' : ' primary'}`, type: 'button', onclick: () => go(free) }, icon('plus', 14), t('Add a Kodi')))
+          : h('p', { class: 'note' }, t('You have set up {n} Kodi\'s. That is the most there can be.', { n: KODI_IDS.length }))));
   }
 
   // Cards per row: Automatic or 3 up to and including 8. Works right away, without saving.
@@ -4202,10 +4231,10 @@
       const out = h('div', { class: 'tres', 'aria-live': 'polite' });
       souts.set(svc.id, out);
       renderSrvResult(svc.id);
-      return h('li', { class: 'urow' },
+      return h('li', { class: 'urow', 'data-svc': svc.id },
         h('div', { class: 'shead' },
           h('div', { class: 'uname' },
-            h('div', {}, h('b', {}, svc.name), on === null ? null : ' ', on === null ? null : h('span', { class: `sstate ${on ? 'on' : 'off'}` }, on ? t('On') : t('Not set'))),
+            h('div', {}, h('b', {}, isKodiId(svc.id) && on && kodiLabel(svc.id) !== svc.name ? `${svc.name}: ${kodiLabel(svc.id)}` : svc.name), on === null ? null : ' ', on === null ? null : h('span', { class: `sstate ${on ? 'on' : 'off'}` }, on ? t('On') : t('Not set'))),
             h('small', {}, isSync ? syncText() : svc.what)),
           h('div', { class: 'uact' },
             on ? h('button', { class: 'btn', type: 'button', onclick: () => testService(svc.id) }, t('Test connection')) : null,
@@ -4309,6 +4338,12 @@
         return i < 1 || ST.srvEditing === svc.id || kodiList().some((k) => k.id === svc.id || k.id === KODI_IDS[i - 1]);
       };
       fill(connBox, h('ul', { class: 'ulist' }, SERVICES.filter((svc) => shown(svc) && (!guide || (GUIDE[ST.step]?.services || []).includes(svc.id))).map(serviceRow)));
+      // Coming from the Kodi tab: straight to that Kodi.
+      const at = ST.srvJump && $(`[data-svc="${ST.srvJump}"]`, connBox);
+      if (at) {
+        ST.srvJump = null;
+        requestAnimationFrame(() => { at.scrollIntoView({ block: 'start' }); $('input', at)?.focus({ preventScroll: true }); });
+      }
       drawGuide();
     }
     if (guide) {
@@ -4539,7 +4574,7 @@
         // The add-on of version 3.28.0 still says that it is here.
         S.session.mode === 'accounts' ? h('p', {}, h('a', { class: 'btn', href: '#settings/kodi' }, t('Link Kodi'))) : null,
       ],
-      kodi: () => [kodiAddonBox()],
+      kodi: () => [admin ? kodiPlayersBox() : null, kodiAddonBox()],
       iptv: () => [
         h('div', {},
           h('h2', {}, t('My IPTV')),
@@ -5328,7 +5363,16 @@
     });
   }
 
-  const OPEN_REGIONS = new Set(); // which other countries are open: the panel is drawn again with every source that answers
+  // The services of one country. Your own country (the first one) is what you want to see; the others are one line, until you open them.
+  const OPEN_REGIONS = new Set(); // which ones are open: what is around it is drawn again with every source that answers
+  function regionBox(region, n, all, ...rest) {
+    if (region === (S.cfg.regions || [])[0]) return h('div', { class: 'region' }, h('h4', {}, regionName(region), all), rest);
+    const box = h('details', { class: 'region fold', open: OPEN_REGIONS.has(region) },
+      h('summary', {}, h('b', {}, regionName(region)), h('small', {}, tn(n, '{n} service', '{n} services'))), rest, all);
+    box.addEventListener('toggle', () => { if (box.open) OPEN_REGIONS.add(region); else OPEN_REGIONS.delete(region); });
+    return box;
+  }
+
   function streamingRows(x) {
     return x.streaming.map((reg) => {
       const items = reg.items.map((it) => ({
@@ -5372,14 +5416,7 @@
         }, ...chip.childNodes, h('small', {}, how));
         return b;
       });
-      const all = sourceLink(t('All options'), reg.link, 'lnk');
-      const rest = [otherKind(reg.other), h('div', { class: 'svcs' }, chips)];
-      // Your own country (the first one) is what you want to see. The others are one line, until you open them.
-      if (reg.region === (S.cfg.regions || [])[0]) return h('div', { class: 'region' }, h('h4', {}, regionName(reg.region), all), rest);
-      const box = h('details', { class: 'region fold', open: OPEN_REGIONS.has(reg.region) },
-        h('summary', {}, h('b', {}, regionName(reg.region)), h('small', {}, tn(items.length, '{n} service', '{n} services'))), rest, all);
-      box.addEventListener('toggle', () => { if (box.open) OPEN_REGIONS.add(reg.region); else OPEN_REGIONS.delete(reg.region); });
-      return box;
+      return regionBox(reg.region, items.length, sourceLink(t('All options'), reg.link, 'lnk'), otherKind(reg.other), h('div', { class: 'svcs' }, chips));
     });
   }
 
@@ -5588,8 +5625,8 @@
       const other = extraRow(rg)?.other;
       const all = other ? extraRow(rg).link : p.link;
       const safe = typeof all === 'string' && all.startsWith('https://');
-      blocks.push(h('div', { class: 'region' },
-        h('h4', {}, regionName(rg), safe ? h('a', { href: all, target: '_blank', rel: 'noopener noreferrer' }, t('All options')) : null),
+      const names = new Set(rows.flatMap(([, list]) => list.map((c) => c.textContent)));
+      blocks.push(regionBox(rg, names.size, safe ? h('a', { class: 'lnk', href: all, target: '_blank', rel: 'noopener noreferrer' }, t('All options')) : null,
         otherKind(other),
         rows.map(([kind, list]) => h('div', { class: 'kindrow' },
           h('span', {}, KIND_LABEL[kind]),

@@ -4482,6 +4482,10 @@ try {
       // Letting go: by the person on the website, or in Kodi itself.
       const links = (await onno2.get('/api/kodi-addon')).data.links;
       assert.deepEqual(links.map((l) => l.name), ['Living room']);
+      await a.put(`/api/kodi-addon/links/${links[0].id}`, { name: 'Hers' });
+      assert.deepEqual((await onno2.get('/api/kodi-addon')).data.links.map((l) => l.name), ['Living room'], 'somebody else cannot rename it');
+      assert.deepEqual((await onno2.put(`/api/kodi-addon/links/${links[0].id}`, { name: ' Bedroom ' })).data.links.map((l) => l.name), ['Bedroom']);
+      assert.equal((await onno2.put(`/api/kodi-addon/links/${links[0].id}`, { name: ' ' })).status, 400);
       await a.del(`/api/kodi-addon/links/${links[0].id}`);
       assert.equal((await k.get('home')).status, 200, 'somebody else cannot unlink it');
       await onno2.del(`/api/kodi-addon/links/${links[0].id}`);
