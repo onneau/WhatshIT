@@ -1,0 +1,53 @@
+name: Update the build tools
+
+# For Dependabot's proposals (see dependabot.yml): first build the app with them, and merge only if that works. The app built here is not
+# released; that only happens with the next version of the app.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/build-tools
+
+      - name: Trial build
+        working-directory: android
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon assembleRelease
+          test -s app/build/outputs/apk/release/app-release.apk
+
+  # Apart from the build: only this step may change anything, and it runs nothing from the proposal.
+  merge:
+    needs: trial
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Merge if the trial worked
+        run: |
+          set -euo pipefail
+          FILES=$(gh pr diff "$PR" --name-only)
+          if grep -q '^\.github/workflows/' <<<"$FILES"; then
+            echo "::notice::This proposal changes a workflow. GitHub may not merge that by itself: choose Merge in the proposal."
+            exit 0
+          fi
+          gh pr merge "$PR" --squash --delete-branch --match-head-commit "$HEAD"

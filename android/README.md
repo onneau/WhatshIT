@@ -22,6 +22,8 @@ The APK is then in `app/build/outputs/apk/release/`.
 
 The workflow also puts the built APK in `dist/WhatshIT.apk` in the repository, with `dist/WhatshIT.json` (version, checksum, size) next to it. That way the ordinary update of the server includes the newest app and the app can update itself. With every change to the app, raise `versionCode` (and `versionName`) in `app/build.gradle.kts`, otherwise the app sees no newer version. After such a build step there is an extra commit from GitHub on `main`: fetch it (`git pull --rebase`) before you push again yourself.
 
+**The build tools stay up to date by themselves.** Every week GitHub (Dependabot) looks for new versions of Gradle, the Android plugin and the parts of the workflow. A proposal is first tried out by building the app with it, and merged only if that works. If it does not, the proposal stays open and nothing changes. Only a new major version of `actions/checkout` has to be merged by you (Pull requests, Merge): GitHub may not change a workflow by itself.
+
 ## The bridge to the website
 
 The website asks for `window.WhatshITApp` and only uses it if it exists, so the same website also works in a browser.

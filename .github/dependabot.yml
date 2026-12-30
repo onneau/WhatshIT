@@ -1,0 +1,30 @@
+# Every week GitHub looks for new versions of what is needed to build the app. A new version first has to be a week old: by then a version
+# with a mistake or with bad intentions has usually been found out. What happens next is in workflows/build-tools.yml.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /.github/actions/build-tools
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      build-tools:
+        patterns: ['*']
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: gradle
+    directory: /android
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      gradle:
+        patterns: ['*']

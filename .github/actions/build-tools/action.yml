@@ -1,0 +1,15 @@
+name: Build tools
+description: Java and Gradle for the Android app
+# These parts are kept apart from the workflows, because GitHub does not let a workflow update itself but does allow it for this file (see build-tools.yml).
+# The Android SDK is already on GitHub's machine; whatever is missing there is fetched by the Android plugin of Gradle.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: '21'
+
+    - uses: gradle/actions/setup-gradle@v6
+      with:
+        cache-provider: basic

@@ -6,6 +6,7 @@ on:
     paths:
       - 'android/**'
       - '.github/workflows/android.yml'
+      - '.github/actions/**'
   workflow_dispatch:
 
 permissions:
@@ -16,18 +17,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: 'platforms;android-36 build-tools;36.0.0'
-
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: ./.github/actions/build-tools
 
       # The signing key is a repository secret (Settings, Secrets and variables, Actions), never a file in the repository.
       # Without these secrets the APK is signed with the debug key.
@@ -53,11 +45,6 @@ jobs:
 
       - name: Stage the APK
         run: cp android/app/build/outputs/apk/release/app-release.apk WhatshIT.apk
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: WhatshIT-apk
-          path: WhatshIT.apk
 
       # The app updates itself from your own WhatshIT server. For that we put the new APK, with a small description
       # (version, checksum), in the repository's dist/ folder. The server's ordinary update (whatshit-update) includes that folder.
