@@ -43,9 +43,47 @@
 
   const code2 = (s, e) => `S${String(s).padStart(2, '0')}E${String(e || 1).padStart(2, '0')}`;
 
+  /* ---- about a title ---- */
+
+  // Opens over the page. Back, Escape and a tap beside it close it again, and you are where you were.
+  function openInfo(i) {
+    const body = el('div', { class: 'ibody' }, el('h2', { class: 'h' }, i.title || '?'), el('p', { class: 'note', role: 'status' }, t('Loading…')));
+    const box = el('dialog', { class: 'sinfobox', 'aria-label': i.title || '?' },
+      el('div', { class: 'iclose' }, el('button', { class: 'dclose', type: 'button', 'aria-label': t('Close'), onclick: () => box.close() }, '✕')), body);
+    const back = () => box.close();
+    history.pushState({ info: true }, '');
+    window.addEventListener('popstate', back);
+    box.addEventListener('click', (e) => { if (e.target === box) box.close(); });
+    box.addEventListener('close', () => {
+      window.removeEventListener('popstate', back);
+      if (history.state?.info) history.back();
+      box.remove();
+    });
+    document.body.append(box);
+    box.showModal();
+    getJson(`${api}/info?type=${i.type}&tmdb_id=${i.tmdb_id}`).then((d) => {
+      const hours = Math.floor((d.runtime || 0) / 60);
+      const facts = [
+        d.year, d.type === 'movie' && d.runtime ? (hours ? t('{h} h {m} min', { h: hours, m: d.runtime % 60 }) : t('{m} min', { m: d.runtime })) : null,
+        d.seasons ? tn(d.seasons, '{n} season', '{n} seasons') : null, d.rating ? `TMDB ${fmtNum(d.rating)}` : null,
+      ].filter(Boolean);
+      body.replaceChildren(...[
+        d.backdrop ? el('div', { class: 'iback' }, poster(d.backdrop)) : null,
+        el('div', { class: 'ihead' }, el('div', { class: 'sposter' }, poster(d.poster)), el('div', {}, el('h2', { class: 'h' }, d.title), el('p', { class: 'note' }, facts.join(' · ')), el('p', {}, d.genres.join(', ')))),
+        d.tagline ? el('p', { class: 'tagline' }, d.tagline) : null,
+        el('p', { class: d.overview ? 'overview' : 'note' }, d.overview || t('No description available.')),
+        d.overview && d.overview_lang === 'en' ? el('p', { class: 'note' }, t('This is the English description: there is none in your language.')) : null,
+        d.stream.length ? el('p', { class: 'note' }, el('b', {}, t('Streaming ({region}): ', { region: d.region })), d.stream.join(', ')) : null,
+        d.trailer ? el('a', { class: 'btn small', href: d.trailer, target: '_blank', rel: 'noopener noreferrer' }, 'Trailer') : null,
+        d.cast.length ? el('div', { class: 'castrow' }, d.cast.map((c) => el('div', { class: 'cm' }, c.photo ? el('img', { class: 'cphoto', src: c.photo, alt: '', loading: 'lazy' }) : el('span', { class: 'cphoto ph' }, c.name.slice(0, 1)), el('b', {}, c.name), c.character ? el('small', {}, c.character) : null))) : null,
+        el('p', { class: 'note' }, t('Information from TMDB, streaming services from JustWatch.')),
+      ].filter(Boolean));
+    }).catch((e) => { body.lastElementChild.textContent = e.message; });
+  }
+
   function tile(i, ...more) {
     return el('li', { class: 'stile' },
-      el('div', { class: 'sposter' }, poster(i.poster)),
+      el('button', { class: 'sopen', type: 'button', 'aria-label': t('About {title}', { title: i.title || '?' }), onclick: () => openInfo(i) }, el('span', { class: 'sposter' }, poster(i.poster))),
       el('b', { class: 'stitle' }, i.title || '?'),
       el('small', {}, [i.year, i.type === 'tv' ? t('TV show') : t('Movie')].filter(Boolean).join(' · ')),
       more);

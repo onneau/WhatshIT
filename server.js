@@ -243,7 +243,15 @@ route('GET', /^\/api\/config$/, async () => ({
   regions: REGIONS,
   has_files: files.any(), // a title of the file server: then the library gets it as a source to filter on
   trusted_header: !!cfg.trustedUserHeader,
+  guide: guideOpen(), // the step-by-step guide after a fresh installation has not been finished or put away yet
 }));
+
+// Whether the step-by-step guide still has to open by itself. Only after the first setup; an installation that was there already never gets it.
+function guideOpen(on) {
+  if (on !== undefined) db.prepare("INSERT INTO settings(key, value) VALUES('guide', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(on ? 'open' : 'done');
+  return db.prepare("SELECT value FROM settings WHERE key = 'guide'").get()?.value === 'open';
+}
+route('POST', /^\/api\/guide\/done$/, async () => ({ guide: guideOpen(false) }), { access: 'admin' });
 
 /* ---- connections (addresses and keys of the servers) ---- */
 
@@ -412,6 +420,7 @@ route('POST', /^\/api\/redeem$/, async ({ body, req, setCookie }) => {
 route('POST', /^\/api\/setup$/, async ({ body, req, setCookie }) => {
   needAccounts();
   const { user, token } = await tracked(t('First-time setup with the setup code'), req, () => auth.setup(body, req));
+  guideOpen(true); // a fresh installation: the app now walks the administrator through the connections
   setCookie(auth.cookieFor(token, req));
   return { user: users.pub(user) };
 }, { access: 'public' });
@@ -1263,6 +1272,12 @@ route('GET', /^\/api\/share\/([\w-]{1,100})$/, async (c) => {
   if (invited) return invited;
   res.setHeader('Cache-Control', 'no-store');
   return shareLinks.view(shareToken(params[0]), auth.clientIp(req));
+}, { access: 'public' });
+route('GET', /^\/api\/share\/([\w-]{1,100})\/info$/, async (c) => {
+  const invited = await viaInvite('info')(c);
+  if (invited) return invited;
+  c.res.setHeader('Cache-Control', 'no-store');
+  return shareLinks.titleInfo(shareToken(c.params[0]), c.query, auth.clientIp(c.req));
 }, { access: 'public' });
 route('GET', /^\/api\/share\/([\w-]{1,100})\/search$/, async (c) => {
   const { params, query, req, res } = c;

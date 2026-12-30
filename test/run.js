@@ -4954,6 +4954,7 @@ try {
     assert.equal((await auth.anon.post('/api/login', { name: 'Onno', password: PW.onno })).status, 401, 'without a password you cannot log in');
     assert.equal((await auth.anon.post('/api/setup', { code: 'AAAA-AAAA-AAAA', password: PW.onno })).status, 401);
     assert.equal((await auth.anon.post('/api/setup', { code, password: 'kort' })).status, 400, 'too short');
+    assert.equal((await auth.anon.post('/api/setup', { code, password: PW.onno, name: 'x'.repeat(41) })).status, 400, 'a name that is too long');
     assert.equal((await auth.anon.post('/api/setup', { code, password: 'xxxxxxxxxxxx' })).status, 400, 'too simple');
     const r = await fetch(`${auth.base}/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: code.toLowerCase().replaceAll('-', ' '), password: PW.onno }) });
     assert.equal(r.status, 200, 'capitals and dashes do not matter');
@@ -4971,6 +4972,11 @@ try {
     adm = { cookie: cookieHeader(r) };
     assert.equal((await auth.anon.get('/api/me', { Cookie: adm.cookie })).data.name, 'Onno');
     assert.equal((await auth.anon.post('/api/setup', { code, password: PW.fresh })).status, 409, 'the setup works only once');
+    // After the first setup the step-by-step guide opens, until the administrator puts it away.
+    assert.equal((await auth.get('/api/config')).data.guide, true);
+    assert.equal((await auth.anon.post('/api/guide/done', {})).status, 401);
+    assert.equal((await auth.post('/api/guide/done', {})).data.guide, false);
+    assert.equal((await auth.get('/api/config')).data.guide, false);
     assert.equal((await auth.anon.get('/api/session')).data.setup_required, undefined);
   });
 
@@ -5535,7 +5541,8 @@ try {
     const c = await startApp({ TMDB_API_KEY: KEYS.tmdb, TRUST_PROXY: '1' });
     const code = c.log.join('').match(/setup code ([A-Z0-9-]{14})/)?.[1] ?? (await c.anon.get('/api/session'), c.log.join('').match(/setup code ([A-Z0-9-]{14})/)[1]);
     const ip = (n) => ({ 'X-Forwarded-For': `198.51.100.1, ${n}` });
-    const set = await c.anon.post('/api/setup', { code, password: PW.onno }, ip('203.0.113.1'));
+    const set = await c.anon.post('/api/setup', { code, password: PW.onno, name: ' Joost  B ' }, ip('203.0.113.1'));
+    assert.equal(set.data.user.name, 'Joost B', 'the name chosen at the first setup');
     assert.equal(set.status, 200);
     for (let i = 0; i < 8; i++) assert.equal((await c.anon.post('/api/login', { name: 'Onno', password: `wrong-password-${i}` }, ip('203.0.113.2'))).status, 401);
     const locked = await c.anon.post('/api/login', { name: 'Onno', password: PW.onno }, ip('203.0.113.2'));
@@ -6494,6 +6501,18 @@ try {
       assert.equal(sug.who, 'Bea');
       await a.post(`${L}/suggestions/${sug.id}`, { accept: true });
       assert.equal((await a.get(L)).data.items.find((i) => i.tmdb_id === 27205).added_by, 'Bea');
+
+      // About a title: what TMDB tells, and nothing about this house.
+      r = await beaAsk('/info?type=movie&tmdb_id=603');
+      assert.equal(r.status, 200, r.text);
+      assert.deepEqual([r.data.title, r.data.runtime, r.data.cast.length], ['The Matrix', 136, 8]);
+      assert.deepEqual(r.data.stream, ['Netflix']);
+      assert.ok(!/in_plex|in_iptv|state|arr|jellyfin/i.test(Object.keys(r.data).join()), 'nothing about the library');
+      assert.equal((await beaAsk('/info?type=x&tmdb_id=603')).status, 400);
+      assert.equal((await beaAsk('/info?type=movie&tmdb_id=123456')).status, 404);
+      assert.equal((await ask(pub, `${S1}/info?type=movie&tmdb_id=603`)).status, 401, 'not without the code');
+      assert.equal((await ask(a.base, `/api/share/${old}/info?type=movie&tmdb_id=603`)).data.title, 'The Matrix');
+      assert.equal((await ask(pub, `/api/share/${old}/info?type=movie&tmdb_id=603`)).text, 'Not found');
 
       // Another list has nothing to do with it, and withdrawing ends the access at once. What she added stays, with her name.
       const other = (await a.post('/api/lists', { name: 'Other' })).data.list;

@@ -1085,3 +1085,37 @@ html.tv .ptile .av { --s: 60px !important; }
 .codeform .field { height: 56px; text-align: center; font: 700 24px/1 var(--display); letter-spacing: 0.12em; text-transform: uppercase; }
 .codeform .note { margin: 0; }
 .stile .btn[aria-pressed="true"] { border-color: var(--mint, var(--coral)); }
+
+/* The step-by-step guide after a fresh installation. It asks for the TMDB key itself, so the warning about it is not needed there. */
+body:has(.guide) #nokey { display: none; }
+.guide { display: grid; gap: 18px; max-width: 640px; }
+.ghead { display: grid; gap: 8px; }
+.ghead .h, .ghead .lead { margin: 0; }
+.ghead h1:focus { outline: none; }
+.ghead small { display: flex; gap: 10px; color: var(--muted); }
+.ghead small b { color: var(--coral); }
+.gbar { display: flex; gap: 6px; }
+.gbar i { flex: 1; height: 5px; border-radius: 9px; background: var(--panel-2); }
+.gbar i.on { background: var(--coral); }
+.gfoot, .gdone { display: grid; gap: 14px; }
+.gfoot .uact { align-items: center; }
+.gfoot .uact .linkbtn { margin-left: auto; }
+.gnext { display: grid; gap: 10px; justify-items: stretch; max-width: 360px; }
+.gme { border-top: 0; padding-top: 0; }
+
+/* The page of a shared list: about a title. */
+.sopen { display: block; width: 100%; padding: 0; border: 0; border-radius: 10px; background: none; cursor: pointer; }
+.sopen .sposter { display: block; }
+.sinfobox { width: min(560px, 100vw); max-width: none; max-height: 92dvh; margin: auto auto 0; padding: 0; overflow: auto; border: 1px solid var(--line); border-radius: 20px 20px 0 0; background: var(--panel); color: var(--text); }
+@media (min-width: 720px) { .sinfobox { margin: auto; border-radius: 20px; } }
+.sinfobox::backdrop { background: rgba(4, 9, 11, 0.75); }
+.iclose { position: sticky; top: 0; z-index: 2; height: 0; }
+.sinfobox .dclose { top: 12px; right: 12px; font-size: 18px; }
+.ibody { display: grid; gap: 14px; padding: 18px 16px calc(24px + env(safe-area-inset-bottom)); }
+.ibody p, .ibody h2 { margin: 0; }
+.iback { margin: -18px -16px 0; aspect-ratio: 16 / 8; overflow: hidden; }
+.iback img { display: block; width: 100%; height: 100%; object-fit: cover; opacity: 0.75; }
+.ihead { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 14px; align-items: end; }
+.ihead > div:last-child { display: grid; gap: 6px; }
+.iback + .ihead .sposter { margin-top: -60px; border: 3px solid var(--panel); }
+.ibody .btn { justify-self: start; }

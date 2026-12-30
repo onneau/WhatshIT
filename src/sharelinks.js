@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { httpError } from './http.js';
 import { parseSafeUrl, readText, safeRequest } from './safe-net.js';
+import { REGIONS } from './config.js';
 import { t } from './i18n.js';
 
 // Sharing a list beyond this installation, with a secret link that can be sent through Signal, WhatsApp or any other messenger.
@@ -43,6 +44,27 @@ export function limiter() {
       if (hits.size > 5000) for (const [k, v] of hits) if (!v.some((x) => now - x < windowMs)) hits.delete(k);
       return true;
     },
+  };
+}
+
+// What a visitor may read about a title: only what TMDB tells everybody. Nothing about this house: not whether it is in the library, in IPTV
+// or requested, and not who watched it.
+export async function titleInfo({ tmdb, images, type, id }) {
+  if ((type !== 'movie' && type !== 'tv') || !Number.isInteger(id) || id <= 0) throw httpError(400, t('This title is not valid.'));
+  let d;
+  try {
+    d = await tmdb.details(type, id);
+  } catch (e) {
+    throw httpError(e.status === 404 ? 404 : 502, e.status === 404 ? t('This title does not exist.') : t('The title could not be looked up. Try again later.'));
+  }
+  const pic = (p, size) => (p ? `${images}/${size}${p}` : null);
+  const region = REGIONS[0];
+  const stream = d.providers?.[region] || {};
+  return {
+    type, tmdb_id: id, title: d.title, year: d.year, runtime: d.runtime, seasons: d.total_seasons, rating: d.rating, genres: d.genres, tagline: d.tagline,
+    overview: d.overview, overview_lang: d.overview_lang, poster: pic(d.poster, 'w342'), backdrop: pic(d.backdrop, 'w780'),
+    cast: (d.cast || []).slice(0, 8).map((c) => ({ name: c.name, character: c.character, photo: pic(c.photo, 'w185') })),
+    trailer: d.trailer?.url || null, region, stream: [...new Set(['flatrate', 'free', 'ads'].flatMap((k) => (stream[k] || []).map((p) => p.name)))],
   };
 }
 
@@ -151,6 +173,12 @@ export function createShareLinks({ db, cfg, tmdb, lists, log, brand, invites }) 
         type: x.type, tmdb_id: x.tmdb_id, title: x.title, year: x.year, poster: poster(x.poster), in_list: !!hasItem.get(l.id, x.type, x.tmdb_id),
       })),
     };
+  }
+
+  async function about(token, q, ip) {
+    open(token, ip);
+    if (!rate.take(`info:${ip}`, 90, 10 * 60e3)) throw tooMany();
+    return titleInfo({ tmdb, images: cfg.tmdb.images, type: q.get('type'), id: Number(q.get('tmdb_id')) });
   }
 
   // A visitor (or a recipient with an installation of their own) suggests a title.
@@ -480,5 +508,5 @@ export function createShareLinks({ db, cfg, tmdb, lists, log, brand, invites }) 
     return { items, count: items.reduce((a, i) => a + i.count, 0), watch, channel: t('Lists: something to approve') };
   }
 
-  return { inbox, status, make, revoke, decide, view, search, suggest, subscribe, refresh, refreshAll, updates, resolve, afterChange, info };
+  return { titleInfo: about, inbox, status, make, revoke, decide, view, search, suggest, subscribe, refresh, refreshAll, updates, resolve, afterChange, info };
 }

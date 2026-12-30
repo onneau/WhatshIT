@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { httpError, pool } from './http.js';
-import { clean, limiter, sha256, TOKEN_RE } from './sharelinks.js';
+import { clean, limiter, sha256, titleInfo, TOKEN_RE } from './sharelinks.js';
 import { readText, safeRequest } from './safe-net.js';
 import { tx } from './db.js';
 import { t, tn } from './i18n.js';
@@ -686,6 +686,10 @@ export function createInvites({ db, cfg, tmdb, lists, queries, watch, log, brand
     }
     if (op === 'GET ') return { data: view(v) };
     if (op === 'GET search') return { data: await search(v, query.get('q'), ip) };
+    if (op === 'GET info') {
+      if (!rate.take(`info:${v.id}`, 200, 10 * 60e3)) throw tooMany();
+      return { data: await titleInfo({ tmdb, images: cfg.tmdb.images, type: query.get('type'), id: Number(query.get('tmdb_id')) }) };
+    }
     if (op === 'POST items') return { data: await setItem(v, await read()) };
     if (op === 'POST seen') return { data: setSeen(v, await read()) };
     if (op === 'POST answer') return { data: answer(v, await read()) };

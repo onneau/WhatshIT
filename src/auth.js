@@ -293,7 +293,12 @@ export function createAuth({ db, cfg }) {
       const u = api.setupUser();
       const problem = passwordProblem(body.password, u.name);
       if (problem) throw httpError(400, problem);
-      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(body.password), u.id);
+      // The name you log in with from now on; without a name it stays what it was.
+      const name = String(body.name ?? '').replace(/\s+/g, ' ').trim();
+      if (name.length > 40) throw httpError(400, t('Give a name of 1 to 40 characters'));
+      if (name && byName.get(name) && Number(byName.get(name).id) !== Number(u.id)) throw httpError(409, t('The name "{name}" is already in use', { name }));
+      const hash = await hashPassword(body.password);
+      db.prepare('UPDATE users SET password_hash = ?, name = ? WHERE id = ?').run(hash, name || u.name, u.id);
       api.setupCode = null;
       return { user: byId.get(u.id), token: startSession(u.id, req) };
     },

@@ -21,7 +21,7 @@
     settings: { weergave: 'display', gebruikers: 'users', koppelingen: 'connections', logboek: 'log', over: 'about' },
   };
   // The submenus of Settings (the address is #settings/<name>).
-  const SETTINGS_SUBS = ['display', 'account', 'iptv', 'app', 'users', 'connections', 'log', 'about'];
+  const SETTINGS_SUBS = ['display', 'account', 'iptv', 'app', 'users', 'connections', 'log', 'about', 'start'];
   const $ = (sel, el = document) => el.querySelector(sel);
 
   /* ------------------------------- hulpjes ------------------------------- */
@@ -2451,6 +2451,16 @@
     },
   ];
 
+  // The guide after a fresh installation (#settings/start), in the order that makes sense: first what everything depends on.
+  const GUIDE = [
+    { id: 'tmdb', services: ['tmdb'], need: () => t('Needed'), title: () => t('Where movies and series come from'), lead: () => t('{app} gets titles, posters, release dates and streaming services from TMDB. The key is free and takes two minutes.') },
+    { id: 'media', services: ['plex', 'jellyfin', ...KODI_IDS], title: () => t('What you have at home'), lead: () => t('Do you use Plex, Jellyfin or Kodi? Then {app} shows what you have, and what you watch stays the same everywhere. Set up what you use and skip the rest.') },
+    { id: 'me', title: () => t('Which one are you?'), lead: () => t('This way {app} knows whose watch status it is.') },
+    { id: 'arr', services: ['radarr', 'sonarr'], title: () => t('Requesting movies and series'), lead: () => t('With Radarr and Sonarr you request a title with one tap and see when it has arrived.') },
+    { id: 'more', services: ['omdb', 'streamlinks', 'iptv'], title: () => t('Extras'), lead: () => t('Nice to have: ratings from IMDb and Rotten Tomatoes, streaming apps that open right on the title, and your own IPTV subscription.') },
+    { id: 'done', title: () => t('{app} is ready'), lead: () => t('From here it works by itself. You can always add more later.') },
+  ];
+
   async function ensureJellyfinUsers() {
     if (!S.cfg.jellyfin || ST.jf || !S.me?.admin) return;
     try {
@@ -2895,14 +2905,16 @@
       } else if (screen === 'code') {
         drawCode();
       } else if (screen === 'setup') {
+        const name = inputRow('l-name', t('Your name'), { auto: 'username', max: '40', value: /^(Ik|Me)$/.test(ses.setup_user || '') ? '' : ses.setup_user || '', ph: t('For example Anna') });
         const code = inputRow('l-code', t('Setup code'), { auto: 'off', caps: 'characters', ph: 'XXXX-XXXX-XXXX', max: '20' });
         const pw = inputRow('l-pw', t('Choose a password'), { type: 'password', auto: 'new-password', hint: PW_HINT, max: '200' });
         const pw2 = inputRow('l-pw2', t('Once more'), { type: 'password', auto: 'new-password', max: '200' });
         card(t('Welcome to {app}'),
-          t("{app} has not been set up yet. Choose the password for {name} here. The setup code is in the server's log: open the container and run this: journalctl -u {slug} -n 30", { name: ses.setup_user || t('the admin'), slug: i18n.slug }),
-          actionForm([code, pw, pw2], t('Choose a password and get started'), async () => {
+          h('span', {}, t("Create the admin account here. The setup code is in the server's log."), h('br'), 'Docker: ', h('code', {}, `docker logs ${i18n.slug}`), h('br'), 'Proxmox: ', h('code', {}, `journalctl -u ${i18n.slug} -n 30`)),
+          actionForm([name, code, pw, pw2], t('Choose a password and get started'), async () => {
             checkSame(pw, pw2);
-            await api('/api/setup', { code: code.input.value, password: pw.input.value });
+            await api('/api/setup', { code: code.input.value, password: pw.input.value, name: name.input.value });
+            store.set(`${i18n.slug}.name`, name.input.value.trim());
             done();
           }));
       } else if (screen === 'redeem') {
@@ -3435,7 +3447,8 @@
   function settingsView() {
     const admin = !!S.me?.admin;
     const subs = settingsSubs(admin);
-    const sub = subs.some((x) => x.id === S.sub) ? S.sub : subs[0].id;
+    const guide = admin && S.sub === 'start'; // the step-by-step guide: the same forms, a few at a time
+    const sub = guide ? 'connections' : subs.some((x) => x.id === S.sub) ? S.sub : subs[0].id;
     ST.jf = undefined;
     ST.editing = null;
     if (sub === 'users') ensureJellyfinUsers();
@@ -3722,6 +3735,7 @@
     // After a change: refresh what the rest of the page knows about the connections.
     async function afterSave() {
       S.cfg = await api('/api/config');
+      if (S.cfg.tmdb) $('#nokey')?.remove();
       ST.jf = undefined;
       ST.jfError = null;
       await refreshUsers().catch(() => {});
@@ -3838,6 +3852,89 @@
         editing ? serviceForm(svc) : null);
     }
 
+    const guideHead = h('div', { class: 'ghead' });
+    const guideFoot = h('div', { class: 'gfoot' });
+    const connected = (ids) => SERVICES.filter((s) => ids.includes(s.id) && (isKodiId(s.id) ? kodiList().some((k) => k.id === s.id) : S.cfg[s.id]));
+
+    // Everything around the forms: which step this is, what it is for, and the way on. Nothing but TMDB is required.
+    function drawGuide() {
+      if (!guide) return;
+      const step = GUIDE[ST.step];
+      const last = ST.step === GUIDE.length - 1;
+      const go = (n) => {
+        ST.step = n;
+        ST.srvEditing = GUIDE[n].services?.length === 1 && !connected(GUIDE[n].services).length ? GUIDE[n].services[0] : null;
+        drawConns();
+        window.scrollTo(0, 0);
+        guideHead.querySelector('h1')?.focus({ preventScroll: true });
+      };
+      const leave = async (hash) => {
+        try {
+          await api('/api/guide/done', {});
+          S.cfg.guide = false;
+        } catch { /* then it opens once more next time */ }
+        location.hash = hash;
+      };
+      fill(guideHead,
+        h('div', { class: 'gbar', role: 'img', 'aria-label': t('Step {n} of {total}', { n: ST.step + 1, total: GUIDE.length }) }, GUIDE.map((_, i) => h('i', { class: i <= ST.step ? 'on' : null }))),
+        h('small', {}, t('Step {n} of {total}', { n: ST.step + 1, total: GUIDE.length }), step.need ? h('b', {}, step.need()) : null),
+        h('h1', { class: 'h', tabindex: '-1' }, step.title()),
+        h('p', { class: 'lead' }, step.lead()));
+      const media = connected(['plex', 'jellyfin', ...KODI_IDS]);
+      const extra = step.id === 'me' ? meForm() : last ? h('div', { class: 'gdone' },
+        h('p', {}, h('b', {}, t('Connected: ')), connected(SERVICES.map((s) => s.id)).map((s) => s.name).join(', ') || t('nothing yet')),
+        h('div', { class: 'gnext' },
+          media.length && S.cfg.tmdb ? h('button', { class: 'btn primary', type: 'button', onclick: () => { startSync(); toast(t('Syncing has started. With a large library the first time takes a few minutes.')); leave('discover'); } }, icon('sync', 16), t('Fetch my library')) : null,
+          h('button', { class: `btn${media.length && S.cfg.tmdb ? '' : ' primary'}`, type: 'button', onclick: () => leave('discover') }, t('Go to Discover')),
+          h('button', { class: 'btn', type: 'button', onclick: () => leave('settings/users') }, icon('plus'), t('Add housemates'))),
+        S.cfg.tmdb ? null : h('p', { class: 'note warn' }, t('The TMDB key is still missing. Without it {app} cannot find anything.'))) : null;
+      const done = step.services && connected(step.services).length > 0;
+      fill(guideFoot, extra,
+        last ? null : h('div', { class: 'uact' },
+          ST.step ? h('button', { class: 'btn', type: 'button', onclick: () => go(ST.step - 1) }, t('Back')) : null,
+          h('button', { class: `btn${done || !step.services ? ' primary' : ''}`, type: 'button', onclick: () => go(ST.step + 1) }, done || !step.services ? t('Next') : t('Skip')),
+          h('button', { class: 'linkbtn', type: 'button', onclick: () => leave('discover') }, t('Do this later'))),
+        last ? h('div', { class: 'uact' }, h('button', { class: 'linkbtn', type: 'button', onclick: () => go(ST.step - 1) }, t('Back'))) : null,
+        last ? null : h('p', { class: 'note' }, t('You can change everything later under Settings, Connections.')));
+    }
+
+    // Whose watch status is it? The administrator links themselves here; housemates come later, under Users.
+    function meForm() {
+      const box2 = h('div', { class: 'uform gme' });
+      const me = () => S.users.find((u) => u.id === S.me?.id) || S.me;
+      const save = async (body) => {
+        try {
+          await api(`/api/users/${S.me.id}`, body, 'PUT');
+          await refreshUsers();
+          toast(t('Saved'));
+        } catch (e) {
+          toast(e.message, 'error');
+        }
+        drawMe();
+      };
+      const drawMe = () => {
+        const u = me();
+        const jf = ST.jf || [];
+        const kids = [];
+        if (S.cfg.plex) kids.push(h('p', {}, h('b', {}, 'Plex: '), u.has_plex ? t('linked to you, with the token of the owner.') : t('not linked yet. Enter your token under Settings, Users.')));
+        if (S.cfg.jellyfin) {
+          const cur = u.jellyfin_user_id || jf.find((x) => x.name.toLowerCase() === (u.jellyfin_name || '').toLowerCase())?.id || '';
+          const sel = h('select', { class: 'field', id: 'g-jf', onchange: () => save({ jellyfin_user_id: sel.value, jellyfin_name: sel.value ? sel.selectedOptions[0].textContent : '' }) },
+            h('option', { value: '' }, t('Choose your name on Jellyfin')), jf.map((x) => h('option', { value: x.id, selected: x.id === cur }, x.name)));
+          kids.push(h('label', { class: 'lbl', for: 'g-jf' }, t('Who are you on Jellyfin?'), sel), ST.jfError ? h('p', { class: 'formerr' }, ST.jfError) : null);
+        }
+        if (S.cfg.kodi) {
+          const k = h('input', { type: 'checkbox', id: 'g-kodi', checked: !!u.kodi, onchange: () => save({ kodi: k.checked }) });
+          kids.push(h('span', { class: 'check' }, k, h('label', { for: 'g-kodi' }, t('What was watched on Kodi counts for me'))));
+        }
+        if (!kids.length) kids.push(h('p', { class: 'note' }, t('You have not connected Plex, Jellyfin or Kodi, so there is nothing to choose here. You then keep track yourself what you watched.')));
+        fill(box2, kids);
+      };
+      drawMe();
+      if (S.cfg.jellyfin && !ST.jf) ensureJellyfinUsers().then(drawMe);
+      return box2;
+    }
+
     function drawConns() {
       souts.clear();
       if (ST.srvError) return void fill(connBox, h('p', { class: 'formerr' }, ST.srvError));
@@ -3847,12 +3944,17 @@
         const i = KODI_IDS.indexOf(svc.id);
         return i < 1 || ST.srvEditing === svc.id || kodiList().some((k) => k.id === svc.id || k.id === KODI_IDS[i - 1]);
       };
-      fill(connBox, h('ul', { class: 'ulist' }, SERVICES.filter(shown).map(serviceRow)));
+      fill(connBox, h('ul', { class: 'ulist' }, SERVICES.filter((svc) => shown(svc) && (!guide || (GUIDE[ST.step]?.services || []).includes(svc.id))).map(serviceRow)));
+      drawGuide();
+    }
+    if (guide) {
+      ST.step = 0;
+      ST.srvEditing = S.cfg.tmdb ? null : 'tmdb';
     }
     if (sub === 'connections') {
       drawConns();
-      if (admin) loadUnlinked();
-      if (admin) loadFiles();
+      if (admin && !guide) loadUnlinked();
+      if (admin && !guide) loadFiles();
       if (admin) {
         api('/api/server-settings')
           .then((v) => { ST.srv = v; ST.srvError = null; })
@@ -4111,6 +4213,7 @@
           h('p', { class: 'lead' },
             t('Here you enter the addresses and keys of your services. It works immediately, without a restart, and takes precedence over the .env file on the server. '),
             t('Keys and tokens are never shown again. Only admins see and change these settings.')),
+          h('p', {}, h('a', { class: 'btn small', href: '#settings/start' }, t('Go through it step by step'))),
           connBox),
         admin ? publicBox() : null,
         admin ? missBox : null,
@@ -4135,7 +4238,8 @@
     // append (and not root.append): empty parts are skipped instead of being shown as the text "null".
     root.subnav = nav; // is the second row of tabs under the main tabs (renderView)
     const section = Object.hasOwn(sections, sub) ? sections[sub] : sections.display;
-    append(root, [section()]);
+    if (guide) root.subnav = null;
+    append(root, [guide ? h('div', { class: 'guide' }, guideHead, connBox, guideFoot) : section()]);
     return root;
   }
 
@@ -5462,7 +5566,7 @@
     if (d.shared_lists?.length) {
       minor.push(h('button', {
         class: 'btn', type: 'button', 'aria-expanded': String(T.panel?.kind === 'together'), onclick: () => togglePanel('together'),
-      }, icon('eye'), h('span', {}, t('Watched together'))));
+      }, icon('eye'), h('span', {}, t('Together'))));
     }
     if (isTv && st.watched_count > 0) {
       minor.push(h('button', {
@@ -6203,7 +6307,7 @@
     }
     loadFilters();
     if (!S.cfg.tmdb) {
-      $('#banner').append(h('div', { class: 'banner' },
+      $('#banner').append(h('div', { class: 'banner', id: 'nokey' },
         h('strong', {}, t('The TMDB key is missing. ')),
         S.me?.admin
           ? [t('Without a key {app} cannot search or fetch anything. Create a free key at themoviedb.org and enter it under '), h('a', { href: '#settings/connections' }, t('Settings, Connections')), '.']
@@ -6227,6 +6331,7 @@
       if (S.sync.running) pollSync();
     } catch { /* sync status is not critical */ }
     renderSync();
+    if (S.cfg.guide && S.me?.admin && !onTv() && /^#?(discover)?$/.test(location.hash)) location.replace('#settings/start');
     onRoute();
     if (S.me?.admin && S.session.tv_profiles && !onTv()) startTvRequests();
     vlcResultCheck(); // VLC that was closed while the page was gone

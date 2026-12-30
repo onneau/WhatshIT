@@ -601,11 +601,11 @@ install_mode() {
 
   # ---- WhatshIT settings ----
   step "Connections"
-  printf 'Only TMDB is required. For the rest Enter skips; you can change everything later.\n'
+  printf 'You may skip everything with Enter for now: WhatshIT walks you through it step by step after the installation.\n'
   local tries=0 code
   while :; do
     ask_secret WI_TMDB_KEY "TMDB key (themoviedb.org > Settings > API; the long 'API Read Access Token' or the short 'API Key')"
-    [[ -n $WI_TMDB_KEY ]] || die "WhatshIT does not work without a TMDB key."
+    [[ -n $WI_TMDB_KEY ]] || { warn "No TMDB key: WhatshIT asks for it when you open it for the first time."; break; }
     if [[ $WI_SKIP_CHECKS == 1 ]]; then break; fi
     if [[ ${#WI_TMDB_KEY} -gt 60 ]]; then
       code=$(http_code -H "Authorization: Bearer $WI_TMDB_KEY" "$TMDB_API/configuration")
@@ -656,7 +656,7 @@ install_mode() {
   printf '  Container    %s (%s), %s core(s), %s MB, %s GB on %s\n' "$WI_CTID" "$WI_NAME" "$WI_CORES" "$WI_RAM" "$WI_DISK" "$WI_STORAGE"
   printf '  Network      %s via %s%s\n' "$net_ip" "$WI_BRIDGE" "${net_gw:+, gateway $net_gw}"
   printf '  Software     Debian + Node 22 + WhatshIT from %s (%s)\n' "$REPO" "$BRANCH"
-  printf '  Connections  TMDB%s%s%s%s\n' "${WI_PLEX_URL:+, Plex}" "${WI_JELLYFIN_URL:+, Jellyfin}" "${WI_RADARR_URL:+, Radarr}" "${WI_SONARR_URL:+, Sonarr}"
+  printf '  Connections  %s%s%s%s%s\n' "${WI_TMDB_KEY:+TMDB }" "${WI_PLEX_URL:+Plex }" "${WI_JELLYFIN_URL:+Jellyfin }" "${WI_RADARR_URL:+Radarr }" "${WI_SONARR_URL:+Sonarr}"
   if [[ $WI_YES != 1 ]]; then
     local go=Y
     read -r -p "Continue? [Y/n]: " go || go=n
@@ -743,9 +743,13 @@ install_mode() {
 
   step "Done"
   printf '%sWhatshIT is running at  http://%s:%s%s\n\n' "$C_G" "$ip" "$APP_PORT" "$C_N"
+  # The code with which you create your account when you open it for the first time.
+  local setup
+  setup=$(pct exec "$WI_CTID" -- journalctl -u whatshit -n 50 --no-pager 2>/dev/null | grep -oE '[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}' | tail -n 1 || true)
+  [[ -z $setup ]] || printf 'Open that address and create your account with this setup code:  %s\n\n' "$setup"
   cat <<EOF
 Good to know (container $WI_CTID):
-  Fill in connections      in WhatshIT itself: Settings, Connections (Plex, Jellyfin, Radarr, Sonarr)
+  Filling in connections   in WhatshIT itself; after you log in it walks you through them step by step
   Settings file            pct enter $WI_CTID    then:    nano /etc/whatshit/whatshit.env
                            and restart with:  systemctl restart whatshit
   Updating                 bash $SELF update

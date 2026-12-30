@@ -43,29 +43,28 @@ Everything you see comes from a local database. That is why it is fast: with 500
 
 ## Installing
 
-You need Docker (for example Container Manager on a Synology) and a free TMDB key.
+You need Docker (for example Container Manager on a Synology). You enter keys and addresses in the app afterwards.
 
 1. **Prepare a folder.** Fetch WhatshIT with `git clone` (or download and unzip the zip) into, for example, `/volume1/docker/whatshit`.
-2. **Create a TMDB key.** Create a free account at themoviedb.org and go to Settings, API. Copy the "API Read Access Token" (long text) or the "API Key" (short text).
-3. **Fill in the settings.** Copy `.env.example` to `.env` and fill in what you use:
+2. **Create a TMDB key (later is fine too).** Create a free account at themoviedb.org and go to Settings, API. Copy the "API Read Access Token" (long text) or the "API Key" (short text). WhatshIT asks for it after you log in.
+3. **Settings file.** Copy `.env.example` to `.env`. The file has to be there, but you do not have to fill in anything.
    ```
    cd /volume1/docker/whatshit
    cp .env.example .env
-   nano .env
    ```
-   Only `TMDB_API_KEY` is required. If you leave a connection empty, it is not used. For the addresses, use your server's IP address, for example `http://192.168.1.10:8989`, not `localhost`. You can also fill in only the TMDB key and do the rest later in the app, see [Filling in connections in the app](#filling-in-connections-in-the-app).
+   If you do fill in something, use the IP address of your server for the addresses, for example `http://192.168.1.10:8989`, not `localhost`.
 4. **Start.**
    ```
    sudo docker compose up -d --build
    ```
    Or in Container Manager: Project, Create, and choose the `whatshit` folder.
-5. **Open.** Go to `http://IP-OF-YOUR-SERVER:8686` and choose **Sync**.
+5. **Open it.** Go to `http://IP-OF-YOUR-SERVER:8686`. You need the setup code from the log (`docker logs whatshit`). After that WhatshIT walks you through the rest, see [Setting up step by step](#setting-up-step-by-step).
 
 The first sync can take a few minutes with a large library, because the posters, details and streaming services of every title are fetched from TMDB. After that it is fast.
 
 ### Installing on Proxmox (without Docker)
 
-If you run Proxmox, `proxmox/whatshit-lxc.sh` creates an LXC container itself (Debian, 512 MB, 8 GB disk), puts Node 22 and WhatshIT in it, and starts the service. You only need the TMDB key.
+If you run Proxmox, `proxmox/whatshit-lxc.sh` creates an LXC container itself (Debian, 512 MB, 8 GB disk), puts Node 22 and WhatshIT in it, and starts the service. You may press Enter at every question; you go through the connections in the app afterwards.
 
 1. **Fetch the script.** On Proxmox open the Shell (node, Shell) and paste:
    ```
@@ -81,6 +80,23 @@ If you run Proxmox, `proxmox/whatshit-lxc.sh` creates an LXC container itself (D
 4. **Update by itself every night.** Run `bash whatshit-lxc.sh auto` once on the Proxmox host. The container then updates Debian, Node and WhatshIT every night around half past four. If a new version of WhatshIT does not work, the previous one comes back, just like when you update yourself. Read the report in the container with `journalctl -u whatshit-autoupdate`. Turn it off with `bash whatshit-lxc.sh auto off`.
 
 You fill in the connections (Plex, Jellyfin, Radarr, Sonarr) afterwards in the app, under Settings, Connections. The file `/etc/whatshit/whatshit.env` in the container (`pct enter CONTAINER-ID`, then `nano`, and `systemctl restart whatshit`) keeps working for what you already have in it. The database is in the container under `/var/lib/whatshit`; make a backup of the whole container via Backup in Proxmox. You can also fill in all questions beforehand, for example `WI_CTID=120 WI_IP=192.168.1.60/24 bash whatshit-lxc.sh`; the names are at the top of the script.
+
+### Without Docker
+
+You need Node 22.13 or newer.
+
+```
+git clone https://github.com/onneau/WhatshIT.git
+cd WhatshIT
+cp .env.example .env              # filling in is optional
+node --env-file=.env server.js
+```
+
+Run it as a service (for example with systemd) and set `DATA_DIR` to a fixed folder, otherwise the database lives in `./data`.
+
+### Setting up step by step
+
+After you create your admin account, WhatshIT opens a step-by-step guide by itself: TMDB, Plex, Jellyfin and Kodi, who you are there, Radarr and Sonarr, and the extras. Only TMDB is needed; you may skip every other step. Under every field, **Where do I find that?** tells you how to get the address or the key, and **Save and test** says right away whether it works. At the end you fetch your library and add housemates. With **Do this later** you close the guide. You open it again under **Settings**, **Connections**, **Go through it step by step**.
 
 ### Updating from version 1
 
@@ -112,6 +128,27 @@ WhatshIT looks below `/media` itself for a folder such as `movies` or `films` an
 pct set CONTAINER-ID -mp0 /mnt/pve/STORAGE,mp=/media,ro=1 && pct reboot CONTAINER-ID
 ```
 
+### Settings in `.env`
+
+The full list with explanations is in [`.env.example`](.env.example). You can only set these values there, because a mistake makes the server unreachable or weakens security:
+
+| Variable | Purpose |
+| --- | --- |
+| `PORT` | Port of the server (default 8686) |
+| `DATA_DIR` | Folder for the database and logos (default `./data`; in Docker `/data`) |
+| `SYNC_INTERVAL_MINUTES` | How often to sync automatically (default 60; 0 = manual only) |
+| `DEFAULT_USER` | Name of the first user |
+| `TRUST_PROXY` | Set to `1` if WhatshIT is behind a reverse proxy |
+| `ALLOWED_ORIGINS` | Public address, if your proxy changes the `Host` |
+| `PUBLIC_URL` | Public address for the links with which you share lists (for example `https://whatshit.example.com`) |
+| `SHARE_PORT` | Port on which only shared lists exist, once you switch that on in the app (default the port of the server plus 1: 8687) |
+| `SHARE_LINKS_ALLOW_PRIVATE` | `1` allows fetching a list from a link at an address on your own network (two installations in the same network) |
+| `TRUSTED_USER_HEADER` | Let a proxy such as Authelia handle logging in (for example `Remote-User`) |
+| `TV_PROFILES` | "Who's watching?" on the TV (1 = on, 0 = off) |
+| `IPTV_USER_SOURCES` | Number of own IPTV sources per user (default 3; 0 = admin only) |
+| `IPTV_MAX_STREAMS` | How many IPTV titles your subscription allows at the same time (0 or empty = not watched); can also be filled in under Settings |
+| `IPTV_REFRESH_AT` | Time of day (server time) of the daily IPTV update (default 16:00); can also be filled in under Settings |
+
 ## Logging in and users
 
 WhatshIT has its own accounts. Without logging in you cannot get in; only the login screen and `/health` are open. There are two kinds of users:
@@ -131,7 +168,7 @@ The first user becomes admin, also when updating from an older version. The last
 
 ### Logging in for the first time
 
-After updating to 3.0, nobody has a password yet. WhatshIT then puts a **setup code** in the server's log. Fetch it, open WhatshIT in the browser and choose your password there:
+At the first start nobody has a password yet. WhatshIT then puts a **setup code** in the log of the server. Get it, open WhatshIT in the browser, enter your name and the code and choose your password:
 
 ```
 pct exec CONTAINER-ID -- journalctl -u whatshit -n 30 --no-pager
@@ -430,7 +467,7 @@ You invite someone by name, also if that person has no account with you. Open th
 - **Send the code another way** than the invitation. Whoever only has the link sees nothing, not even the name of the list. Whoever only has the code can do nothing with it.
 - **The code works once**, on one device, and expires after 7 days or after 5 wrong tries. After that the device is remembered. For a second device you make a **New code**.
 - **You see who has access** and withdraw it per person. That works at once, on all their devices. As soon as someone opens the list you get a notification.
-- **What someone you invited can do:** look at the list, add titles, take out their own titles and mark what they watched. Every title says who added it. If you want to approve titles first, switch off **Changes go straight into the list** for that person.
+- **What someone you invited can do:** look at the list, tap a title for information (description, cast, trailer and where it streams), add titles, take out their own titles and mark what they watched. Every title says who added it. If you want to approve titles first, switch off **Changes go straight into the list** for that person.
 
 ### Keeping the list the same on two servers
 
