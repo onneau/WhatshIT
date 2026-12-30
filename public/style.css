@@ -1119,3 +1119,11 @@ body:has(.guide) #nokey { display: none; }
 .ihead > div:last-child { display: grid; gap: 6px; }
 .iback + .ihead .sposter { margin-top: -60px; border: 3px solid var(--panel); }
 .ibody .btn { justify-self: start; }
+
+.tvpick { display: grid; gap: 6px; }
+.pubbox .lform { display: grid; gap: 10px; }
+.schedule, .schedrest { display: grid; gap: 8px; justify-items: start; }
+.schedule > select { width: 100%; }
+.schedtime { display: flex; gap: 8px; align-items: center; }
+.svcpick { display: flex; gap: 8px; overflow-x: auto; margin: 0 0 10px; padding-bottom: 4px; }
+.svcpick .chip { display: inline-flex; align-items: center; gap: 6px; flex: none; }

@@ -6,6 +6,7 @@ import { t, tn, fmtNum } from './i18n.js';
 import { kodiOn, kodiName } from './config.js';
 import { KODI_IDS, isKodi, seenColumn } from './kodi-ids.js';
 import { isOffline } from './usersync.js';
+import { nextSlot } from './schedule.js';
 
 const ORDER = ['plex', 'jellyfin', ...KODI_IDS, 'radarr', 'sonarr', 'iptv', 'watch', 'writeback'];
 const LABELS = { plex: 'Plex', jellyfin: 'Jellyfin', radarr: 'Radarr', sonarr: 'Sonarr', iptv: 'IPTV', watch: t('Watch status'), writeback: t('Write back'), tmdb: 'TMDB' };
@@ -14,7 +15,7 @@ const nameOf = (k) => (isKodi(k) ? kodiName(k) : LABELS[k]);
 
 export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, unlinked, log = NO_LOG, scheduleTickMs = 60e3 }) {
   const status = { running: false, progress: '', started_at: null, sources: {}, queue: [], current: null };
-  let sinceSlot = null; // set while the daily IPTV update runs
+  let planned = false; // true while the IPTV update at the set time runs
   // With getters, so that a connection that is switched on or off in Settings counts right away.
   const available = {
     get plex() { return enabled.plex; },
@@ -266,7 +267,7 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
     // `dailyIptv`), or when someone asks for "iptv" on purpose (the button in Settings, the API), and then never within half an hour of
     // the previous attempt.
     async iptv() {
-      return iptv.refresh(progress, sinceSlot != null ? { since: sinceSlot } : { force: forced.has('iptv') });
+      return iptv.refresh(progress, planned ? { planned } : { force: forced.has('iptv') });
     },
 
     // Watch status and resume point of each user, merged from Plex and Jellyfin.
@@ -363,9 +364,9 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
     log.add(ok ? (quiet ? 'debug' : 'info') : 'warn', 'sync', (ok ? t('{name}: done after {seconds} s: {message}', { name: nameOf(name) || name, seconds: fmtNum((finished - started) / 1000, 1), message }) : t('{name}: failed after {seconds} s: {message}', { name: nameOf(name) || name, seconds: fmtNum((finished - started) / 1000, 1), message })));
   }
 
-  async function job(only, since = null) {
+  async function job(only, atSetTime = false) {
     forced = new Set(only || []);
-    sinceSlot = since;
+    planned = atSetTime;
     try {
       // IPTV is only read when it is asked for by name (the update button, the daily time), never as part of "everything".
       const wanted = (n) => (n === 'iptv' ? !!only?.includes('iptv') : !only || only.includes(n) || (n === 'writeback' && only.includes('watch')));
@@ -412,7 +413,7 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
     }
   }
 
-  function run(only, { since = null } = {}) {
+  function run(only, { planned: atSetTime = false } = {}) {
     if (status.running) return { started: false };
     status.running = true;
     status.started_at = Date.now();
@@ -420,33 +421,16 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
     status.queue = [];
     status.current = null;
     log.add('info', 'sync', t('Sync started ({what})', { what: only ? only.join(', ') : t('everything') }));
-    job(only, since).then(() => log.add('debug', 'sync', t('Synchronisation finished')));
+    job(only, atSetTime).then(() => log.add('debug', 'sync', t('Synchronisation finished')));
     return { started: true };
   }
 
-  // The most recent moment at or before `now` at which the daily IPTV update should have happened (server time).
-  function slotAt(now = Date.now()) {
-    const [h, m] = String(cfg.iptv.refreshAt || '16:00').split(':').map(Number);
-    const d = new Date(now);
-    d.setHours(h, m, 0, 0);
-    if (d.getTime() > now) d.setDate(d.getDate() - 1);
-    return d.getTime();
-  }
-  // The next one after `now`.
-  function nextSlot(now = Date.now()) {
-    const d = new Date(slotAt(now));
-    d.setDate(d.getDate() + 1);
-    return d.getTime();
-  }
-
-  // Once a day, at the set time (and if the server was off then: as soon as it runs again), every IPTV list is read once. A list that was
-  // read since then (also by hand) is not read again; a failed attempt counts as an attempt, so it is not repeated until the next day.
+  // Every IPTV list is read at its own times (and if the server was off then: as soon as it runs again), once each time. A list that was read
+  // since then (also by hand) is not read again; a failed attempt counts as an attempt, so it is not repeated until the next time.
   function dailyIptv() {
-    if (status.running || !available.iptv || !enabled.tmdb) return;
-    const slot = slotAt();
-    if (!iptv.due(slot)) return;
-    log.add('info', 'sync', t('Daily IPTV update'));
-    run(['iptv'], { since: slot });
+    if (status.running || !available.iptv || !enabled.tmdb || !iptv.due()) return;
+    log.add('info', 'sync', t('IPTV update at the set time'));
+    run(['iptv'], { planned: true });
   }
   let daily = null;
   function startDaily() {
@@ -478,6 +462,7 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
   return {
     run,
     start,
+    resolve: resolveChecked, // which title is this, going by what Kodi knows about it
     status: () => ({
       running: status.running,
       progress: status.progress,
@@ -488,7 +473,7 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
       step: status.running ? status.queue.indexOf(status.current) + 1 : 0,
       steps: status.running ? status.queue.length : 0,
       configured: ORDER.filter((n) => available[n]),
-      iptv_schedule: available.iptv ? { at: cfg.iptv.refreshAt, next: nextSlot() } : null,
+      iptv_schedule: available.iptv ? { at: cfg.iptv.refreshAt, next: nextSlot(cfg.iptv.refreshAt) } : null,
       writeback: writeback.status(),
     }),
   };

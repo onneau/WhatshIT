@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { httpError } from './http.js';
 import brand from './brand.js';
-import { cookieValue, createLimiter, sha256, tsEqual } from './auth.js';
+import { cookieValue, sha256 } from './auth.js';
+import { createPairing } from './pairing.js';
 import { t } from './i18n.js';
 
 // Logging in on the TV ("Who is watching?"). Typing a password with a remote control is awkward, so:
@@ -11,15 +12,11 @@ import { t } from './i18n.js';
 //  - the administrator never just chooses themselves: the TV asks for a code, the administrator approves the request on their phone
 //    (the app is open there) and a 6-digit code appears there that you enter on the TV;
 //  - the list of profiles is only known to whoever has the cookie of this device: an unknown visitor is not shown a single name.
-// A code only exists after approval on the phone, is only kept in memory (never in the database or the log), can be used once, is valid for
-// five minutes and is gone after five wrong attempts.
+// How the code works is in pairing.js.
 
 export const TV_COOKIE = `${brand.cookiePrefix}_tv`;
 const DAY = 86400e3;
 const DEVICE_TTL = 365 * DAY;
-const REQUEST_TTL = 5 * 60e3;
-const MAX_PENDING = 5;
-const MAX_TRIES = 5;
 const MAX_DEVICES = 50;
 const MAX_PROFILES = 12;
 
@@ -28,11 +25,7 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
   const needOn = () => {
     if (!enabled()) throw httpError(404, t('Logging in with profiles on the TV is turned off on this server.'));
   };
-  // Requests from TVs: at most six per ten minutes per address, and wrong attempts count per address as well (twenty per quarter of an
-  // hour).
-  const starts = createLimiter({ max: 6, windowMs: 10 * 60e3, lockMs: 10 * 60e3 });
-  const misses = createLimiter({ max: 20, windowMs: 15 * 60e3, lockMs: 15 * 60e3 });
-  const requests = new Map(); // id -> { id, ip, at, expires, code, by, tries }
+  const pairing = createPairing({ auth, now, taken: () => t('This request has already been approved by another admin.') });
 
   const cookieFor = (token, req) => `${TV_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(DEVICE_TTL / 1000)}${auth.isHttps(req) ? '; Secure' : ''}`;
 
@@ -59,11 +52,6 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
     'SELECT u.* FROM tv_profiles p JOIN users u ON u.id = p.user_id WHERE p.device_id = ? AND u.disabled = 0 AND u.password_hash IS NOT NULL ORDER BY p.added_at',
   ).all(deviceId);
 
-  const purge = () => {
-    const tt = now();
-    for (const [k, v] of requests) if (v.expires < tt) requests.delete(k);
-  };
-
   const api = {
     enabled,
     cookieFor,
@@ -87,13 +75,12 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
     login(body, req) {
       needOn();
       const ip = auth.clientIp(req);
-      const wait = misses.wait(ip);
-      if (wait) throw httpError(429, t('Too many attempts. Try again in a few minutes.'));
+      pairing.guard(ip);
       const d = device(req);
       const uid = Number(body?.user_id);
       const u = d && Number.isInteger(uid) ? profileRows(d.id).find((x) => Number(x.id) === uid) : null;
       if (!u) {
-        misses.fail(ip);
+        pairing.miss(ip);
         throw httpError(403, t('This profile is not on this TV. First log in once with your name and password.'));
       }
       if (u.role === 'admin') throw httpError(403, t('The admin logs in with a code from the phone.'));
@@ -124,73 +111,24 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
     // The TV starts a request. There is no code yet: it only comes into being when the administrator approves the request on their phone.
     startLink(req) {
       needOn();
-      const ip = auth.clientIp(req);
-      const wait = starts.wait(ip);
-      if (wait) throw httpError(429, t('Too many requests from this address. Try again in a few minutes.'));
-      starts.fail(ip); // every request counts towards the limit
-      purge();
-      while (requests.size >= MAX_PENDING) requests.delete(requests.keys().next().value);
-      const id = crypto.randomBytes(16).toString('hex');
-      const tt = now();
-      requests.set(id, { id, ip, at: tt, expires: tt + REQUEST_TTL, code: null, by: null, tries: 0 });
-      return { id, expires_in: Math.round(REQUEST_TTL / 1000) };
+      const { id, expires_in } = pairing.start(req);
+      return { id, expires_in };
     },
-
-    // What the administrator sees on their phone: who is asking to log in? Never the code itself.
-    pending() {
-      purge();
-      return [...requests.values()].map((r) => ({
-        id: r.id,
-        ip: r.ip,
-        age_s: Math.round((now() - r.at) / 1000),
-        expires_in: Math.max(0, Math.round((r.expires - now()) / 1000)),
-        approved: !!r.code,
-      })).sort((a, b) => a.age_s - b.age_s);
-    },
-
-    // The administrator approves and gets to see the 6-digit code (and enters it on the TV). Approving again gives the same code.
+    pending: () => pairing.pending().map(({ name, by, ...r }) => r),
     approve(id, admin) {
       needOn();
-      purge();
-      const r = requests.get(id);
-      if (!r) throw httpError(404, t('This request has expired. Ask for a new code on the TV.'));
-      if (!r.code) {
-        r.code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-        r.by = Number(admin.id);
-        r.expires = now() + REQUEST_TTL;
-      }
-      if (r.by !== Number(admin.id)) throw httpError(409, t('This request has already been approved by another admin.'));
-      return { code: r.code, expires_in: Math.max(0, Math.round((r.expires - now()) / 1000)) };
+      return pairing.approve(id, admin);
     },
-
-    deny(id) {
-      requests.delete(id);
-    },
+    deny: (id, admin) => pairing.deny(id, admin),
 
     // The TV passes on the code. If it works: the administrator who approved is logged in on this TV and is listed there as a profile from
     // now on (with code).
     confirm(body, req) {
       needOn();
-      const ip = auth.clientIp(req);
-      const wait = misses.wait(ip);
-      if (wait) throw httpError(429, t('Too many attempts. Try again in a few minutes.'));
-      purge();
-      const bad = () => {
-        misses.fail(ip);
-        return httpError(401, t('That code is wrong or has expired. Ask for a new code on the TV.'));
-      };
-      const r = typeof body?.id === 'string' ? requests.get(body.id) : null;
-      const code = String(body?.code || '').replace(/\D/g, '');
-      if (!r || !r.code || code.length !== 6) throw bad();
-      r.tries++;
-      if (!tsEqual(code, r.code)) {
-        if (r.tries >= MAX_TRIES) requests.delete(r.id);
-        throw bad();
-      }
-      requests.delete(r.id); // a code can be used once
+      const r = pairing.confirm(body, req);
       const admin = users.get(r.by);
       if (!admin || admin.disabled || admin.role !== 'admin') throw httpError(403, t('This admin can no longer log in.'));
-      misses.clear(ip);
+      pairing.clear(req);
       const token = auth.startSession(admin.id, req);
       let d = device(req);
       let deviceToken = null;

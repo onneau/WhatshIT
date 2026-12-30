@@ -1,4 +1,4 @@
-import { STREAMERS } from './sources.js';
+import { streamerFor } from './sources.js';
 import { t } from './i18n.js';
 
 // The address of a movie, series or episode in the app of a streaming service ("Watch" then opens that page right away).
@@ -14,7 +14,6 @@ const MIN = 60e3;
 const HOUR = 60 * MIN;
 
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\+/g, 'plus').replace(/[^a-z0-9]/g, '');
-const streamerFor = (name) => STREAMERS.find((s) => s.re.test(name)) || null;
 
 // Same service? "Disney Plus" (TMDB) and "Disney+" (here), "Amazon Prime Video" and "Prime Video".
 function sameService(a, b) {
@@ -65,6 +64,7 @@ const fail = (message, status) => Object.assign(new Error(message), { status });
 
 export function createStreamLinks({ cfg, enabled }) {
   const cache = new Map(); // key -> { until, value }
+  const catalogs = new Map(); // country -> its services at Streaming Availability
 
   async function request(path) {
     const base = cfg.streamlinks.base;
@@ -223,6 +223,26 @@ export function createStreamLinks({ cfg, enabled }) {
       return find;
     },
 
+    // What these services (names) added in a country lately, newest first: [{ type, id, service, at, season }]. Two requests: one for titles
+    // and one for new seasons, plus one now and then for which services there are.
+    async added(region, names) {
+      const country = region.toLowerCase();
+      const known = catalogs.get(country) || (await request(`/countries/${country}`))?.services || [];
+      catalogs.set(country, known);
+      const ids = known.filter((s) => names.some((n) => sameService(n, s.name))).map((s) => s.id);
+      if (!ids.length) return [];
+      const ask = (item) => request(`/changes?country=${country}&change_type=new&item_type=${item}&order_direction=desc&catalogs=${encodeURIComponent(ids.join(','))}`);
+      const out = [];
+      for (const r of await Promise.all([ask('show'), ask('season')])) {
+        for (const c of r?.changes || []) {
+          const m = /^(movie|tv)\/(\d{1,9})$/.exec(r.shows?.[c.showId]?.tmdbId || '');
+          if (!m || !EXTRA_KIND[c.streamingOptionType]) continue; // unknown at TMDB, or to rent or buy
+          out.push({ type: m[1], id: Number(m[2]), service: c.service?.name || null, at: (c.timestamp || 0) * 1000 || null, season: c.itemType === 'season' ? c.season ?? null : null });
+        }
+      }
+      return out.sort((a, b) => (b.at || 0) - (a.at || 0));
+    },
+
     // A trial request for the "Test connection" button.
     async ping() {
       const data = await request('/shows/movie/603?country=us');
@@ -232,6 +252,7 @@ export function createStreamLinks({ cfg, enabled }) {
 
     reset() {
       cache.clear();
+      catalogs.clear();
     },
   };
 }

@@ -219,6 +219,30 @@ CREATE TABLE IF NOT EXISTS list_together_to (
   PRIMARY KEY (together_id, who)
 );
 
+-- The TVs on which a title can be opened from the phone (src/tvs.js).
+CREATE TABLE IF NOT EXISTS open_tvs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  host TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL
+);
+-- The certificate with which this server is known to those TVs, made at the first pairing.
+CREATE TABLE IF NOT EXISTS open_tv_cert (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  cert TEXT NOT NULL,
+  key TEXT NOT NULL
+);
+
+-- Every Kodi in which someone linked their account through the add-on (src/kodiaddon.js). Only the hash of the key is kept.
+CREATE TABLE IF NOT EXISTS kodi_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL
+);
+
 -- The picture that someone uploaded as their profile picture (users.avatar = 'img:<number>'). See src/avatars.js.
 CREATE TABLE IF NOT EXISTS user_avatars (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -534,6 +558,10 @@ function ensureColumns(db) {
   if (!hasColumn(db, 'list_subscriptions', 'key')) db.exec('ALTER TABLE list_subscriptions ADD COLUMN key TEXT');
   // Languages this user does not want to see in Discover (3.24.0): JSON, { movie: ['ko'], tv: [] }.
   if (!hasColumn(db, 'users', 'hide_langs')) db.exec('ALTER TABLE users ADD COLUMN hide_langs TEXT');
+  // When the list of this source is read (3.28.0, see schedule.js). Empty = at the times from Settings.
+  if (!hasColumn(db, 'iptv_sources', 'schedule')) db.exec('ALTER TABLE iptv_sources ADD COLUMN schedule TEXT');
+  // May open titles on a TV of the house (3.27.0). Off until the administrator allows it.
+  if (!hasColumn(db, 'users', 'can_tv')) db.exec('ALTER TABLE users ADD COLUMN can_tv INTEGER NOT NULL DEFAULT 0');
   if (!hasColumn(db, 'users', 'can_kodi')) db.exec('ALTER TABLE users ADD COLUMN can_kodi INTEGER NOT NULL DEFAULT 1');
   if (!hasColumn(db, 'users', 'can_request')) {
     db.exec('ALTER TABLE users ADD COLUMN can_request INTEGER NOT NULL DEFAULT 0');

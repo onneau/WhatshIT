@@ -23,21 +23,21 @@ const shown = (part) => (isKodi(part) ? kodiName(part) : SHOWN[part]);
 // The Dutch services also have a name, a website (home) and its host names, because no list knows everything they have (KIJK is in neither
 // TMDB nor Streaming Availability): the Watch panel offers to look there yourself (searchAt below). movies: only films.
 export const STREAMERS = [
-  { re: /^netflix/i, packages: ['com.netflix.mediaclient'], search: 'https://www.netflix.com/search?q={q}' },
-  { re: /prime video|^amazon (prime|video)/i, packages: ['com.amazon.avod.thirdpartyclient'] },
-  { re: /disney/i, packages: ['com.disney.disneyplus'] },
-  { re: /^(hbo )?max$|^hbo max/i, packages: ['com.wbd.stream', 'com.hbo.hbonow'] },
-  { re: /paramount/i, packages: ['com.cbs.app'] },
-  { re: /^hulu/i, packages: ['com.hulu.plus'] },
+  { re: /^netflix/i, packages: ['com.netflix.mediaclient'], tv: 'com.netflix.ninja', tvUri: 'https://www.netflix.com/title', search: 'https://www.netflix.com/search?q={q}' },
+  { re: /prime video|^amazon (prime|video)/i, packages: ['com.amazon.avod.thirdpartyclient'], tv: 'com.amazon.amazonvideo.livingroom', tvUri: 'https://app.primevideo.com' },
+  { re: /disney/i, packages: ['com.disney.disneyplus'], tvUri: 'https://www.disneyplus.com' },
+  { re: /^(hbo )?max$|^hbo max/i, packages: ['com.wbd.stream', 'com.hbo.hbonow'], tvUri: 'https://play.hbomax.com' },
+  { re: /paramount/i, packages: ['com.cbs.app'], tv: 'com.cbs.ott', tvUri: 'https://www.paramountplus.com/' },
+  { re: /^hulu/i, packages: ['com.hulu.plus'], tv: 'com.hulu.livingroomplus' },
   { re: /^peacock/i, packages: ['com.peacocktv.peacockandroid'] },
-  { re: /^youtube/i, packages: ['com.google.android.youtube'] },
+  { re: /^youtube/i, packages: ['com.google.android.youtube'], tv: 'com.google.android.youtube.tv', tvUri: 'https://www.youtube.com' },
   { re: /crunchyroll/i, packages: ['com.crunchyroll.crunchyroid'] },
   { re: /bbc iplayer/i, packages: ['air.uk.co.bbc.android.mediaplayer'] },
   { re: /^itvx/i, packages: ['air.ITVMobilePlayer'] },
   { re: /^npo/i, packages: ['nl.uitzendinggemist'], search: 'https://npo.nl/start/zoeken?zoekTerm={q}', name: 'NPO Start', home: 'https://npo.nl/start', hosts: [] },
   { re: /^kijk(\.nl)?$/i, packages: ['nl.sbs.kijk', 'com.talpa.kijk'], name: 'KIJK', home: 'https://www.kijk.nl/', hosts: ['kijk.nl'] },
-  { re: /^videoland/i, packages: ['nl.rtl.videoland.v2'], name: 'Videoland', home: 'https://www.videoland.com/', hosts: ['videoland.com'] },
-  { re: /^nlziet/i, packages: ['nl.nlziet'], name: 'NLZIET', home: 'https://www.nlziet.nl/', hosts: ['nlziet.nl'] },
+  { re: /^videoland/i, packages: ['nl.rtl.videoland.v2'], tv: 'nl.rtl.videoland', tvUri: 'videoland-v2://', name: 'Videoland', home: 'https://www.videoland.com/', hosts: ['videoland.com'] },
+  { re: /^nlziet/i, packages: ['nl.nlziet'], tvUri: 'nlziet://', name: 'NLZIET', home: 'https://www.nlziet.nl/', hosts: ['nlziet.nl'] },
   { re: /^path[eé][ -]?thuis/i, packages: ['nl.pathe.thuis'], search: 'https://www.pathe-thuis.nl/zoeken?q={q}', name: 'Pathé Thuis', home: 'https://www.pathe-thuis.nl/', hosts: ['pathe-thuis.nl'], movies: true }, // i18n-ignore: a name
   { re: /^skyshowtime/i, packages: ['com.skyshowtime.skyshowtime.google'], name: 'SkyShowtime', home: 'https://www.skyshowtime.com/', hosts: ['skyshowtime.com'] },
   { re: /^viaplay/i, packages: ['com.viaplay.android'], name: 'Viaplay', home: 'https://viaplay.com/', hosts: ['viaplay.com', 'viaplay.nl'] },
@@ -45,7 +45,19 @@ export const STREAMERS = [
   { re: /^cinemember/i, packages: ['nl.peoplesplayground.audienceplayer.cinemember', 'com.maxxxs.cinemembertv'], name: 'CineMember', home: 'https://www.cinemember.nl/', hosts: ['cinemember.nl'], movies: true },
 ];
 
-const streamerFor = (name) => STREAMERS.find((s) => s.re.test(name)) || null;
+// How a service is opened on an Android TV: the page of the title first, then an address that the app answers to, then the app by its name.
+// On a TV an app often has another package name (tv) than on a phone. Unknown services can only be opened with the page of the title.
+export function onTv(name, url) {
+  const s = streamerFor(name);
+  const apps = s ? [...new Set([s.tv, ...s.packages].filter(Boolean))] : [];
+  return [
+    ...(url ? [{ uri: url, apps }] : []),
+    ...(s?.tvUri ? [{ uri: s.tvUri, apps }] : []),
+    ...apps.map((app) => ({ uri: `market://launch?id=${app}`, apps })),
+  ];
+}
+
+export const streamerFor = (name) => STREAMERS.find((s) => s.re.test(name)) || null;
 
 // The Dutch services where you can look for a title yourself, without the ones in `known` (names that a list already gave for the
 // Netherlands). direct: the address already searches for the title; otherwise it is the front page.
@@ -291,6 +303,13 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
       return { error: t('The file server cannot be read ({message})', { message: e.code || e.message }) };
     }
   }
+  // Does the subscription have room? If not, whoever plays is asked whether the other stream may be stopped, and comes back with takeover.
+  async function makeRoom({ src, playing }, takeover) {
+    if (!iptv.busy(src, ...playing)) return;
+    if (!takeover) throw httpError(409, t('Another IPTV stream is already playing, and your subscription allows only that one. Stop it and play this one?'), { busy: true });
+    await iptv.release(src, ...playing);
+  }
+
   // What the website asks to play must be one of the files that belong to this title.
   async function filePlan(user, type, id, linkId, file, wanted) {
     const d = await tmdb.details(type, id);
@@ -577,14 +596,8 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
       kodiId = pickKodi(kodiId);
       if (!(user.role === 'admin' || user.can_kodi)) throw httpError(403, t('You may not watch via Kodi. Ask the admin.'));
       const plan = await iptvPlan(user, type, id, extId, wanted, sourceId);
-      const { src, path, playing, label } = plan;
-      // Does the subscription have room? If not, the website asks whether the other stream may be stopped, and then comes back with takeover.
-      if (iptv.busy(src, ...playing)) {
-        if (!takeover) {
-          throw httpError(409, t('Another IPTV stream is already playing, and your subscription allows only that one. Stop it and play this one?'), { busy: true });
-        }
-        await iptv.release(src, ...playing);
-      }
+      const { path, label } = plan;
+      await makeRoom(plan, takeover);
       const watching = iptvWatch.start(user.id, plan, kodiId); // before Kodi asks for the stream, so that nothing is missed
       try {
         await kodis[kodiId].playFile(`${origin}${path}`);
@@ -593,6 +606,38 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
         throw kodiError(e, kodiId);
       }
       return { ok: true, label, kodi: kodiName(kodiId) };
+    },
+
+    // For the add-on in Kodi (kodiaddon.js): the next episode, everything it can play, and the address of one of those.
+    async nextEpisode(user, id) {
+      const d = await tmdb.details('tv', id);
+      return nextUp(user, id, d, queries.getState(user.id, 'tv', id, d.total_episodes));
+    },
+    async forAddon(user, type, id, target) {
+      const d = await tmdb.details(type, id);
+      const ep = target && (await tmdb.seasonEpisodes(id, target.season).catch(() => [])).find((e) => e.episode_number === target.episode);
+      const [f, i] = await Promise.all([
+        filesSource({ user, type, id, target }),
+        iptvSource({ user, type, id, d, target }),
+      ]);
+      const stream = ['flatrate', 'free', 'ads'];
+      return {
+        type, id, ...target, title: d.title, original_title: d.original_title || null, year: d.year || null, poster: d.poster, episode_title: ep?.name || null,
+        ids: { tmdb: id, imdb: d.imdb_id || null, tvdb: d.tvdb_id || null },
+        choices: [
+          ...(f?.items || []).map((x) => ({ kind: 'file', label: x.name, link_id: x.link_id, file: x.file })),
+          ...(i?.items || []).filter((x) => x.stream).map((x) => ({ kind: 'iptv', label: x.name, ext_id: x.ext_id, source_id: x.source_id || 0 })),
+        ],
+        problems: [f?.error, i?.error].filter(Boolean),
+        streaming: (streaming(d, d.title).find((r) => r.region === REGIONS[0])?.items || []).filter((x) => x.kinds.some((k) => stream.includes(k))).map((x) => x.name),
+      };
+    },
+    async addonStream(user, type, id, target, choice, takeover) {
+      if (choice?.kind === 'file') return (await filePlan(user, type, id, Number(choice.link_id), String(choice.file ?? ''), target)).path;
+      if (choice?.kind !== 'iptv') throw httpError(400, t('Invalid request'));
+      const plan = await iptvPlan(user, type, id, Number(choice.ext_id), target, Number(choice.source_id) || 0);
+      await makeRoom(plan, takeover);
+      return plan.path;
     },
 
     // The same for a file of the file server.

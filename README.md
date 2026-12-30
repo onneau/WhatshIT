@@ -12,7 +12,7 @@ Your movies are in Plex, your series are spread over three streaming services, a
 - **The same everywhere.** Finished a movie in Plex? Then it is marked as watched in Jellyfin and Kodi too, and the other way round. Per person, with the point where you stopped.
 - **Watch together, also with someone who has no account.** Invite someone with a link and a one-time code. You fill the same list, see who added what and who watched what already, and with **Watched together** you tick off an evening in one go.
 - **Two homes, one list.** Does your sister have WhatshIT herself? Then the list stays the same on both servers, with nothing and nobody in between.
-- **Discover without noise.** What you have watched, already own or do not care for disappears. A language you never watch is hidden with one tap.
+- **Discover without noise.** What you have watched, already own or do not care for disappears. A language you never watch is hidden with one tap. And per streaming service you see what is new.
 - **Yours.** No account with us, no ads, no tracking. Your watch history is in one file on your own server. It all runs on a small box: 512 MB of memory is enough.
 
 <table>
@@ -41,8 +41,8 @@ WhatshIT is a website, so there is nothing to install. Open it in a recent versi
 | **iPhone and iPad** | In Safari. Choose Share, **Add to Home Screen** and it behaves like an app | All features of the website. **Watch** opens Plex, Jellyfin or the streaming service as a web page; you play IPTV with VLC or Infuse |
 | **Mac, Windows, Linux** | In your browser | All features of the website |
 | **Android** (8 or newer) | In your browser or with the app | The app opens Plex, Jellyfin and streaming apps directly and gives notifications |
-| **Android TV** and Google TV | With the app | Everything with the arrows of your remote |
-| **Apple TV** and other TVs | No app of its own | With **Kodi** on your TV you start movies and series from your phone, with **Play on the TV**. Or open a stream from your IPTV or file server in **VLC** on your phone and send it from VLC to the TV, with AirPlay or Chromecast |
+| **Android TV** and Google TV | With the app | Everything with the arrows of your remote. Or choose on your phone and open on the TV, also from an iPhone |
+| **Apple TV** and other TVs | No app of its own | With **Kodi** on your TV you start movies and series from your phone, with **Play on the TV**, or open your lists in Kodi itself with the add-on. Or open a stream from your IPTV or file server in **VLC** on your phone and send it from VLC to the TV, with AirPlay or Chromecast |
 
 Notifications outside the page only exist in the Android app. On other devices you see them as soon as you open WhatshIT. More about Apple is in the [handbook](docs/handbook.md#on-an-iphone-or-ipad).
 

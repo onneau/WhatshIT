@@ -1,0 +1,148 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: nl_nl\n"
+
+msgctxt "#30001"
+msgid "Account"
+msgstr "Account"
+
+msgctxt "#30002"
+msgid "Link an account"
+msgstr "Koppel een account"
+
+msgctxt "#30003"
+msgid "Unlink an account"
+msgstr "Ontkoppel een account"
+
+msgctxt "#30004"
+msgid "Address of the server"
+msgstr "Adres van de server"
+
+msgctxt "#30005"
+msgid "Only needed when your server gets another address, for example http://192.168.1.10:8686"
+msgstr "Alleen nodig als je server een ander adres krijgt, bijvoorbeeld http://192.168.1.10:8686"
+
+msgctxt "#30010"
+msgid "Continue watching"
+msgstr "Verder kijken"
+
+msgctxt "#30011"
+msgid "Watchlist"
+msgstr "Kijklijst"
+
+msgctxt "#30012"
+msgid "Who is watching? (now: {0})"
+msgstr "Wie kijkt er? (nu: {0})"
+
+msgctxt "#30013"
+msgid "Who is watching?"
+msgstr "Wie kijkt er?"
+
+msgctxt "#30014"
+msgid "Next page"
+msgstr "Volgende pagina"
+
+msgctxt "#30015"
+msgid "Next: {0}"
+msgstr "Volgende: {0}"
+
+msgctxt "#30016"
+msgid "Season {0}"
+msgstr "Seizoen {0}"
+
+msgctxt "#30017"
+msgid "{{app}}: mark as watched"
+msgstr "{{app}}: markeer als gezien"
+
+msgctxt "#30018"
+msgid "{{app}}: mark as not watched"
+msgstr "{{app}}: markeer als niet gezien"
+
+msgctxt "#30020"
+msgid "On your phone, open {{app}}, go to Settings, Account and look for Kodi. Tap Show code there. Then press OK here and enter the 6 digits."
+msgstr "Open {{app}} op je telefoon, ga naar Instellingen, Account en zoek Kodi op. Tik daar op Toon code. Druk daarna hier op OK en vul de 6 cijfers in."
+
+msgctxt "#30021"
+msgid "Code on your phone"
+msgstr "Code op je telefoon"
+
+msgctxt "#30022"
+msgid "Linked: {0}"
+msgstr "Gekoppeld: {0}"
+
+msgctxt "#30023"
+msgid "Unlinked: {0}"
+msgstr "Ontkoppeld: {0}"
+
+msgctxt "#30024"
+msgid "The server cannot be reached. Is the address right?\n{0}"
+msgstr "De server is niet te bereiken. Klopt het adres?\n{0}"
+
+msgctxt "#30025"
+msgid "Change address"
+msgstr "Adres wijzigen"
+
+msgctxt "#30026"
+msgid "IP address of the server"
+msgstr "IP-adres van de server"
+
+msgctxt "#30027"
+msgid "Port"
+msgstr "Poort"
+
+msgctxt "#30028"
+msgid "Nobody is linked yet"
+msgstr "Er is nog niemand gekoppeld"
+
+msgctxt "#30029"
+msgid "{0} is no longer linked. Link the account again."
+msgstr "{0} is niet meer gekoppeld. Koppel het account opnieuw."
+
+msgctxt "#30030"
+msgid "Resume from {0}"
+msgstr "Verder vanaf {0}"
+
+msgctxt "#30031"
+msgid "Start from the beginning"
+msgstr "Vanaf het begin"
+
+msgctxt "#30032"
+msgid "What do you want to play?"
+msgstr "Wat wil je afspelen?"
+
+msgctxt "#30033"
+msgid "Library of this Kodi"
+msgstr "Bibliotheek van deze Kodi"
+
+msgctxt "#30034"
+msgid "Kodi cannot play this title: it is not in the library of this Kodi, on your file server or at your IPTV provider."
+msgstr "Kodi kan deze titel niet afspelen: hij staat niet in de bibliotheek van deze Kodi, op je bestandsserver of bij je IPTV-aanbieder."
+
+msgctxt "#30035"
+msgid "Where to watch: {0}"
+msgstr "Waar te kijken: {0}"
+
+msgctxt "#30036"
+msgid "File: {0}"
+msgstr "Bestand: {0}"
+
+msgctxt "#30037"
+msgid "IPTV: {0}"
+msgstr "IPTV: {0}"
+
+msgctxt "#30038"
+msgid "Something went wrong: {0}"
+msgstr "Er ging iets mis: {0}"
+
+msgctxt "#30039"
+msgid "Not now"
+msgstr "Nu niet"
+
+msgctxt "#30040"
+msgid "Marked as watched for {0}"
+msgstr "Gemarkeerd als gezien voor {0}"
+
+msgctxt "#30041"
+msgid "Try again"
+msgstr "Opnieuw proberen"

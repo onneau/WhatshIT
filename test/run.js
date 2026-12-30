@@ -9,9 +9,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import vm from 'node:vm';
+import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { startMocks, KEYS, day, IPTV_VIDEO } from './mock.js';
+import { startFakeTv } from './faketv.js';
 import brand from '../src/brand.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -4106,7 +4108,11 @@ try {
       assert.equal(r.status, 200, JSON.stringify(r.data));
       assert.equal((await b.get('/api/server-settings')).data.fields.find((f) => f.name === 'IPTV_REFRESH_AT').value, '09:05');
       assert.equal((await b.get('/api/sync')).data.iptv_schedule.at, '09:05');
-      for (const bad of ['25:00', '16:60', 'noon', '16']) assert.equal((await put(b, { IPTV_REFRESH_AT: bad })).status, 400, bad);
+      r = await put(b, { IPTV_REFRESH_AT: '19:30, 7:00 / 71' });
+      assert.equal((await b.get('/api/sync')).data.iptv_schedule.at, '07:00,19:30/17');
+      await put(b, { IPTV_REFRESH_AT: 'off' });
+      assert.equal((await b.get('/api/sync')).data.iptv_schedule.next, null);
+      for (const bad of ['25:00', '16:60', 'noon', '16', '1:00,2:00,3:00,4:00,5:00', '16:00/8']) assert.equal((await put(b, { IPTV_REFRESH_AT: bad })).status, 400, bad);
       // Emptying it: back to what .env says.
       r = await put(b, {}, ['IPTV_REFRESH_AT']);
       assert.equal(r.status, 200);
@@ -4231,6 +4237,242 @@ try {
       assert.equal((await a.post('/api/bulk', { action: 'dismiss', items: 'x' })).status, 400);
       assert.equal((await a.post('/api/bulk', { action: 'dismiss', items: Array(101).fill(items[0]) })).status, 400);
       assert.equal((await b.anon.post('/api/bulk', { action: 'dismiss', items })).status, 401);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('Open on the TV: pairing with the code on the screen, opening the app of a service, and who may do it', async () => {
+    const tv = await startFakeTv({ apps: { 'com.netflix.ninja': ['https://www.netflix.com/title'], 'com.wbd.stream': [], 'com.plexapp.android': ['plex://server'], 'org.jellyfin.androidtv': [] } });
+    const b = await startApp({ ...fullEnv, TV_TEST_PORTS: tv.ports.join(',') });
+    const strict = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+    try {
+      // Only addresses in the own network.
+      for (const host of ['8.8.8.8', '127.0.0.1', '169.254.169.254', 'example.com', '', '192.168.1.999', '192.168.1.5:80']) assert.equal((await strict.post('/api/tvs/pair', { name: 'X', host })).status, 400, host);
+      const anna = (await b.post('/api/users', { name: 'Anna' })).data;
+      const a = b.as(anna.id);
+      assert.equal((await a.post('/api/tvs/pair', { name: 'X', host: '127.0.0.1' })).status, 403);
+
+      let r = await b.post('/api/tvs/pair', { name: 'Living room', host: '127.0.0.1' });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.match(tv.code, /^[0-9A-F]{6}$/);
+      assert.equal(tv.client, brand.name, 'the TV shows who asks');
+      const P = `/api/tvs/pair/${r.data.pairing}`;
+      assert.equal((await b.post(P, { code: '12' })).status, 400);
+      const typo = `${tv.code.slice(0, 5)}${tv.code[5] === '0' ? '1' : '0'}`;
+      const wrong = await b.post(P, { code: typo });
+      if (wrong.status !== 400) assert.equal(wrong.status, 502, 'one in 256 typing mistakes is only noticed by the TV');
+      else {
+        r = await b.post(P, { code: tv.code.toLowerCase() });
+        assert.equal(r.status, 200, JSON.stringify(r.data));
+        assert.deepEqual(r.data.tvs.map((x) => x.name), ['Living room']);
+        const id = r.data.tvs[0].id;
+        const open = (who, body) => who.post(`/api/tvs/${id}/open`, body);
+
+        // Who may: off until the administrator allows it, and then the TVs are in the settings of that user, without an address.
+        assert.deepEqual((await a.get('/api/config')).data.tvs, []);
+        assert.equal((await open(a, { what: 'service', name: 'Netflix', type: 'movie', tmdb_id: 603 })).status, 403);
+        await b.put(`/api/users/${anna.id}`, { can_tv: true });
+        assert.deepEqual((await a.get('/api/config')).data.tvs, [{ id, name: 'Living room' }]);
+
+        r = await open(a, { what: 'service', name: 'Netflix', type: 'movie', tmdb_id: 603 });
+        assert.deepEqual([r.status, r.data.tv, r.data.sure], [200, 'Living room', true], JSON.stringify(r.data));
+        assert.equal(tv.front, 'com.netflix.ninja');
+        // An app that answers to no address is opened by its name.
+        r = await open(b, { what: 'service', name: 'Max', type: 'movie', tmdb_id: 603 });
+        assert.deepEqual([r.data.sure, r.data.direct, tv.front, tv.opened.at(-1)], [true, false, 'com.wbd.stream', 'market://launch?id=com.wbd.stream'], JSON.stringify(r.data));
+        // The phone cannot send an address of its own.
+        const n = tv.opened.length;
+        assert.equal((await open(b, { what: 'service', name: 'https://evil.example', type: 'movie', tmdb_id: 603 })).status, 404);
+        assert.equal((await open(b, { what: 'url', url: 'https://evil.example', type: 'movie', tmdb_id: 603 })).status, 400);
+        assert.equal(tv.opened.length, n);
+        r = await open(b, { what: 'jellyfin', type: 'movie', tmdb_id: 603 });
+        assert.equal(tv.front, 'org.jellyfin.androidtv');
+        // A TV that is off is switched on first; one that does not say what is in front gets one address, not all of them.
+        tv.on = false;
+        assert.equal((await open(b, { what: 'service', name: 'Netflix', type: 'movie', tmdb_id: 603 })).status, 200);
+        assert.deepEqual([tv.keys, tv.on], [[26], true]);
+        tv.tells = false;
+        tv.opened.length = 0;
+        r = await open(b, { what: 'service', name: 'Max', type: 'movie', tmdb_id: 603 });
+        assert.deepEqual([r.data.sure, tv.opened.length], [false, 1]);
+        // Paired with someone else in the meantime (or reset): a clear message.
+        tv.known.clear();
+        r = await open(b, { what: 'jellyfin', type: 'movie', tmdb_id: 603 });
+        assert.equal(r.status, 409, JSON.stringify(r.data));
+        tv.stop();
+        assert.equal((await open(b, { what: 'jellyfin', type: 'movie', tmdb_id: 603 })).status, 502);
+        assert.deepEqual((await b.del(`/api/tvs/${id}`)).data.tvs, []);
+        assert.equal((await open(b, { what: 'jellyfin', type: 'movie', tmdb_id: 603 })).status, 404);
+      }
+    } finally {
+      tv.stop();
+      await Promise.all([b.stop(), strict.stop()]);
+    }
+  });
+
+  await step('When a list is read: the last and the next moment, with days and several times', async () => {
+    const { lastSlot, nextSlot, normalizeSchedule } = await import('../src/schedule.js');
+    const wed = new Date(2026, 11, 30, 12, 0).getTime(); // a Wednesday
+    const at = (ms) => (ms === null ? null : [new Date(ms).getDate(), new Date(ms).getHours()]);
+    assert.deepEqual([at(lastSlot('16:00', wed)), at(nextSlot('16:00', wed))], [[29, 16], [30, 16]]);
+    assert.deepEqual([at(lastSlot('07:00,19:00', wed)), at(nextSlot('07:00,19:00', wed))], [[30, 7], [30, 19]]);
+    assert.deepEqual([at(lastSlot('16:00/3', wed)), at(nextSlot('10:00/3', wed))], [[23, 16], [6, 10]], 'once a week, also on that day itself');
+    assert.deepEqual([lastSlot('off', wed), nextSlot('off', wed)], [null, null]);
+    assert.equal(normalizeSchedule('9:05,07:00/7654321'), '07:00,09:05');
+  });
+
+  await step('New on streaming: per service, really added with a key and otherwise the newest titles', async () => {
+    mocks.state.providers = [
+      { provider_id: 8, provider_name: 'Netflix', logo_path: '/n.png', display_priorities: { NL: 1 } },
+      { provider_id: 1796, provider_name: 'Netflix basic with Ads', logo_path: '/n2.png', display_priorities: { NL: 30 } },
+      { provider_id: 72, provider_name: 'Videoland', logo_path: '/v.png', display_priorities: { NL: 3 } },
+      { provider_id: 350, provider_name: 'Apple TV', logo_path: '/a.png', display_priorities: { NL: 5 } },
+      { provider_id: 2, provider_name: 'Apple TV Store', logo_path: '/s.png', display_priorities: { NL: 2 } },
+      { provider_id: 71, provider_name: 'Pathé Thuis', logo_path: '/p.png', display_priorities: { NL: 4 } },
+      { provider_id: 99, provider_name: 'Something else', logo_path: null, display_priorities: { NL: 6 } },
+    ];
+    const plain = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb, STREAMLINKS_BASE_URL: mocks.urls.streamlinks, STREAMLINKS_API_KEY: KEYS.streamlinks });
+    const news = async (who, q = '') => (await who.get(`/api/discover?kind=new${q}`)).data;
+    const names = (r) => r.results.map((x) => x.title);
+    try {
+      const s = (await plain.get('/api/discover/services')).data;
+      assert.deepEqual([s.region, s.services.map((x) => x.name)], ['NL', ['Netflix', 'Videoland', 'Apple TV']], 'no shops, and a service with several numbers once');
+      // Without a key: the newest at this service, films and series together.
+      let r = await news(plain, `&service=${s.services[0].key}`);
+      assert.equal(r.exact, false);
+      assert.deepEqual(names(r), ['The Dark Knight', 'Breaking Bad', 'The Matrix']);
+      assert.ok(mocks.state.newestCalls.includes('/discover/movie|8|1796|NL'), JSON.stringify(mocks.state.newestCalls));
+      assert.equal((await plain.get('/api/discover?kind=new&service=nope')).status, 404);
+      // With a key: what was added, newest first, a series once (its new season), nothing that is only for sale.
+      const calls = () => mocks.state.slCalls.filter((c) => c.path === '/changes').length;
+      const n = calls();
+      r = await news(b);
+      assert.equal(r.exact, true);
+      assert.deepEqual(r.results.map((x) => [x.title, x.fresh.service, x.fresh.season]), [['Game of Thrones', 'Netflix', 2], ['The Dark Knight', 'Netflix', null], ['Inception', 'Videoland', null]]);
+      assert.deepEqual(names(await news(b, `&service=${s.services[1].key}`)), ['Inception']);
+      await news(b);
+      assert.equal(calls() - n, 4, 'the answer is kept: every question counts');
+      // Watched films and hidden titles are left out, a new season of a series you follow is not.
+      await b.post('/api/watched', { type: 'movie', tmdb_id: 155 });
+      await b.post('/api/watched', { type: 'tv', tmdb_id: 1399, season: 1 });
+      await b.post('/api/dismiss', { type: 'movie', tmdb_id: 27205, on: true });
+      assert.deepEqual(names(await news(b)), ['Game of Thrones']);
+    } finally {
+      mocks.state.providers = null;
+      await Promise.all([plain.stop(), b.stop()]);
+    }
+  });
+
+  await step('Add-on for Kodi: the zip, linking with a code, lists, playing, and what is watched per person', async () => {
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb, KODI_URL: mocks.urls.kodi, KODI_USER: KEYS.kodiUser, KODI_PASSWORD: KEYS.kodiPassword });
+    try {
+      const page = await (await fetch(`${b.base}/kodi/`)).text();
+      const file = /href="([^"]+\.zip)"/.exec(page)[1];
+      assert.match(file, new RegExp(`^plugin\\.video\\.${brand.slug}-\\d+\\.\\d+\\.\\d+\\.zip$`));
+      const res = await fetch(`${b.base}/kodi/${file}`);
+      const zip = Buffer.from(await res.arrayBuffer());
+      const part = await fetch(`${b.base}/kodi/${file}`, { headers: { Range: 'bytes=-1' } });
+      assert.equal(part.status, 200, 'a range we do not know gives the whole file');
+      const mid = await fetch(`${b.base}/kodi/${file}`, { headers: { Range: 'bytes=10-19' } });
+      assert.deepEqual([mid.status, Buffer.from(await mid.arrayBuffer())], [206, zip.subarray(10, 20)]);
+      assert.equal((await fetch(`${b.base}/kodi/../server.js`)).status, 404);
+      assert.equal((await fetch(`${b.base}/kodi/other.zip`)).status, 404);
+      // Every file in it: complete, and with the name of this edition filled in.
+      const inside = {};
+      for (let i = 0; zip.readUInt32LE(i) === 0x04034b50;) {
+        const [size, len] = [zip.readUInt32LE(i + 18), zip.readUInt16LE(i + 26)];
+        const name = zip.toString('utf8', i + 30, i + 30 + len);
+        const data = zlib.inflateRawSync(zip.subarray(i + 30 + len, i + 30 + len + size));
+        assert.equal(zlib.crc32(data), zip.readUInt32LE(i + 14), name);
+        inside[name] = data;
+        i += 30 + len + size;
+      }
+      const root2 = `plugin.video.${brand.slug}/`;
+      assert.ok(Object.keys(inside).every((n) => n.startsWith(root2)));
+      for (const n of ['addon.xml', 'plugin.py', 'service.py', 'resources/icon.png', 'resources/language/resource.language.nl_nl/strings.po']) assert.ok(inside[root2 + n], n);
+      for (const [n, data] of Object.entries(inside)) if (!n.endsWith('.png')) assert.doesNotMatch(data.toString(), /\{\{/, n);
+      assert.deepEqual(JSON.parse(inside[`${root2}resources/server.json`]), { app: brand.name, url: b.base });
+
+      // Linking: the code only appears for whoever allows it, and nobody else can use or see that request.
+      const anna = (await b.post('/api/users', { name: 'Anna' })).data;
+      const a = b.as(anna.id);
+      const raw = async (m, p, body, token) => {
+        const r = await fetch(`${b.base}/api/kodi-addon/${p}`, { method: m, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body && JSON.stringify(body) });
+        return { status: r.status, data: await r.json() };
+      };
+      const link = async (who, other) => {
+        const { id } = (await raw('POST', 'link', { name: 'Living room' })).data;
+        assert.equal((await raw('POST', 'link/confirm', { id, code: '000000' })).status, 401, 'no code before somebody allows it');
+        assert.deepEqual((await other.get('/api/kodi-addon')).data.requests.map((r) => [r.name, r.approved]), [['Living room', false]]);
+        const { code } = (await who.post(`/api/kodi-addon/requests/${id}`, {})).data;
+        assert.match(code, /^\d{6}$/);
+        assert.deepEqual((await other.get('/api/kodi-addon')).data.requests, []);
+        assert.equal((await other.post(`/api/kodi-addon/requests/${id}`, {})).status, 409);
+        await other.del(`/api/kodi-addon/requests/${id}`);
+        assert.equal((await raw('POST', 'link/confirm', { id, code: code === '111111' ? '222222' : '111111' })).status, 401);
+        const r = await raw('POST', 'link/confirm', { id, code });
+        assert.equal(r.status, 200, JSON.stringify(r.data));
+        assert.equal((await raw('POST', 'link/confirm', { id, code })).status, 401, 'once');
+        return r.data;
+      };
+      const onno2 = b.as(1);
+      const mine = await link(onno2, a);
+      const hers = await link(a, onno2);
+      assert.deepEqual([mine.name, hers.name], ['Onno', 'Anna']);
+      const as = (p) => ({ get: (x) => raw('GET', x, null, p.token), post: (x, body) => raw('POST', x, body, p.token) });
+      const [k, h2] = [as(mine), as(hers)];
+
+      // The key opens only what the add-on needs.
+      for (const p of ['home', 'items?list=busy', 'show/1399', 'play?type=movie&id=603']) assert.equal((await raw('GET', p, null, 'x'.repeat(43))).status, 401, p);
+      for (const p of ['stream', 'report', 'mark']) assert.equal((await raw('POST', p, {})).status, 401, p);
+      assert.equal((await fetch(`${b.base}/api/me`, { headers: { Authorization: `Bearer ${mine.token}` } })).status, 401, 'and not the rest of the app');
+      const list = (await onno2.post('/api/lists', { name: 'Together' })).data.list;
+      await onno2.post('/api/watchlist', { type: 'movie', tmdb_id: 603 });
+      await onno2.post(`/api/lists/${list.id}/items`, { type: 'tv', tmdb_id: 1399 });
+      assert.deepEqual((await k.get('home')).data.lists, [{ id: list.id, name: 'Together' }]);
+      assert.equal((await h2.get(`items?list=${list.id}`)).status, 404, 'not her list');
+      assert.deepEqual((await k.get('items?list=watchlist')).data.items.map((i) => [i.title, i.watched]), [['The Matrix', false]]);
+      assert.deepEqual((await k.get(`items?list=${list.id}`)).data.items.map((i) => i.title), ['Game of Thrones']);
+      const show = (await k.get('show/1399')).data;
+      assert.deepEqual([show.next, show.seasons[0].episodes > 0], [{ season: 1, episode: 1 }, true]);
+      const p = (await k.get('play?type=tv&id=1399&season=1&episode=1')).data;
+      assert.deepEqual([p.ids.tvdb, p.position_ms, p.watched, p.choices], [121361, 0, false, []]);
+      assert.equal((await k.get('play?type=tv&id=1399')).status, 400);
+
+      // Watching: something from Kodi's own library, known by the numbers and the name that Kodi has.
+      const matrix = { type: 'movie', ids: { imdb: 'tt0133093', tmdb: '603' }, title: 'The Matrix', year: 1999 };
+      let r = await k.post('report', { ...matrix, event: 'start' });
+      assert.deepEqual([r.data.known, r.data.id, r.data.keep], [true, 603, false], JSON.stringify(r.data));
+      // Kodi's own status belongs to Onno: on a Kodi of this server Anna's viewing must not count there.
+      assert.equal((await h2.post('report', { ...matrix, event: 'start' })).data.keep, true);
+      const state = async (who) => (await who.get('/api/title/movie/603')).data.state;
+      await h2.post('report', { type: 'movie', id: 603, event: 'stop', position_ms: 1800e3, duration_ms: 8160e3 });
+      assert.deepEqual([(await state(a)).resume.position_ms, (await state(onno2)).status], [1800e3, 'unseen']);
+      await h2.post('report', { type: 'movie', id: 603, event: 'stop', position_ms: 30e3, duration_ms: 8160e3 });
+      assert.equal((await state(a)).resume.position_ms, 1800e3, 'half a minute is no resume point');
+      await h2.post('report', { type: 'movie', id: 603, event: 'stop', position_ms: 3000e3, duration_ms: 8160e3, age_ms: 3600e3 });
+      assert.equal((await state(a)).resume.position_ms, 1800e3, 'a message from an hour ago does not undo what happened since');
+      r = await h2.post('report', { type: 'movie', id: 603, event: 'stop', position_ms: 7900e3, duration_ms: 8160e3 });
+      assert.equal(r.data.watched, true);
+      assert.deepEqual([(await state(a)).status, (await state(onno2)).status], ['seen', 'unseen']);
+      r = await k.post('report', { type: 'tv', ids: { tvdb: '121361' }, title: 'Game of Thrones', year: 1970, season: 1, episode: 2, event: 'stop', position_ms: 3500e3, duration_ms: 3500e3 });
+      assert.deepEqual([r.data.id, r.data.watched], [1399, true], JSON.stringify(r.data));
+      assert.deepEqual((await k.get('show/1399/1')).data.episodes.slice(0, 2).map((e) => e.watched), [false, true]);
+      assert.equal((await k.post('report', { type: 'movie', ids: {}, title: 'Holiday video 2024', event: 'start' })).data.known, false);
+      await k.post('mark', { type: 'tv', id: 1399, season: 1, episode: 2, watched: false });
+      assert.equal((await k.get('show/1399/1')).data.episodes[1].watched, false);
+
+      // Letting go: by the person on the website, or in Kodi itself.
+      const links = (await onno2.get('/api/kodi-addon')).data.links;
+      assert.deepEqual(links.map((l) => l.name), ['Living room']);
+      await a.del(`/api/kodi-addon/links/${links[0].id}`);
+      assert.equal((await k.get('home')).status, 200, 'somebody else cannot unlink it');
+      await onno2.del(`/api/kodi-addon/links/${links[0].id}`);
+      assert.equal((await k.get('home')).status, 401);
+      await b.put(`/api/users/${anna.id}`, { disabled: true });
+      assert.equal((await h2.get('home')).status, 401, 'a closed account no longer works in Kodi either');
     } finally {
       await b.stop();
     }
@@ -4406,7 +4648,7 @@ try {
       const anna = b.as((await b.post('/api/users', { name: 'Anna' })).data.id);
       const piet = b.as((await b.post('/api/users', { name: 'Piet' })).data.id);
 
-      assert.deepEqual((await anna.get('/api/me/iptv')).data, { sources: [], max: 3, allowed: true });
+      assert.deepEqual((await anna.get('/api/me/iptv')).data, { sources: [], max: 3, allowed: true, schedule: '16:00' });
       assert.equal((await anna.get('/api/title/movie/603')).data.in_iptv, false, 'the provider from Settings belongs to the administrator');
       assert.equal((await anna.get('/api/sources/movie/603')).data.iptv, null);
 
@@ -4421,7 +4663,7 @@ try {
       assert.equal(r.status, 200, JSON.stringify(r.data));
       const sid = r.data.id;
       assert.deepEqual([r.data.kind, r.data.label, r.data.host], ['xtream', 'My provider', mocks.urls.iptv.replace('http://', '')]);
-      assert.deepEqual(Object.keys(r.data).sort(), ['host', 'id', 'kind', 'label', 'movies', 'ok', 'refreshed_at', 'refreshing', 'shows', 'status'], 'no address, user name or password in the answer');
+      assert.deepEqual(Object.keys(r.data).sort(), ['host', 'id', 'kind', 'label', 'movies', 'next', 'ok', 'refreshed_at', 'refreshing', 'schedule', 'shows', 'status'], 'no address, user name or password in the answer');
       none(JSON.stringify(r.data), KEYS.iptvPassword2, KEYS.iptvUser2);
 
       const s = await waitSource(anna, sid);
@@ -4631,7 +4873,7 @@ try {
     try {
       const anna = off.as((await off.post('/api/users', { name: 'Anna' })).data.id);
       const onno = off.as((await off.get('/api/users')).data.users[0].id);
-      assert.deepEqual((await anna.get('/api/me/iptv')).data, { sources: [], max: 0, allowed: false });
+      assert.deepEqual((await anna.get('/api/me/iptv')).data, { sources: [], max: 0, allowed: false, schedule: '16:00' });
       const r = await anna.post('/api/me/iptv', { kind: 'm3u', url: `${mocks.urls.iptv}/list.m3u` });
       assert.equal(r.status, 403);
       assert.equal((await onno.post('/api/me/iptv', { kind: 'm3u', url: `${mocks.urls.iptv}/list.m3u` })).status, 200, 'the administrator is always allowed');
@@ -4702,6 +4944,12 @@ try {
       assert.equal(count('SELECT COUNT(*) AS n FROM iptv_items WHERE source_id = ?', sid), 9);
 
       // A new password is tested: a wrong password leaves everything as it was.
+      // When her list is read: her own times, or those of the server again.
+      assert.equal(w.data.schedule, '');
+      w = await anna.put(`/api/me/iptv/${sid}`, { schedule: '6:30,18:00/67' });
+      assert.deepEqual([w.data.schedule, [0, 6].includes(new Date(w.data.next).getDay())], ['06:30,18:00/67', true], JSON.stringify(w.data));
+      assert.deepEqual([(await anna.put(`/api/me/iptv/${sid}`, { schedule: 'off' })).data.next, (await anna.put(`/api/me/iptv/${sid}`, { schedule: 'soon' })).status], [null, 400]);
+      assert.equal((await anna.put(`/api/me/iptv/${sid}`, { schedule: '' })).data.schedule, '');
       w = await anna.put(`/api/me/iptv/${sid}`, { password: 'wrong' });
       assert.equal(w.status, 400);
       assert.equal(count('SELECT COUNT(*) AS n FROM iptv_items WHERE source_id = ?', sid), 9);

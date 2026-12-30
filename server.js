@@ -34,6 +34,9 @@ import { fetchPoster, imageType } from './src/avatars.js';
 import { createAppDist } from './src/appdist.js';
 import { createKodiWatch } from './src/kodiwatch.js';
 import { createTvLogin } from './src/tvlogin.js';
+import { createKodiAddon } from './src/kodiaddon.js';
+import { createWhatsNew } from './src/whatsnew.js';
+import { createTvs } from './src/tvs.js';
 import { createInvites } from './src/invites.js';
 import { createPublicShare } from './src/publicshare.js';
 import { createShareLinks } from './src/sharelinks.js';
@@ -150,8 +153,13 @@ const pullTitle = async (user, type, id) => {
 };
 const serviceLogos = createServiceLogos({ tmdb, enabled, dir: path.join(path.resolve(cfg.dataDir), 'logos', 'service'), off: process.env.SERVICE_ICONS === '0' }); // (off is only for the tests)
 const sources = createSources({ serviceLogos, db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, files, iptvWatch, users, streamlinks, pull: pullTitle, log, deadlines: process.env.WATCH_DEADLINE_MS ? Object.fromEntries(PARTS.map((n) => [n, Number(process.env.WATCH_DEADLINE_MS)])) : undefined }); // (the variable is only for the tests)
+// Opening a title on a TV in the house. (The variables are only for the tests: a fake TV on this machine.)
+const TV_TEST = process.env.TV_TEST_PORTS ? process.env.TV_TEST_PORTS.split(',').map(Number) : null;
+const whatsNew = createWhatsNew({ tmdb, streamlinks, enabled });
+const tvs = createTvs({ db, sources, log, brand, ...(TV_TEST ? { ports: { pair: TV_TEST[0], remote: TV_TEST[1] }, allowAny: true, waitMs: 400 } : {}) });
 const unlinked = createUnlinked({ db, tmdb });
 const sync = createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, unlinked, log, scheduleTickMs: Number(process.env.IPTV_SCHEDULE_TICK_MS) || 60e3 });
+const kodiAddon = createKodiAddon({ db, auth, users, cfg, brand, tmdb, queries, lists, invites, sources, watch, resolve: (type, item) => sync.resolve(type, item) });
 
 // Kodi has one watch status. If no user is linked to it yet, it becomes the first user.
 function adoptKodi() {
@@ -169,6 +177,7 @@ const settings = createSettings({
     jellyfin.reset();
     sources.reset();
     extras.reset();
+    whatsNew.reset();
     // The Plex token of the server owner is also the token of the first user, as long as that user has none of their own.
     if (changed.has('plex') && enabled.plex) {
       const first = users.all()[0];
@@ -235,7 +244,7 @@ const RAW = Symbol('raw'); // the route wrote the response itself (a file, for e
 
 route('GET', /^\/health$/, async () => ({ ok: true }), { access: 'public' });
 
-route('GET', /^\/api\/config$/, async () => ({
+route('GET', /^\/api\/config$/, async ({ user }) => ({
   ...enabled,
   kodis: kodiList(), // the Kodi's that are set up, with their names ({ id, name })
   images: cfg.tmdb.images,
@@ -243,6 +252,7 @@ route('GET', /^\/api\/config$/, async () => ({
   regions: REGIONS,
   has_files: files.any(), // a title of the file server: then the library gets it as a source to filter on
   trusted_header: !!cfg.trustedUserHeader,
+  tvs: users.pub(user).can_tv ? tvs.list() : [], // the TVs on which this user may open a title
   guide: guideOpen(), // the step-by-step guide after a fresh installation has not been finished or put away yet
 }));
 
@@ -489,8 +499,8 @@ route('POST', /^\/api\/tv\/requests\/([0-9a-f]{32})\/approve$/, async ({ params,
   log.add('info', 'login', t('TV request approved by the admin'));
   return out;
 }, { access: 'admin' });
-route('DELETE', /^\/api\/tv\/requests\/([0-9a-f]{32})$/, async ({ params }) => {
-  tvLogin.deny(params[0]);
+route('DELETE', /^\/api\/tv\/requests\/([0-9a-f]{32})$/, async ({ params, user }) => {
+  tvLogin.deny(params[0], user);
   log.add('info', 'login', t('TV request declined by the admin'));
   return { ok: true };
 }, { access: 'admin' });
@@ -804,12 +814,24 @@ const DISCOVER_MIN_SHOWN = 12; // a response tries to give at least this many ti
 const isProcessed = (s) => s.status !== 'unseen' || s.wanted || s.watchlist || s.lists > 0
   || atHome(s);
 
+// A title in a language this user does not want to see. TMDB has a code of its own for Cantonese (cn); whoever hides Chinese means that too.
+const unwantedLang = (user, x) => users.pub(user).hide_langs[x.type].includes(x.lang === 'cn' ? 'zh' : x.lang);
+
+route('GET', /^\/api\/discover\/services$/, async () => ({ services: await whatsNew.services(), region: REGIONS[0] }));
 route('GET', /^\/api\/discover$/, async ({ query, user }) => {
   if (query.get('kind') === 'dismissed') {
     const rows = queries.listDismissed(user.id, 60, intParam(query.get('offset'), 0, 1e6));
     // A title we do not know yet (for example because of a TMDB outage when hiding it) is fetched now.
     await Promise.allSettled(rows.filter((x) => x.title.startsWith(t('Title #{id}', { id: '' }))).map((x) => tmdb.ensureTitle(x.type, x.tmdb_id)));
     return { results: queries.decorate(user.id, queries.listDismissed(user.id, 60, intParam(query.get('offset'), 0, 1e6))), more: false };
+  }
+  if (query.get('kind') === 'new') {
+    // New at a streaming service. What you already watched or do not want to see is left out; a new season of a series you follow is not.
+    const page = intParam(query.get('page'), 1, 50) || 1;
+    const r = await whatsNew.list(String(query.get('service') || ''), page);
+    const no = queries.dismissedKeys(user.id);
+    const items = r.items.filter((x) => !no.has(`${x.type}:${x.tmdb_id}`) && !unwantedLang(user, x));
+    return { results: queries.decorate(user.id, items).filter((x) => x.type === 'tv' || x.state.status !== 'seen'), more: r.more, next: page + 1, exact: r.exact };
   }
   const kind = ['movies', 'tv'].includes(query.get('kind')) ? query.get('kind') : 'trending';
   // The recommended lists only show what has not been "handled" yet: nothing that is already in your library (Plex, Jellyfin or Kodi), with
@@ -818,9 +840,6 @@ route('GET', /^\/api\/discover$/, async ({ query, user }) => {
   // page itself. The client passes `next` back.
   let page = intParam(query.get('page'), 1, DISCOVER_MAX_PAGES + 1) || 1;
   const hidden = queries.dismissedKeys(user.id);
-  const langs = users.pub(user).hide_langs;
-  // TMDB has a code of its own for Cantonese (cn); whoever hides Chinese means that too.
-  const unwanted = (x) => langs[x.type].includes(x.lang === 'cn' ? 'zh' : x.lang);
   const results = [];
   const have = new Set();
   let last = 0;
@@ -831,7 +850,7 @@ route('GET', /^\/api\/discover$/, async ({ query, user }) => {
     if (!last) break;
     const fresh = r.results.filter((x) => {
       const key = `${x.type}:${x.tmdb_id}`;
-      if (hidden.has(key) || have.has(key) || unwanted(x)) return false;
+      if (hidden.has(key) || have.has(key) || unwantedLang(user, x)) return false;
       have.add(key);
       return true;
     });
@@ -1071,6 +1090,56 @@ route('DELETE', /^\/api\/title-links\/(\d+)$/, async ({ params, user }) => {
   log.add('info', 'app', t('Own watch link removed from a title'));
   return r;
 });
+
+/* ---- open on the TV (src/tvs.js) ---- */
+
+route('GET', /^\/api\/tvs$/, async () => ({ tvs: tvs.listAdmin() }), { access: 'admin' });
+route('POST', /^\/api\/tvs\/pair$/, async ({ body }) => tvs.pair(body), { access: 'admin' });
+route('POST', /^\/api\/tvs\/pair\/([0-9a-f]{24})$/, async ({ params, body }) => tvs.finish(params[0], body.code), { access: 'admin' });
+route('PUT', /^\/api\/tvs\/(\d+)$/, async ({ params, body }) => tvs.rename(params[0], body), { access: 'admin' });
+route('DELETE', /^\/api\/tvs\/(\d+)$/, async ({ params }) => tvs.remove(params[0]), { access: 'admin' });
+route('POST', /^\/api\/tvs\/(\d+)\/open$/, async ({ params, body, user }) => {
+  if (!users.pub(user).can_tv) throw httpError(403, t('You may not open titles on the TV. Ask the admin.'));
+  const { type, id } = ref(body.type, body.tmdb_id);
+  const season = optInt(body.season);
+  const episode = optInt(body.episode);
+  return tvs.open(user, params[0], { what: body.what, name: String(body.name || ''), type, id, target: season && episode ? { season, episode } : null });
+});
+
+/* ---- the add-on for Kodi (src/kodiaddon.js) ---- */
+
+// Linking: Kodi asks, whoever is logged in on their phone allows it and gets to see the code.
+route('GET', /^\/api\/kodi-addon$/, async ({ user, req }) => ({ links: kodiAddon.links(user), requests: kodiAddon.pending(user), folder: `${originOf(req)}/kodi/`, file: kodiAddon.fileName }));
+route('POST', /^\/api\/kodi-addon\/requests\/([0-9a-f]{32})$/, async ({ params, user }) => {
+  const out = kodiAddon.approve(params[0], user);
+  log.add('info', 'login', t('Kodi: a request to link an account was allowed'));
+  return out;
+});
+route('DELETE', /^\/api\/kodi-addon\/requests\/([0-9a-f]{32})$/, async ({ params, user }) => {
+  kodiAddon.deny(params[0], user);
+  return { ok: true };
+});
+route('DELETE', /^\/api\/kodi-addon\/links\/(\d{1,9})$/, async ({ params, user }) => {
+  kodiAddon.remove(user, Number(params[0]));
+  return { links: kodiAddon.links(user) };
+});
+// What the add-on itself uses. These addresses do not need a login on the website; apart from the two for linking they do nothing without the
+// key that Kodi got when it was linked.
+route('POST', /^\/api\/kodi-addon\/link$/, async ({ body, req }) => kodiAddon.start(body, req), { access: 'public' });
+route('POST', /^\/api\/kodi-addon\/link\/confirm$/, async ({ body, req }) => {
+  const out = kodiAddon.confirm(body, req);
+  log.add('info', 'login', t('Kodi: an account was linked'));
+  return out;
+}, { access: 'public' });
+route('POST', /^\/api\/kodi-addon\/leave$/, async ({ req }) => kodiAddon.leave(req), { access: 'public' });
+route('GET', /^\/api\/kodi-addon\/home$/, async ({ req }) => kodiAddon.home(req), { access: 'public' });
+route('GET', /^\/api\/kodi-addon\/items$/, async ({ req, query }) => kodiAddon.items(req, query), { access: 'public' });
+route('GET', /^\/api\/kodi-addon\/show\/(\d{1,9})$/, async ({ req, params }) => kodiAddon.show(req, params[0]), { access: 'public' });
+route('GET', /^\/api\/kodi-addon\/show\/(\d{1,9})\/(\d{1,3})$/, async ({ req, params }) => kodiAddon.season(req, params[0], params[1]), { access: 'public' });
+route('GET', /^\/api\/kodi-addon\/play$/, async ({ req, query }) => kodiAddon.play(req, query), { access: 'public' });
+route('POST', /^\/api\/kodi-addon\/stream$/, async ({ req, body }) => kodiAddon.stream(req, body, originOf(req)), { access: 'public' });
+route('POST', /^\/api\/kodi-addon\/report$/, async ({ req, body }) => kodiAddon.report(req, body), { access: 'public' });
+route('POST', /^\/api\/kodi-addon\/mark$/, async ({ req, body }) => kodiAddon.mark(req, body), { access: 'public' });
 
 /* ---- watch status ---- */
 
@@ -1725,6 +1794,13 @@ async function handle(req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return void res.writeHead(405).end();
     if (url.pathname.startsWith('/logos/')) return serveLogo(req, res, url.pathname);
     if (url.pathname.startsWith('/iptv/')) return serveIptv(req, res, url);
+    if (url.pathname === '/kodi' || url.pathname.startsWith('/kodi/')) {
+      try {
+        return kodiAddon.serve(req, res, url.pathname, originOf(req));
+      } catch {
+        return void res.writeHead(400).end(); // an invalid Host header
+      }
+    }
     if (url.pathname.startsWith('/files/')) return void files.stream(req, res, url).catch(() => res.destroy());
     // The page of a list that someone shared with a link: the same page for every link, it fetches the list itself (public/share.js).
     if (/^\/s\/[\w-]{1,100}\/?$/.test(url.pathname)) {

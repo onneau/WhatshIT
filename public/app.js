@@ -177,7 +177,7 @@
   function saveFilters() {
     if (!S.userId) return;
     const lists = Object.fromEntries(Object.entries(S.filters).map(([k, { q, ...f }]) => [k, f]));
-    store.set(filterKey(), JSON.stringify({ lists, kind: S.kind, seenMode: S.seenMode, cal: S.cal }));
+    store.set(filterKey(), JSON.stringify({ lists, kind: S.kind, service: S.service, seenMode: S.seenMode, cal: S.cal }));
   }
   function loadFilters() {
     let d = null;
@@ -195,6 +195,7 @@
     }
     take(S.cal, d.cal);
     if (typeof d.kind === 'string') S.kind = d.kind;
+    if (typeof d.service === 'string') S.service = d.service;
     if (['titles', 'days'].includes(d.seenMode)) S.seenMode = d.seenMode;
   }
 
@@ -371,6 +372,7 @@
     sub: '', // the chosen submenu in Settings (empty = the first)
     q: '',
     kind: 'trending',
+    service: '', // New on streaming: the chosen service, empty = all
     mine: 'watchlist', // the chosen list in Personal
     seenMode: 'titles', // for Watched: 'titles' or 'days' (the timeline per day)
     counts: null, // counts per default list, for the tabs under Personal
@@ -433,6 +435,9 @@
   // Which title belongs to which card: the long-press menu (below) reads it from here.
   const CARD_ITEMS = new WeakMap();
 
+  // New on streaming: "Netflix · season 3 · 28 Dec".
+  const freshText = (f) => [f.service, f.season ? t('season {n}', { n: f.season }) : null, f.at ? new Date(f.at).toLocaleDateString(i18n.locale, { day: 'numeric', month: 'short' }) : null].filter(Boolean).join(' · ');
+
   function card(item) {
     const st = item.state;
     const src = [];
@@ -461,7 +466,8 @@
     h('span', { class: 'frame' }, posterEl(item, 'w342'), tag, src.length ? h('span', { class: 'src' }, src) : null),
     h('span', { class: 'bar' }, pct ? h('i', { class: st.status === 'seen' ? 'seen' : 'partial', style: `width:${pct}%` }) : null),
     h('span', { class: 't' }, item.title),
-    h('span', { class: 'm' }, h('span', {}, item.year || t('Unknown')), h('span', {}, TYPE_LABEL[item.type])));
+    h('span', { class: 'm' }, h('span', {}, item.year || t('Unknown')), h('span', {}, TYPE_LABEL[item.type])),
+    item.fresh ? h('span', { class: 'm' }, freshText(item.fresh)) : null);
     CARD_ITEMS.set(btn, item);
     return btn;
   }
@@ -1139,6 +1145,52 @@
     return wrap;
   }
 
+  /* ---- when an IPTV list is read: "07:00,19:00/67" (see src/schedule.js) ---- */
+
+  // 1 = Monday ... 7 = Sunday, in the language of the app.
+  const dayName = (d, style) => new Date(2024, 0, d).toLocaleDateString(i18n.locale, { weekday: style }); // 1 January 2024 was a Monday
+  function scheduleText(v) {
+    if (v === 'off') return t('only with the button');
+    const [times, days] = String(v).split('/');
+    const at = times.split(',').join(', ');
+    return days ? t('{days} at {times}', { days: [...days].map((d) => dayName(Number(d), 'short')).join(', '), times: at }) : t('every day at {times}', { times: at });
+  }
+
+  // The field in which you choose those times. Its value is that text; with `standard` (the times from Settings) it can also be empty.
+  function scheduleField(id, value, standard) {
+    const box = h('div', { class: 'schedule' });
+    const first = value || standard || '16:00';
+    const [t0, d0] = first === 'off' ? ['16:00'] : first.split('/');
+    const st = { mode: !value ? '' : value === 'off' ? 'off' : 'own', times: t0.split(','), days: new Set(d0 || '1234567') };
+    const mode = h('select', { class: 'field', id },
+      standard ? h('option', { value: '' }, t('As set on the server ({times})', { times: scheduleText(standard) })) : null,
+      h('option', { value: 'own' }, t('At times of your choice')),
+      h('option', { value: 'off' }, t('Only with the button')));
+    mode.value = st.mode;
+    mode.addEventListener('change', () => { st.mode = mode.value; draw(); });
+    const rest = h('div', { class: 'schedrest' });
+    const draw = () => {
+      if (st.mode !== 'own') return void fill(rest);
+      const days = h('div', { class: 'chips mini', role: 'group', 'aria-label': t('Days') });
+      for (let d = 1; d <= 7; d++) {
+        const k = String(d);
+        days.append(h('button', { class: 'chip', type: 'button', 'aria-pressed': String(st.days.has(k)), 'aria-label': dayName(d, 'long'), onclick: () => {
+          if (st.days.has(k) && st.days.size > 1) st.days.delete(k); // no day at all is what "Only with the button" is for
+          else st.days.add(k);
+          draw();
+        } }, dayName(d, 'short')));
+      }
+      const times = st.times.map((v, i) => h('span', { class: 'schedtime' },
+        h('input', { class: 'field', type: 'time', value: v, required: true, 'aria-label': t('Time {n}', { n: i + 1 }), onchange: (e) => { if (e.target.value) st.times[i] = e.target.value.slice(0, 5); } }),
+        st.times.length > 1 ? h('button', { class: 'btn small', type: 'button', onclick: () => { st.times.splice(i, 1); draw(); } }, t('Remove')) : null));
+      fill(rest, days, times, st.times.length < 4 ? h('button', { class: 'btn small', type: 'button', onclick: () => { st.times.push('07:00'); draw(); } }, t('Add a time')) : null);
+    };
+    draw();
+    box.append(mode, rest);
+    Object.defineProperty(box, 'value', { get: () => (st.mode !== 'own' ? st.mode : `${st.times.join(',')}/${[...st.days].sort().join('')}`) });
+    return box;
+  }
+
   function chipGroup(label, options, current, onPick, mini = false) {
     const group = h('div', { class: `chips${mini ? ' mini' : ''}`, role: 'group', 'aria-label': label });
     for (const [value, text] of options) {
@@ -1228,7 +1280,7 @@
       ));
       return root;
     }
-    const kinds = [['trending', t('Trending this week')], ['movies', t('Popular movies')], ['tv', t('Popular series')]];
+    const kinds = [['trending', t('Trending this week')], ['movies', t('Popular movies')], ['tv', t('Popular series')], ['new', t('New on streaming')]];
     if (!kinds.some(([k]) => k === S.kind)) S.kind = 'trending';
     const choose = h('button', {
       id: 'selstart', class: 'btn small', type: 'button', 'aria-pressed': 'false', title: t('Choose several titles'),
@@ -1239,11 +1291,33 @@
       },
     }, icon('check', 14), t('Choose'));
     root.append(h('div', { class: 'toolbar' }, h('div', { class: 'row' }, chipGroup(t('Show'), kinds, S.kind, (v) => { S.kind = v; saveFilters(); renderView(); }), choose)));
+    const hint = h('p', { class: 'note' });
+    setTimeout(() => $('.toolbar [aria-pressed="true"]', root)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })); // the row can be wider than the screen
+    if (S.kind === 'new') {
+      const row = h('div', { class: 'svcpick' });
+      root.append(row, hint);
+      const draw = (list) => fill(row, [{ key: '', name: t('All services') }, ...list].map((s) => h('button', {
+        class: 'chip', type: 'button', 'aria-pressed': String(s.key === S.service), onclick: () => { S.service = s.key; saveFilters(); renderView(); },
+      }, s.key ? serviceLogo(s) : null, s.name)));
+      setTimeout(() => $('[aria-pressed="true"]', row)?.scrollIntoView({ block: 'nearest', inline: 'center' }));
+      const known = S.services;
+      if (known) draw(known);
+      else {
+        api('/api/discover/services').then((r) => {
+          S.services = r.services;
+          if (S.service && !r.services.some((s) => s.key === S.service)) { S.service = ''; renderView(); } else draw(r.services);
+        }, () => {});
+      }
+    }
     // The server skips watched, requested and hidden titles and says at which TMDB page it continues next time.
     let cursor = 1;
     root.append(pagedGrid(
       async () => {
-        const r = await api(`/api/discover?kind=${S.kind}&page=${cursor}`);
+        const r = await api(`/api/discover?kind=${S.kind}&page=${cursor}${S.kind === 'new' ? `&service=${encodeURIComponent(S.service)}` : ''}`);
+        if (S.kind === 'new') {
+          hint.textContent = r.exact ? t('What the services added last, also new seasons.')
+            : t('The newest titles that these services have, by the date they came out. With a key for Streaming links (Settings, Connections) you see what was really added.');
+        }
         cursor = r.next ?? cursor + 1;
         return { items: r.results, hasMore: !!r.more };
       },
@@ -2391,7 +2465,7 @@
         ['IPTV_URL', { ph: 'http://voorbeeld.nl:8080', hint: t("The address of your provider's server, including the port. Without a ? and whatever follows it: you enter your username and password separately below.") }],
         ['IPTV_USER', { ph: t("Your provider's username") }],
         ['IPTV_PASSWORD', { ph: t("Your provider's password"), hint: t("The password stays on {app}'s server. A player or Kodi only gets an address from {app}, never your provider's.") }],
-        ['IPTV_REFRESH_AT', { ph: '16:00', soft: true, hint: t('The time of day (server time) at which {app} updates the list, once a day. Empty = 16:00. The Sync button does not update IPTV: use the Update button here for that.') }],
+        ['IPTV_REFRESH_AT', { soft: true, hint: t('Times are server time. The Sync button does not update IPTV: use the Update button here for that.') }],
         ['IPTV_MAX_STREAMS', { ph: '1', soft: true, hint: t("How many titles your subscription lets you watch at the same time. {app} then refuses a title while that many are playing through it, offers to stop the other one, and does not read the list while something is playing. Empty or 0 = not watched. Only what plays through {app} is counted, not other apps.") }],
       ],
       help: [t('Your provider gives you an “Xtream” login: a server, a username and a password. If you only have an m3u link, they are in the link: the part after username= and password=.'),
@@ -3048,6 +3122,69 @@
     return box;
   }
 
+  // The add-on for Kodi: how to install it, the code when a Kodi asks to be linked, and which ones are linked. Everybody links their own account.
+  function kodiAddonBox() {
+    const box = h('div', { class: 'appbox pubbox' }, h('p', { class: 'note' }, t('Loading…')));
+    const codes = new Map(); // request -> code, only kept on this screen
+    let last = '';
+    const act = async (btn, fn) => {
+      btn.disabled = true;
+      try {
+        await fn();
+        last = '';
+        await look();
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+      btn.disabled = false;
+    };
+    const button = (text, fn, cls = '') => h('button', { class: `btn small ${cls}`, type: 'button', onclick: (e) => act(e.currentTarget, fn) }, text);
+    function draw(d) {
+      const requests = d.requests.map((r) => {
+        const code = codes.get(r.id);
+        return h('li', { class: 'sugg invite' },
+          h('div', { class: 'sinfo' }, h('b', {}, t('{name} wants to link your account', { name: r.name })), h('small', {}, r.ip)),
+          code ? h('p', {}, h('span', { class: 'tvcode' }, `${code.slice(0, 3)} ${code.slice(3)}`), ' ', t('Enter this code in Kodi.')) : null,
+          h('div', { class: 'uact' },
+            code ? null : button(t('Show code'), async () => { codes.set(r.id, (await api(`/api/kodi-addon/requests/${r.id}`, {})).code); }, 'primary'),
+            button(t('Decline'), () => api(`/api/kodi-addon/requests/${r.id}`, undefined, 'DELETE'))));
+      });
+      const links = d.links.map((l) => h('li', { class: 'sugg invite' },
+        h('div', { class: 'sinfo' }, h('b', {}, l.name), h('small', {}, t('Linked on {date}', { date: new Date(l.created_at).toLocaleDateString(i18n.locale, { day: 'numeric', month: 'long', year: 'numeric' }) }))),
+        h('div', { class: 'uact' }, button(t('Unlink'), () => api(`/api/kodi-addon/links/${l.id}`, undefined, 'DELETE')))));
+      fill(box,
+        requests.length ? h('ul', { class: 'suggs' }, requests) : null,
+        links.length ? h('ul', { class: 'suggs' }, links) : null,
+        h('details', { class: 'help', open: !links.length && !requests.length },
+          h('summary', {}, t('Install the add-on in Kodi 21')),
+          h('ol', {},
+            h('li', {}, t('In Kodi: Settings, System, Add-ons. Switch on Unknown sources.')),
+            h('li', {}, t('In Kodi: Settings, File manager, Add source. Enter this address:'), ' ', h('code', {}, d.folder)),
+            h('li', {}, t('In Kodi: Settings, Add-ons, Install from zip file. Choose the source you added and the file {file}.', { file: d.file })),
+            h('li', {}, t('Open {app} under Add-ons, Video add-ons. Kodi then asks for a code, and it appears here.'))),
+          h('p', { class: 'note' }, t('Kodi on this device? Then you can also download the file and choose it there.')),
+          h('p', {}, h('a', { class: 'btn small', href: `/kodi/${d.file}`, download: d.file }, t('Download the add-on')))));
+    }
+    // As long as this screen is open, look every few seconds whether a Kodi asks something.
+    async function look() {
+      try {
+        const d = await api('/api/kodi-addon');
+        const now = JSON.stringify([d, [...codes.keys()]].map((x) => (x.requests ? { ...x, requests: x.requests.map((r) => r.id) } : x)));
+        if (now !== last) draw(d);
+        last = now;
+      } catch (e) {
+        if (!last) fill(box, h('p', { class: 'formerr' }, e.message));
+      }
+    }
+    look();
+    const timer = setInterval(() => {
+      if (!box.isConnected) clearInterval(timer);
+      else if (document.visibilityState === 'visible') look();
+    }, 3000);
+    return h('div', {}, h('h2', { class: 'sub' }, 'Kodi'),
+      h('p', { class: 'note' }, t('With the add-on for Kodi you open your lists on the TV with the remote control, and what you watch in Kodi is kept up to date for your own account. Each person links their own account.')), box);
+  }
+
   // Cards per row: Automatic or 3 up to and including 8. Works right away, without saving.
   function colsBox() {
     const box = h('div', { class: 'colpick', role: 'group', 'aria-label': t('Cards per row') });
@@ -3095,6 +3232,77 @@
     };
     draw();
     return box;
+  }
+
+  // The TVs on which titles can be opened: pair one (the TV shows a code), rename or remove it.
+  function openTvBox() {
+    const box = h('div', { class: 'appbox pubbox' }, h('p', { class: 'note' }, t('Loading…')));
+    let state = null; // null = the list, { pairing, name } = waiting for the code
+    let list = [];
+    const err = h('p', { class: 'formerr', role: 'alert' });
+    const done = async (r, text) => {
+      list = r.tvs;
+      state = null;
+      draw();
+      if (text) toast(text);
+      S.cfg = await api('/api/config').catch(() => S.cfg);
+    };
+    const run = async (btn, fn) => {
+      err.textContent = '';
+      btn.disabled = true;
+      try {
+        await fn();
+      } catch (e) {
+        err.textContent = e.message;
+        if (e.status === 410) { state = null; draw(); }
+      }
+      btn.disabled = false;
+    };
+    function draw() {
+      if (state) {
+        const code = h('input', { class: 'field', id: 'tv-code', maxlength: '8', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', placeholder: 'A1B2C3' });
+        const go = h('button', { class: 'btn small primary', type: 'submit' }, t('Pair'));
+        const form = h('form', { class: 'lform', novalidate: true },
+          h('label', { class: 'lbl', for: 'tv-code' }, t('The code on {name}', { name: state.name }), code),
+          h('p', { class: 'note' }, t('The TV shows six characters: digits and the letters A to F.')), err,
+          h('div', { class: 'uact' }, go, h('button', { class: 'btn small', type: 'button', onclick: () => { state = null; err.textContent = ''; draw(); } }, t('Cancel'))));
+        form.addEventListener('submit', (e) => {
+          e.preventDefault();
+          run(go, async () => done(await api(`/api/tvs/pair/${state.pairing}`, { code: code.value }), t('The TV is paired.')));
+        });
+        fill(box, form);
+        return code.focus();
+      }
+      const name = h('input', { class: 'field', id: 'tv-name', maxlength: '40', autocomplete: 'off', placeholder: t('For example Living room') });
+      const host = h('input', { class: 'field', id: 'tv-host', inputmode: 'decimal', autocomplete: 'off', placeholder: '192.168.1.40' });
+      const go = h('button', { class: 'btn small primary', type: 'submit' }, t('Pair a TV'));
+      const form = h('form', { class: 'lform', novalidate: true },
+        h('label', { class: 'lbl', for: 'tv-name' }, t('Name'), name),
+        h('label', { class: 'lbl', for: 'tv-host' }, t('IP address of the TV'), host),
+        h('p', { class: 'note' }, t('On the TV under Settings, Network. Reserve the address in your router, so that it stays the same.')), err,
+        h('div', { class: 'uact' }, go));
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        run(go, async () => {
+          const r = await api('/api/tvs/pair', { name: name.value, host: host.value });
+          state = { pairing: r.pairing, name: name.value.trim() };
+          draw();
+        });
+      });
+      fill(box,
+        list.length ? h('ul', { class: 'suggs' }, list.map((x) => h('li', { class: 'sugg invite' },
+          h('div', { class: 'sinfo' }, h('b', {}, x.name), h('small', {}, x.host)),
+          h('div', { class: 'uact' }, h('button', { class: 'btn small', type: 'button', onclick: async (e) => {
+            const btn = e.currentTarget;
+            if (await askYesNo({ title: t('Remove {name}?', { name: x.name }), text: t('Titles can no longer be opened on this TV until you pair it again.'), yes: t('Remove'), no: t('Cancel') })) run(btn, async () => done(await api(`/api/tvs/${x.id}`, undefined, 'DELETE')));
+          } }, t('Remove')))))) : null,
+        form);
+    }
+    api('/api/tvs').then((r) => { list = r.tvs; draw(); }).catch((e) => fill(box, h('p', { class: 'formerr' }, e.message)));
+    return h('div', {},
+      h('h2', {}, t('Open on the TV')),
+      h('p', { class: 'lead' }, t('Choose a title on your phone and open it on a Shield or another TV with Android TV or Google TV. Nothing has to be installed on the TV. Under Users you decide who may do this.')),
+      box);
   }
 
   // Sharing lists over the internet: a port of its own on which nothing but invitations exists.
@@ -3361,8 +3569,10 @@
       };
       kind.addEventListener('change', sync);
       sync();
-      return actionForm([kindRow, label, url, user, pass], isNew ? t('Add and test') : t('Save'), async () => {
-        const body = { label: label.input.value.trim() };
+      const plan = scheduleField('i-plan', src?.schedule || '', data.schedule);
+      const planRow = { input: plan, row: h('div', { class: 'lbl' }, h('label', { for: 'i-plan' }, t('When is the list read?')), plan) };
+      return actionForm([kindRow, label, url, user, pass, planRow], isNew ? t('Add and test') : t('Save'), async () => {
+        const body = { label: label.input.value.trim(), schedule: plan.value };
         if (isNew) body.kind = kind.value;
         if (url.input.value.trim()) body.url = url.input.value.trim();
         if (user.input.value.trim()) body.username = user.input.value.trim();
@@ -3412,6 +3622,7 @@
         h('div', { class: 'isrchead' }, h('b', {}, s.label), h('span', { class: 'pill iptv' }, s.kind === 'm3u' ? 'm3u' : 'Xtream')),
         h('small', { class: 'isrcmeta' }, [s.host, counts, s.refreshed_at ? t('updated {when}', { when: when(s.refreshed_at) }) : null].filter(Boolean).join(' · ')),
         h('p', { class: s.ok === false && !s.refreshing ? 'formerr' : 'note' }, status),
+        h('p', { class: 'note' }, t('Reading the list: {times}', { times: scheduleText(s.schedule || data.schedule) })),
         h('div', { class: 'uact' }, refresh, h('button', { class: 'btn', type: 'button', onclick: () => { editing = s.id; draw(); } }, t('Change')), del));
     }
 
@@ -3518,6 +3729,7 @@
       const adminBox = h('input', { type: 'checkbox', id: 'f-admin', checked: !!u?.admin, disabled: isMe });
       const canKodi = S.cfg.kodi ? h('input', { type: 'checkbox', id: 'f-ckodi', checked: u ? u.can_kodi : true }) : null;
       const canReq = (S.cfg.radarr || S.cfg.sonarr) ? h('input', { type: 'checkbox', id: 'f-creq', checked: u ? u.can_request : false }) : null;
+      const canTv = S.cfg.tvs?.length ? h('input', { type: 'checkbox', id: 'f-ctv', checked: !!u?.can_tv }) : null;
       const offBox = u ? h('input', { type: 'checkbox', id: 'f-off', checked: !!u.disabled, disabled: isMe }) : null;
 
       // A new user can begin as a copy of someone: lists, watch status, settings and connections (also the IPTV of their own). The fields
@@ -3531,7 +3743,7 @@
         copy.addEventListener('change', () => {
           copyNote.hidden = !copy.value;
           // Write back, Kodi and rights come from the original: those boxes do nothing while you copy.
-          for (const box of [wb, kodi, canKodi, canReq]) if (box) box.disabled = !!copy.value;
+          for (const box of [wb, kodi, canKodi, canReq, canTv]) if (box) box.disabled = !!copy.value;
         });
       }
 
@@ -3590,6 +3802,7 @@
         h('span', { class: 'check' }, adminBox, h('label', { for: 'f-admin' }, t('Admin: sees and changes users, connections and logos'))),
         canKodi ? h('span', { class: 'check' }, canKodi, h('label', { for: 'f-ckodi' }, t('May watch via my Kodi'))) : null,
         canReq ? h('span', { class: 'check' }, canReq, h('label', { for: 'f-creq' }, t('May request movies and series from Radarr and Sonarr'))) : null,
+        canTv ? h('span', { class: 'check' }, canTv, h('label', { for: 'f-ctv' }, t('May open titles on the TV'))) : null,
         offBox ? h('span', { class: 'check' }, offBox, h('label', { for: 'f-off' }, t('Disable account (logged out immediately, nothing is deleted)'))) : null,
         h('span', { class: 'hint' }, t('An admin may always do everything. The IPTV under Settings stays with the admin.')),
         err,
@@ -3606,6 +3819,7 @@
           if (kodi) body.kodi = kodi.checked;
           if (canKodi) body.can_kodi = canKodi.checked;
           if (canReq) body.can_request = canReq.checked;
+          if (canTv) body.can_tv = canTv.checked;
         }
         if (!isMe) body.role = adminBox.checked ? 'admin' : 'user';
         if (offBox && !isMe) body.disabled = offBox.checked;
@@ -3765,6 +3979,8 @@
             placeholder: f.set ? (f.tail ? t('Set, ends in …{tail}. Leave empty to keep it', { tail: f.tail }) : t('Set. Leave empty to keep it')) : o.ph,
           });
           if (f.set && f.source === 'app') clear = h('input', { type: 'checkbox', id: `${id}-clear` });
+        } else if (f.kind === 'schedule') {
+          el = scheduleField(id, f.value || '16:00');
         } else {
           el = h('input', {
             class: 'field', id, value: f.value || '', placeholder: o.ph, autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off',
@@ -3845,7 +4061,7 @@
             h('small', {}, isSync ? syncText() : svc.what)),
           h('div', { class: 'uact' },
             on ? h('button', { class: 'btn', type: 'button', onclick: () => testService(svc.id) }, t('Test connection')) : null,
-            on && svc.id === 'iptv' ? h('button', { class: 'btn', type: 'button', title: t('{app} updates the list by itself every day at {time}; this updates it now, at most once every half hour', { time: sfield('IPTV_REFRESH_AT')?.value || S.sync?.iptv_schedule?.at || '16:00' }), onclick: () => startSync(['iptv']) }, t('Update IPTV now')) : null,
+            on && svc.id === 'iptv' ? h('button', { class: 'btn', type: 'button', title: t('{app} updates the list by itself: {times}. This updates it now, at most once every half hour.', { times: scheduleText(sfield('IPTV_REFRESH_AT')?.value || '16:00') }), onclick: () => startSync(['iptv']) }, t('Update IPTV now')) : null,
             h('button', { class: 'btn', type: 'button', onclick: () => { ST.srvEditing = editing ? null : svc.id; drawConns(); } },
               editing ? t('Close') : on === false ? t('Set up') : t('Edit')))),
         out,
@@ -4172,6 +4388,7 @@
           h('h2', {}, t('My account')),
           h('p', { class: 'lead' }, t('You are logged in as {name}. Your watchlist, watch history, resume points and lists are yours.', { name: S.me.name })),
           accountBox()),
+        S.session.mode === 'accounts' && !onTv() ? kodiAddonBox() : null,
       ],
       iptv: () => [
         h('div', {},
@@ -4215,6 +4432,7 @@
             t('Keys and tokens are never shown again. Only admins see and change these settings.')),
           h('p', {}, h('a', { class: 'btn small', href: '#settings/start' }, t('Go through it step by step'))),
           connBox),
+        admin ? openTvBox() : null,
         admin ? publicBox() : null,
         admin ? missBox : null,
         admin ? filesBox : null,
@@ -4684,10 +4902,56 @@
       h('div', { class: 'kbtns' }, buttons));
   }
 
+  /* ---- open on the TV ---- */
+
+  // Where the Watch panel opens things: on this device, or on one of the TVs that are paired. Remembered per device. On the TV itself there
+  // is nothing to choose.
+  const tvList = () => (isTvMode() ? [] : S.cfg.tvs || []);
+  const TV_KEY = `${i18n.slug}.opentv`;
+  const tvTarget = () => tvList().find((x) => String(x.id) === store.get(TV_KEY)) || null;
+  function tvPicker() {
+    const list = tvList();
+    if (!list.length) return null;
+    const cur = tvTarget();
+    return h('div', { class: 'tvpick' }, h('span', { class: 'kgl' }, t('Open on')),
+      chipGroup(t('Open on'), [['', t('This device')], ...list.map((x) => [String(x.id), x.name])], cur ? String(cur.id) : '', (v) => {
+        if (v) store.set(TV_KEY, v);
+        else store.del(TV_KEY);
+        renderDrawer();
+      }, true));
+  }
+  async function sendToTv(tv, x, what, name, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const r = await api(`/api/tvs/${tv.id}/open`, { what, name, type: x.type, tmdb_id: x.tmdb_id, ...(x.target ? { season: x.target.season, episode: x.target.episode } : {}) });
+      const words = { name: r.name, tv: r.tv };
+      if (!r.sure) toast(t('{name} was sent to {tv}. The TV does not say whether it opened.', words));
+      else if (r.direct) toast(t('{name} is open on {tv}.', words));
+      else toast(t('{name} is open on {tv}. Search there for {label}.', { ...words, label: looking(x) }));
+      return r;
+    } catch (e) {
+      toast(e.message, 'error');
+      return null;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  // A button in a row of the Watch panel that opens an app on the chosen TV.
+  function tvButton(tv, x, what, name, after) {
+    const b = h('button', { class: 'btn primary', type: 'button' }, icon('play', 14), t('Open on {tv}', { tv: tv.name }));
+    b.addEventListener('click', async () => {
+      const r = await sendToTv(tv, x, what, name, b);
+      if (r && after) after(r, b);
+    });
+    return b;
+  }
+
   function plexRow(x) {
     const p = x.plex;
     if (!p) return null;
     if (p.error) return sourceRow('Plex', p.error);
+    const tv = tvTarget();
+    if (tv) return sourceRow('Plex', p.exact ? null : t('This episode is not on Plex; this opens the series.'), tvButton(tv, x, 'plex', 'Plex'));
     const open = APP
       ? h('button', {
         class: 'btn primary', type: 'button',
@@ -4723,6 +4987,20 @@
     const j = x.jellyfin;
     if (!j) return null;
     if (j.error) return sourceRow('Jellyfin', j.error);
+    const tv = tvTarget();
+    // Jellyfin on the TV: first the app, then the server tells it what to play (it waits until the app has started).
+    if (tv) {
+      return sourceRow('Jellyfin', j.exact ? null : t('This episode is not on Jellyfin; this opens the series.'), tvButton(tv, x, 'jellyfin', 'Jellyfin', !j.play ? null : async (r, b) => {
+        b.disabled = true;
+        try {
+          const p = await api('/api/jellyfin/play', { type: x.type, tmdb_id: x.tmdb_id, device: 'tv', wait: true, ...(x.target ? { season: x.target.season, episode: x.target.episode } : {}) });
+          toast(t('{label} is playing in Jellyfin on {device}', { label: p.label, device: p.device }));
+        } catch (e) {
+          toast(e.message, 'error');
+        }
+        b.disabled = false;
+      }));
+    }
     const hint = [!j.exact && t('This episode is not on Jellyfin; this opens the series.'), APP && !j.play && t('The Jellyfin app cannot open a title. Search for {v1}.', { v1: looking(x) })].filter(Boolean).join(' ');
     const open = APP && !j.play
       ? h('button', {
@@ -4759,6 +5037,8 @@
     const name = k.name || kodiLabel(id);
     const here = kodiOnThisTv(id);
     // Kodi is not running (on the TV it quits after Stop). Then the app can start it and play afterwards.
+    const tv = tvTarget();
+    if (k.error && k.unreachable && tv && !here) return sourceRow(name, k.error, tvButton(tv, x, 'kodi', 'Kodi'));
     if (k.error && !(k.unreachable && here)) return sourceRow(name, k.error);
     if (!k.error && !k.exact) return sourceRow(name, multi ? t('This episode is not in {name}.', { name }) : t('This episode is not in Kodi.'));
     const hint = k.resumes
@@ -4894,6 +5174,12 @@
         // open_url: the page of this movie or episode at the service (if the key for Streaming links is filled in).
         const direct = webUrl(it.open_url);
         const where = direct ? t(" Opens the title's page right away.") : '';
+        const tv = tvTarget();
+        if (tv) {
+          const b = h('button', { class: 'svc svcbtn has', type: 'button', title: t('Open on {tv}', { tv: tv.name }) }, ...chip.childNodes, h('small', {}, how));
+          b.addEventListener('click', () => sendToTv(tv, x, 'service', it.name, b));
+          return b;
+        }
         if (!APP) {
           if (direct) {
             return h('a', { class: 'svc svclink', href: direct, target: '_blank', rel: 'noopener noreferrer', onclick: () => noteAway(x), title: `${it.name}: ${how}.${where}` },
@@ -5004,6 +5290,12 @@
     const chips = list.map((s) => {
       const inner = [serviceLogo(s), h('span', {}, s.name), s.direct ? h('small', {}, t('searches right away')) : null];
       const title = s.direct ? t('Searches for {v1} at {name}', { v1: `"${x.title}"`, name: s.name }) : t('Opens {name}. Search there for {v1}.', { v1: `"${x.title}"`, name: s.name });
+      const tv = tvTarget();
+      if (tv) {
+        const b = h('button', { class: 'svc svcbtn has', type: 'button', title: t('Open on {tv}', { tv: tv.name }) }, serviceLogo(s), h('span', {}, s.name));
+        b.addEventListener('click', () => sendToTv(tv, x, 'service', s.name, b));
+        return b;
+      }
       if (!APP) return h('a', { class: 'svc svclink', href: s.url, target: '_blank', rel: 'noopener noreferrer', title, onclick: () => noteAway(x) }, ...inner);
       return h('button', {
         class: `svc svcbtn${s.app ? ' has' : ''}`, type: 'button', title,
@@ -5063,6 +5355,7 @@
         close),
       tt?.overview ? h('div', { class: 'kdesc' }, h('p', { class: 'overview' }, tt.overview), tt.overview_lang === 'en' ? h('small', {}, t('English description')) : null) : null,
       x.note ? h('p', { class: 'note' }, x.note) : null,
+      tvPicker(),
       rows,
       stream,
       streamNote(x, stream.length > 0),
@@ -5682,10 +5975,7 @@
         : null,
       !s.configured.length ? h('p', { class: 'note' }, t('No source has been set up. Fill in Plex, Jellyfin, Sonarr or Radarr under Settings, Connections.')) : null,
       s.iptv_schedule && !running
-        ? h('p', { class: 'note' }, t('IPTV is not part of Sync. It is updated every day at {time}, the next time {when}. You can also update it under Settings, Connections, IPTV.', {
-          time: s.iptv_schedule.at,
-          when: new Date(s.iptv_schedule.next).toLocaleString(i18n.locale, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }),
-        }))
+        ? h('p', { class: 'note' }, t('IPTV is not part of Sync. When the list is updated: {times}. You change that under Settings, Connections, IPTV, or for a source of your own under My IPTV.', { times: scheduleText(s.iptv_schedule.at) }))
         : null,
       s.configured.length && !rows.length && !running ? h('p', { class: 'note' }, t('Not synced yet.')) : null,
       h('div', { class: 'syncrows' }, rows),

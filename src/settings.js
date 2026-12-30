@@ -1,6 +1,7 @@
 import { httpError } from './http.js';
 import { tx } from './db.js';
-import { FIELDS, applyOverrides, effective, sourceOf, timeOfDay } from './config.js';
+import { FIELDS, applyOverrides, effective, sourceOf } from './config.js';
+import { normalizeSchedule } from './schedule.js';
 import { t } from './i18n.js';
 
 // Settings that were filled in in the app, kept in the database. The values take precedence over .env. Keys and tokens never go back to the
@@ -46,9 +47,9 @@ function normalize(f, raw) {
     if (!/^\d{1,6}$/.test(v)) throw httpError(400, t('{label}: enter a number', { label: f.label }));
     return String(Number(v));
   }
-  if (f.kind === 'time') {
-    const ok = timeOfDay(v);
-    if (!ok) throw httpError(400, t('{label}: use a time such as 16:00', { label: f.label }));
+  if (f.kind === 'schedule') {
+    const ok = normalizeSchedule(v);
+    if (!ok) throw httpError(400, t('{label}: use times such as 16:00, at most four a day', { label: f.label }));
     return ok;
   }
   if (f.kind === 'dirs') {

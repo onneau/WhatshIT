@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<addon id="{{id}}" name="{{app}}" version="1.0.0" provider-name="{{app}}">
+  <requires>
+    <import addon="xbmc.python" version="3.0.1"/>
+  </requires>
+  <extension point="xbmc.python.pluginsource" library="plugin.py">
+    <provides>video</provides>
+  </extension>
+  <extension point="xbmc.service" library="service.py"/>
+  <extension point="xbmc.addon.metadata">
+    <summary lang="en_GB">Your lists in Kodi, and what you watch goes straight to {{app}}</summary>
+    <summary lang="nl_NL">Je lijsten in Kodi, en wat je kijkt staat meteen in {{app}}</summary>
+    <description lang="en_GB">Link your account with a 6-digit code from your phone. Movies and series from your lists play from the library of Kodi, from your file server or from your IPTV provider. Kodi keeps {{app}} up to date for whoever is watching.</description>
+    <description lang="nl_NL">Koppel je account met een code van 6 cijfers van je telefoon. Films en series uit je lijsten speel je af uit de bibliotheek van Kodi, van je bestandsserver of van je IPTV-aanbieder. Kodi houdt {{app}} bij voor wie er kijkt.</description>
+    <platform>all</platform>
+    <assets>
+      <icon>resources/icon.png</icon>
+    </assets>
+  </extension>
+</addon>

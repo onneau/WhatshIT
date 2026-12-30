@@ -5,6 +5,7 @@ import { signingSecret, tx } from './db.js';
 import { iptvBase } from './config.js';
 import { m3uReader, toRows } from './m3u.js';
 import { normTitle, parseName } from './iptv-name.js';
+import { lastSlot, nextSlot, normalizeSchedule } from './schedule.js';
 import { arrayReader } from './jsonarray.js';
 import { parseSafeUrl, readChunks, readLines, readText, safeRequest } from './safe-net.js';
 import { NO_LOG } from './applog.js';
@@ -110,6 +111,7 @@ export function createIptv({ db, conf, enabled, log }) {
     trusted: false,
     row: r,
   });
+  const scheduleOf = (src) => src.row?.schedule || conf.refreshAt;
   const rowById = db.prepare('SELECT s.* FROM iptv_sources s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND u.disabled = 0');
   const rowsOf = db.prepare('SELECT * FROM iptv_sources WHERE user_id = ? ORDER BY id');
   const rowsDue = db.prepare('SELECT s.* FROM iptv_sources s JOIN users u ON u.id = s.user_id WHERE u.disabled = 0 ORDER BY COALESCE(s.refreshed_at, 0), s.id');
@@ -590,7 +592,7 @@ export function createIptv({ db, conf, enabled, log }) {
   // error: the outcome is { ok, message, skipped?, error? }. Without force we read a source at most once a day (MAX_AGE after the last
   // attempt, succeeded or not). With force (a button, or a sync with only iptv) it may be sooner, but not within MIN_GAP after the previous
   // attempt.
-  async function refreshOne(src, progress, { force = false, since = null } = {}) {
+  async function refreshOne(src, progress, { force = false, planned = false } = {}) {
     if (running.has(src.id)) return { ok: true, skipped: true, message: t('already being refreshed') };
     // Reading the list while a title is playing is one more connection at the provider, and with a limit of one that breaks the playing
     // stream. It does not count as an attempt: the next sync (or the button) tries again.
@@ -601,15 +603,16 @@ export function createIptv({ db, conf, enabled, log }) {
     }
     const last = lastAttempt(src);
     if (last) {
-      // The daily update passes `since` (the time of day at which it should have happened): due as soon as there has been no attempt since
-      // then, and still not within half an hour of the previous attempt.
-      const wait = since != null
-        ? (last.at >= since ? since + MAX_AGE - Date.now() : MIN_GAP - (Date.now() - last.at))
+      // The update at the set times: due as soon as there has been no attempt since the last of those, and still not within half an hour of
+      // the previous attempt.
+      const slot = planned ? lastSlot(scheduleOf(src)) : null;
+      const wait = planned
+        ? (slot === null || last.at >= slot ? (nextSlot(scheduleOf(src)) ?? Infinity) - Date.now() : MIN_GAP - (Date.now() - last.at))
         : (force ? MIN_GAP : MAX_AGE) - (Date.now() - last.at);
       if (wait > 0) {
         if (src.id !== 0) return { ok: true, skipped: true, message: t('still recent') };
         const before = summary(0);
-        const next = when(Date.now() + wait);
+        const next = Number.isFinite(wait) ? when(Date.now() + wait) : '-';
         // An ordinary sync that does nothing (every hour) is noise; an explicit request that comes too early is worth seeing back.
         trace(src, force ? 'info' : 'debug', force ? t('reading refused: last attempt was {v1}, new attempt not before {next}', { v1: when(last.at), next }) : t('skipped: last attempt {when} ({result}), next after {next}', { when: when(last.at), result: last.ok ? t('succeeded') : t('failed'), next }));
         if (!last.ok) {
@@ -758,6 +761,8 @@ export function createIptv({ db, conf, enabled, log }) {
       status: r.status || null,
       ok: r.status_ok == null ? null : !!r.status_ok,
       refreshing: running.has(Number(r.id)),
+      schedule: r.schedule || '', // empty = the times from Settings
+      next: nextSlot(r.schedule || conf.refreshAt),
     };
   }
 
@@ -767,6 +772,19 @@ export function createIptv({ db, conf, enabled, log }) {
   const updateRow = db.prepare('UPDATE iptv_sources SET label = ?, url = ?, username = ?, password = ?, secret = ?, refreshed_at = NULL, status = NULL, status_ok = NULL WHERE id = ?');
   const renameRow = db.prepare('UPDATE iptv_sources SET label = ? WHERE id = ?');
   const deleteRow = db.prepare('DELETE FROM iptv_sources WHERE id = ? AND user_id = ?');
+  // The times of one source: undefined = not mentioned, null = those from Settings.
+  const scheduleFrom = (body) => {
+    if (body?.schedule === undefined) return undefined;
+    if (!body.schedule) return null;
+    const s = normalizeSchedule(body.schedule);
+    if (!s) throw httpError(400, t('Use times such as 16:00, at most four a day'));
+    return s;
+  };
+  const scheduleRow = db.prepare('UPDATE iptv_sources SET schedule = ? WHERE id = ?');
+  const setSchedule = (id, body) => {
+    const s = scheduleFrom(body);
+    if (s !== undefined) scheduleRow.run(s, id);
+  };
   const ownRow = (user, id) => rowsOf.all(Number(user.id)).find((r) => Number(r.id) === Number(id)) || null;
 
   const background = (src) => {
@@ -803,13 +821,13 @@ export function createIptv({ db, conf, enabled, log }) {
     // from Settings can get "force" (and even then not within half an hour of the previous attempt): users' sources follow their own pace,
     // otherwise anyone with a button can put someone else's provider to work. The outcome only gives counts for users: what someone watches
     // and at whom they watch is none of the administrator's business.
-    async refresh(progress = () => {}, { force = false, since = null } = {}) {
+    async refresh(progress = () => {}, { force = false, planned = false } = {}) {
       const s0 = settingsSource();
-      const own = s0 ? await refreshOne(s0, progress, { force, since }) : null;
+      const own = s0 ? await refreshOne(s0, progress, { force, planned }) : null;
       let ok = 0;
       let failed = 0;
       for (const r of rowsDue.all()) {
-        const out = await refreshOne(fromRow(r), progress, { force: false, since });
+        const out = await refreshOne(fromRow(r), progress, { force: false, planned });
         if (out.skipped) continue;
         if (out.ok) ok++;
         else failed++;
@@ -823,14 +841,14 @@ export function createIptv({ db, conf, enabled, log }) {
       return okAll ? parts.join(' · ') : { ok: false, message: parts.join(' · ') };
     },
 
-    // Is a daily update due? slot = the most recent time of day (ms) at which it should have happened. True if some source has had no attempt
-    // since then (or never), is not being read or played from right now, and was not tried within the last half hour.
-    due(slot) {
+    // Is it time to read a list? True if some source has had no attempt since the last of its set times (or never at all), is not being read or played from right now, and was not tried within the last half hour.
+    due() {
       const now = Date.now();
       const needs = (src) => {
         if (running.has(src.id) || streaming(src.id)) return false;
         const last = lastAttempt(src);
-        return !last || (last.at < slot && now - last.at >= MIN_GAP);
+        const slot = lastSlot(scheduleOf(src), now);
+        return slot !== null && (!last || (last.at < slot && now - last.at >= MIN_GAP));
       };
       const s0 = settingsSource();
       if (s0 && needs(s0)) return true;
@@ -843,7 +861,7 @@ export function createIptv({ db, conf, enabled, log }) {
     /* ---- My account: own sources ---- */
 
     list(user) {
-      return { sources: rowsOf.all(Number(user.id)).map(view), max: limitFor(user), allowed: mayAdd(user) };
+      return { sources: rowsOf.all(Number(user.id)).map(view), max: limitFor(user), allowed: mayAdd(user), schedule: conf.refreshAt };
     },
 
     async add(user, body) {
@@ -851,10 +869,12 @@ export function createIptv({ db, conf, enabled, log }) {
       if (rowsOf.all(Number(user.id)).length >= limitFor(user)) {
         throw httpError(409, t('You can have at most {v1} IPTV sources. Remove one first.', { v1: limitFor(user) }));
       }
+      scheduleFrom(body);
       const spec = normalize(body, null); // an address that is already rejected on reading costs nothing
       throttle(user); // whatever opens a connection after that counts too: that way the app does not become a way to probe other servers
       await checked({ id: -1, trusted: false, ...spec, user: spec.user });
       const r = insertRow.run(Number(user.id), spec.kind, spec.label, spec.url, spec.user || null, spec.password || null, crypto.randomBytes(24).toString('hex'), Date.now());
+      setSchedule(Number(r.lastInsertRowid), body);
       const row = rowById.get(Number(r.lastInsertRowid));
       background(fromRow(row));
       return view(row);
@@ -864,10 +884,12 @@ export function createIptv({ db, conf, enabled, log }) {
       const row = ownRow(user, id);
       if (!row) throw httpError(404, t('This IPTV source does not exist'));
       const cur = fromRow(row);
+      scheduleFrom(body);
       const spec = normalize(body, cur);
       const changed = spec.url !== cur.url || spec.user !== cur.user || spec.password !== cur.password;
       if (!changed) {
         renameRow.run(spec.label, cur.id);
+        setSchedule(cur.id, body);
         return view(ownRow(user, id));
       }
       if (running.has(cur.id)) throw httpError(409, t('The list is being fetched now. Try again in a minute.'));
@@ -879,6 +901,7 @@ export function createIptv({ db, conf, enabled, log }) {
         dropItems.run(cur.id);
         dropEps.run(cur.id);
       });
+      setSchedule(cur.id, body);
       background(fromRow(ownRow(user, id)));
       return view(ownRow(user, id));
     },

@@ -332,6 +332,27 @@ export function createTmdb({ cfg, db }) {
       return (r?.results || []).filter((p) => p.provider_name && p.logo_path).map((p) => ({ name: p.provider_name, logo: p.logo_path }));
     },
 
+    // The streaming services of a country: [{ id, name, logo, priority }], the best known first.
+    async providers(kind, region) {
+      const r = await api(`/watch/providers/${kind}`, { watch_region: region }, 7 * D);
+      return (r?.results || []).filter((p) => p.provider_id && p.provider_name)
+        .map((p) => ({ id: p.provider_id, name: p.provider_name, logo: p.logo_path || null, priority: p.display_priorities?.[region] ?? p.display_priority ?? 999 }));
+    },
+    // The newest titles that these services have in this country, by the date they came out. date = that date.
+    async newestAt(kind, region, ids, page) {
+      const field = kind === 'movie' ? 'primary_release_date' : 'first_air_date';
+      const r = await api(`/discover/${kind}`, {
+        with_watch_providers: ids.join('|'), watch_region: region, with_watch_monetization_types: 'flatrate|free|ads',
+        sort_by: `${field}.desc`, [`${field}.lte`]: new Date().toISOString().slice(0, 10), page,
+      }, 12 * H);
+      return (r?.results || []).map((x) => ({ ...normalize(x, kind), date: x.release_date || x.first_air_date || '' })).filter((x) => x.tmdb_id);
+    },
+    // A title as it is in a list (poster, year), by its number.
+    async brief(type, id) {
+      const d = await details(type, id);
+      return { type, tmdb_id: id, title: d.title, original_title: d.original_title, year: d.year, overview: d.overview, poster: d.poster, backdrop: d.backdrop, rating: d.rating, lang: d.lang };
+    },
+
     // Fetches details and stores them in the titles table.
     async ensureTitle(type, id) {
       const d = await details(type, id);

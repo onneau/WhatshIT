@@ -305,6 +305,13 @@ export async function startMocks() {
       return json(res, { page: 1, total_pages: 1, results: results.map(({ media_type, ...r }) => r) });
     }
     if (p === '/trending/all/week') return json(res, { page: 1, results: [movieItem(603), tvItem(1399)] });
+    // The streaming services of a country, and what they have.
+    if (/^\/watch\/providers\/(movie|tv)$/.test(p) && state.providers) return json(res, { results: state.providers });
+    if (/^\/discover\/(movie|tv)$/.test(p) && url.searchParams.has('with_watch_providers')) {
+      state.newestCalls = [...(state.newestCalls || []), `${p}|${url.searchParams.get('with_watch_providers')}|${url.searchParams.get('watch_region')}`];
+      if (url.searchParams.get('page') !== '1') return json(res, { results: [] });
+      return json(res, { results: p.endsWith('movie') ? [{ ...movieItem(603), release_date: '2026-01-05' }, { ...movieItem(155), release_date: '2026-03-01' }] : [{ ...tvItem(1396), first_air_date: '2026-02-01' }] });
+    }
     // Posters to choose from: the most voted films and series; with genre 16 (animation) one of each, plus an entry without a poster.
     if (p === '/discover/movie') {
       state.discoverCalls = [...(state.discoverCalls || []), `${p}?${url.searchParams.get('with_genres') || ''}|${url.searchParams.get('sort_by')}`];
@@ -664,6 +671,14 @@ export async function startMocks() {
         Toekomstfilm: [{ itemType: 'show', showType: 'movie', title: 'Toekomstfilm', releaseYear: 2005, streamingOptions: { nl: [opt('wrong', 'Wrong service', 'free', 'https://wrong.example/future')] } }],
       }[title] || [];
       return json(res, found);
+    }
+    if (url.pathname === '/countries/nl') return json(res, { countryCode: 'nl', services: [{ id: 'netflix', name: 'Netflix' }, { id: 'videoland', name: 'Videoland' }, { id: 'apple', name: 'Apple TV' }] });
+    if (url.pathname === '/changes') {
+      const at = (n) => Math.floor(Date.now() / 1000) - n * 86400;
+      const c = (showId, service, days, more = {}) => ({ changeType: 'new', itemType: 'show', showId, service: { id: service.toLowerCase(), name: service }, streamingOptionType: 'subscription', timestamp: at(days), ...more });
+      const wanted = url.searchParams.get('catalogs').split(',');
+      const all = url.searchParams.get('item_type') === 'season' ? [c('s2', 'Netflix', 1, { itemType: 'season', season: 2 })] : [c('s1', 'Netflix', 2), c('s3', 'Videoland', 3), c('s2', 'Netflix', 9), c('s4', 'Netflix', 4), c('s5', 'Netflix', 5, { streamingOptionType: 'buy' })];
+      return json(res, { changes: all.filter((x) => wanted.includes(x.service.id)), shows: { s1: { tmdbId: 'movie/155' }, s2: { tmdbId: 'tv/1399' }, s3: { tmdbId: 'movie/27205' }, s4: { title: 'Not at TMDB' }, s5: { tmdbId: 'movie/603' } }, hasMore: false });
     }
     const m = url.pathname.match(/^\/shows\/(movie|tv)\/(\d+)$/);
     const show = m && SL[`${m[1]}/${m[2]}`];

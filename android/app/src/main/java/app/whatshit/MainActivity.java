@@ -364,6 +364,7 @@ public class MainActivity extends Activity {
         @SuppressWarnings("deprecation")
         List<ResolveInfo> players = getPackageManager().queryIntentActivities(i, 0);
         if (players.isEmpty()) return "error:@no_player";
+        if (tv) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); // see openVlc
         return start(Intent.createChooser(i, title == null ? "Play with" : title)) ? "ok" : "error:@no_player";
     }
 
@@ -405,6 +406,9 @@ public class MainActivity extends Activity {
         long position = o.optLong("position_ms", 0);
         if (position > 0) i.putExtra("position", position);
         else i.putExtra("from_start", true);
+        // On a TV the player has to start on its own. Started from within this app (which is what it takes to get an answer), newer versions of
+        // VLC there open a second player screen and close the first: a black screen, and you are back here at once.
+        if (tv) return start(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) ? "ok" : "error:@no_player";
         Intent player = new Intent(i);
         player.setClassName(VLC, VLC_PLAYER);
         return startForResult(player) || startForResult(i) ? "ok" : "error:@no_player";
