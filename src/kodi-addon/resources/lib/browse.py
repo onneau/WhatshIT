@@ -1,4 +1,5 @@
 """The screens of the add-on: your lists, series, seasons and episodes."""
+import os
 import sys
 import urllib.parse
 
@@ -17,15 +18,28 @@ def url(**values):
     return BASE + '?' + c.query(**values)
 
 
-def item(label, art=None, kind=None, title=None, year=None, plot=None, watched=None, position=0, duration=0, **more):
+def icon(name):
+    """One of our own icons, for the main menu."""
+    path = os.path.join(c.HERE, 'resources', 'media', name + '.png')
+    return {'icon': path, 'thumb': path}
+
+
+def pictures(x):
+    art = {'poster': x['poster'], 'thumb': x.get('still') or x['poster'], 'fanart': x.get('fanart')}
+    return {k: v for k, v in art.items() if v}
+
+
+def item(label, art=None, kind=None, title=None, year=None, plot=None, watched=None, position=0, duration=0, info=None, **more):
+    """info: what the server sends along about a title (genres, rating, cast, and where it is)."""
     li = xbmcgui.ListItem(label)
-    li.setArt(art or {'icon': 'DefaultFolder.png'})
+    li.setArt(art or icon('list'))
     if kind:
         tag = li.getVideoInfoTag()
         tag.setMediaType(kind)
         tag.setTitle(title or label)
         if year:
             tag.setYear(int(year))
+        plot = c.described(li, info or {}, plot)
         if plot:
             tag.setPlot(plot)
         if watched is not None:
@@ -73,49 +87,48 @@ class Screen:
 
     def root(self):
         home = c.as_person(self.person, 'home')
-        self.add(item(tr(30010), {'icon': 'DefaultInProgressShows.png'}), url(a='list', list='busy', name=tr(30010)))
-        self.add(item(tr(30011), {'icon': 'DefaultVideoPlaylists.png'}), url(a='list', list='watchlist', name=tr(30011)))
+        self.add(item(tr(30010), icon('continue')), url(a='list', list='busy', name=tr(30010)))
+        self.add(item(tr(30011), icon('watchlist')), url(a='list', list='watchlist', name=tr(30011)))
         for x in home['lists']:
-            self.add(item(x['name'], {'icon': 'DefaultPlaylist.png'}), url(a='list', list=x['id'], name=x['name']))
+            self.add(item(x['name'], icon('shared' if x.get('shared') else 'list')), url(a='list', list=x['id'], name=x['name']))
         if len(c.profiles()) > 1:
-            self.add(item(tr(30012, self.person['name']), {'icon': 'DefaultUser.png'}), url(a='who'), False)
-        self.add(item(tr(30002), {'icon': 'DefaultAddSource.png'}), url(a='link'), False)
+            self.add(item(tr(30012, self.person['name']), icon('who')), url(a='who'), False)
+        self.add(item(tr(30002), icon('link')), url(a='link'), False)
         self.end()
 
     def list(self, which, name, offset):
         got = c.as_person(self.person, 'items?' + c.query(list=which, offset=offset))
         for x in got['items']:
-            art = {'poster': x['poster'], 'thumb': x['poster']} if x['poster'] else None
             movie = x['type'] == 'movie'
-            li = item(x['title'], art, 'movie' if movie else 'tvshow', year=x['year'], watched=x['watched'], position=x['position_ms'], duration=x['duration_ms'] if movie else 0)
+            length = (x['duration_ms'] or (x.get('minutes') or 0) * 60000) if movie else 0
+            li = item(x['title'], pictures(x) or None, 'movie' if movie else 'tvshow', year=x['year'], plot=x.get('plot'), watched=x['watched'], position=x['position_ms'], duration=length, info=x)
             li.addContextMenuItems(marks(type=x['type'], id=x['id']))
             self.add(li, url(a='play' if movie else 'show', type=x['type'], id=x['id'], asked=asked(x)), not movie)
         until = offset + len(got['items'])
         if got['items'] and until < got['total']:
-            self.add(item(tr(30014)), url(a='list', list=which, name=name, offset=until))
-        self.end('videos', name)
+            self.add(item(tr(30014), icon('next')), url(a='list', list=which, name=name, offset=until))
+        kinds = {x['type'] for x in got['items']}  # with only films or only series, Kodi offers its richer views
+        self.end({'movie': 'movies', 'tv': 'tvshows'}[kinds.pop()] if len(kinds) == 1 else 'videos', name)
 
     def show(self, number):
         s = c.as_person(self.person, 'show/%s' % number)
-        art = {'poster': s['poster'], 'thumb': s['poster'], 'fanart': s['fanart']}
-        art = {k: v for k, v in art.items() if v}
+        art = pictures(s)
         if s['next']:
             code = 'S%02dE%02d' % (s['next']['season'], s['next']['episode'])
-            self.add(item(tr(30015, code), art, 'video', plot=s['overview']), url(a='play', type='tv', id=number, season=s['next']['season'], episode=s['next']['episode']), False)
+            self.add(item(tr(30015, code), art, 'video', plot=s['overview'], info=s), url(a='play', type='tv', id=number, season=s['next']['season'], episode=s['next']['episode']), False)
         for x in s['seasons']:
             done = x['episodes'] > 0 and x['watched'] >= x['episodes']
             label = '%s (%d/%d)' % (x['name'] or tr(30016, x['season']), x['watched'], x['episodes'])
-            li = item(label, art, 'season', plot=s['overview'], watched=done, setSeason=x['season'], setTvShowTitle=s['title'])
+            li = item(label, art, 'season', plot=s['overview'], watched=done, info=s, setSeason=x['season'], setTvShowTitle=s['title'])
             li.addContextMenuItems(marks(type='tv', id=number, season=x['season']))
             self.add(li, url(a='season', id=number, season=x['season']))
         self.end('seasons', s['title'])
 
     def season(self, number, season):
         s = c.as_person(self.person, 'show/%s/%s' % (number, season))
-        art = {'poster': s['poster'], 'thumb': s['poster'], 'fanart': s['fanart']}
-        art = {k: v for k, v in art.items() if v}
         for e in s['episodes']:
-            li = item('%d. %s' % (e['episode'], e['title']), art, 'episode', title=e['title'], plot=e['overview'], watched=e['watched'], position=e['position_ms'],
+            info = {**{k: s.get(k) for k in ('genres', 'cast', 'sources')}, 'rating': e.get('rating')}
+            li = item('%d. %s' % (e['episode'], e['title']), pictures({'poster': s['poster'], 'fanart': s['fanart'], 'still': e.get('still')}), 'episode', info=info, title=e['title'], plot=e['overview'], watched=e['watched'], position=e['position_ms'],
                       duration=e['duration_ms'] or e['minutes'] * 60000, setSeason=int(season), setEpisode=e['episode'], setTvShowTitle=s['title'], setFirstAired=e['aired'])
             li.addContextMenuItems(marks(type='tv', id=number, season=season, episode=e['episode']))
             self.add(li, url(a='play', type='tv', id=number, season=season, episode=e['episode'], asked=asked(e)), False)

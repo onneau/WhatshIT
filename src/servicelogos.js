@@ -7,7 +7,11 @@ import { safeRequest } from './safe-net.js';
 
 // Logos for the Dutch streaming services that you can search yourself (searchAt in sources.js). The app contains no logos itself. TMDB has
 // one for most of them; what TMDB does not know (KIJK) comes from the website of the service itself: the icon it gives a phone for the home
-// screen. That is fetched once by this server and kept in the data folder, so that no browser has to go there.
+// screen. That is fetched once by this server and kept in the data folder, so that no browser has to go there. The logos of Kodi and VLC come
+// from their websites in the same way.
+
+// The players that have a button of their own when you watch something.
+const PLAYERS = [{ name: 'Kodi', home: 'https://kodi.tv/' }, { name: 'VLC', home: 'https://www.videolan.org/vlc/' }];
 
 const DAY = 24 * 3600e3;
 const MAX = 300 * 1024;
@@ -37,7 +41,7 @@ export function iconLinks(html, base) {
 const slugOf = (s) => s.name.normalize('NFD').toLowerCase().replace(/[^a-z0-9]+/g, '');
 
 export function createServiceLogos({ tmdb, dir, enabled, get = safeRequest, off = false }) {
-  const services = STREAMERS.filter((s) => s.home);
+  const services = REGIONS.includes('NL') ? STREAMERS.filter((s) => s.home) : [];
   const known = new Map(); // service -> { logo } (a path at TMDB) or { logo_url } (an address in this app)
   let next = 0; // when to look again
   let busy = null;
@@ -80,27 +84,33 @@ export function createServiceLogos({ tmdb, dir, enabled, get = safeRequest, off 
     return false;
   }
 
+  // The icon of its own website, renewed every ninety days. Until it is there (or if it cannot be had) there is nothing.
+  async function own(s) {
+    let file = onDisk(s);
+    if (!off && (!file || Date.now() - file.at > 90 * DAY) && await fromSite(s)) file = onDisk(s);
+    if (file) known.set(s, { logo_url: `/logos/service/${slugOf(s)}.${file.ext}` });
+    return !!file;
+  }
+
   async function load() {
+    let missing = false;
+    for (const s of PLAYERS) if (!await own(s)) missing = true;
     const lists = await Promise.all(['movie', 'tv'].map((kind) => tmdb.providerLogos(kind, 'NL').catch(() => [])));
     const all = lists.flat();
-    let missing = false;
     for (const s of services) {
       const hit = all.find((p) => p.name.toLowerCase() === s.name.toLowerCase()) || all.find((p) => s.re.test(p.name));
       if (hit) {
         known.set(s, { logo: hit.logo });
         continue;
       }
-      let file = onDisk(s);
-      if (!off && (!file || Date.now() - file.at > 90 * DAY) && await fromSite(s)) file = onDisk(s);
-      if (file) known.set(s, { logo_url: `/logos/service/${slugOf(s)}.${file.ext}` });
-      else missing = true;
+      if (!await own(s)) missing = true;
     }
-    next = Date.now() + (missing || !all.length ? DAY / 4 : 7 * DAY);
+    next = Date.now() + (missing || (services.length && !all.length) ? DAY / 4 : 7 * DAY);
   }
 
   // Fetches what is missing in the background. Nobody has to wait for it: until then the first letter is shown.
   function warm() {
-    if (busy || Date.now() < next || !enabled.tmdb || !REGIONS.includes('NL')) return busy;
+    if (busy || Date.now() < next || !enabled.tmdb) return busy;
     next = Date.now() + 5 * 60e3; // if it fails altogether: not again with every title
     busy = load().catch(() => {}).finally(() => { busy = null; });
     return busy;
@@ -114,9 +124,14 @@ export function createServiceLogos({ tmdb, dir, enabled, get = safeRequest, off 
       const s = services.find((x) => x.re.test(name));
       return (s && known.get(s)) || {};
     },
+    // { kodi, vlc }: the address of their logo in this app, or null.
+    players() {
+      warm();
+      return Object.fromEntries(PLAYERS.map((s) => [slugOf(s), known.get(s)?.logo_url || null]));
+    },
     file(name) {
       const m = /^([a-z0-9]+)\.(png|jpg|webp|ico)$/.exec(name);
-      const s = m && services.find((x) => slugOf(x) === m[1]);
+      const s = m && [...PLAYERS, ...services].find((x) => slugOf(x) === m[1]);
       return s && onDisk(s)?.ext === m[2] ? { file: path.join(dir, name), type: ICON_TYPES[m[2]] } : null;
     },
   };

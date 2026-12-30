@@ -37,4 +37,18 @@ export function parseName(raw) {
   return { norm: w.join(' '), year };
 }
 
+// What a file or stream says about itself in its name: ["4K", "HDR", "HEVC", "NL"]. Only what is really there; nothing is guessed.
+const MARKS = [
+  [/\b(?:4k|uhd|2160p)\b/i, '4K'], [/\b(?:fhd|1080[pi])\b/i, '1080p'], [/\b720p\b/i, '720p'],
+  [/\b(?:dolby[ .]?vision|dovi|dv)\b/i, 'Dolby Vision'], [/\bhdr(?:10\+?)?(?![a-z0-9])/i, 'HDR'],
+  [/\b(?:hevc|[hx][ .]?265)\b/i, 'HEVC'], [/\bav1\b/i, 'AV1'], [/\b(?:avc|[hx][ .]?264)\b/i, 'H.264'],
+  [/\bremux\b/i, 'Remux'], [/\bblu-?ray\b/i, 'Blu-ray'], [/\bweb-?(?:dl|rip)\b/i, 'WEB'],
+  [/\batmos\b/i, 'Atmos'], [/\btruehd\b/i, 'TrueHD'], [/\bdts\b/i, 'DTS'], [/\b(?:ddp?|e?ac-?3|dd\+)[ .]?5[ .]1\b|\b5\.1\b/i, '5.1'],
+  [/\bnl[ .]?subs?\b/i, 'NL subs'], [/\bmulti\b/i, 'Multi'],
+];
+export function marksOf(raw) {
+  const s = String(raw ?? '').replace(/_/g, ' ');
+  return MARKS.filter(([re]) => re.test(s)).map(([, label]) => label);
+}
+
 export const normTitle = (tt) => words(tt).join(' ');

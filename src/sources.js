@@ -1,4 +1,5 @@
 import { REGIONS, kodiOn, kodiIds, kodiList, kodiName } from './config.js';
+import { marksOf } from './iptv-name.js';
 import { KODI_IDS, isKodi } from './kodi-ids.js';
 import { httpError } from './http.js';
 import { PROVIDER_KINDS } from './releases.js';
@@ -613,6 +614,13 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
       const d = await tmdb.details('tv', id);
       return nextUp(user, id, d, queries.getState(user.id, 'tv', id, d.total_episodes));
     },
+    // At which IPTV providers of this person a title is: their names, or just "IPTV" when there is only one.
+    iptvNames(user, type, id, d) {
+      const srcs = iptv.sourcesFor(user);
+      if (!srcs.length) return [];
+      return [...new Set(iptv.find(srcs, type, id, d).map((x) => (srcs.length > 1 && x.source ? `IPTV (${x.source})` : 'IPTV')))];
+    },
+
     async forAddon(user, type, id, target) {
       const d = await tmdb.details(type, id);
       const ep = target && (await tmdb.seasonEpisodes(id, target.season).catch(() => [])).find((e) => e.episode_number === target.episode);
@@ -621,12 +629,14 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
         iptvSource({ user, type, id, d, target }),
       ]);
       const stream = ['flatrate', 'free', 'ads'];
+      const info = (x, more = []) => [...marksOf(x.name), ...more].filter(Boolean).join(' · ');
       return {
-        type, id, ...target, title: d.title, original_title: d.original_title || null, year: d.year || null, poster: d.poster, episode_title: ep?.name || null,
+        type, id, ...target, title: d.title, original_title: d.original_title || null, year: d.year || null, poster: d.poster, backdrop: d.backdrop, episode_title: ep?.name || null,
+        overview: ep?.overview || d.overview || '', genres: d.genres, rating: d.rating || null, minutes: ep?.runtime || d.runtime || 0, cast: d.cast, aired: ep?.air_date || d.release_date || null,
         ids: { tmdb: id, imdb: d.imdb_id || null, tvdb: d.tvdb_id || null },
         choices: [
-          ...(f?.items || []).map((x) => ({ kind: 'file', label: x.name, link_id: x.link_id, file: x.file })),
-          ...(i?.items || []).filter((x) => x.stream).map((x) => ({ kind: 'iptv', label: x.name, ext_id: x.ext_id, source_id: x.source_id || 0 })),
+          ...(f?.items || []).map((x) => ({ kind: 'file', label: x.name, source: t('File server'), info: info(x, [x.size ? `${fmtNum(x.size / 1e9, 1)} GB` : null]), link_id: x.link_id, file: x.file })),
+          ...(i?.items || []).filter((x) => x.stream).map((x) => ({ kind: 'iptv', label: x.name, source: x.source ? `IPTV (${x.source})` : 'IPTV', info: info(x, [x.category]), ext_id: x.ext_id, source_id: x.source_id || 0 })),
         ],
         problems: [f?.error, i?.error].filter(Boolean),
         streaming: (streaming(d, d.title).find((r) => r.region === REGIONS[0])?.items || []).filter((x) => x.kinds.some((k) => stream.includes(k))).map((x) => x.name),

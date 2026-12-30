@@ -250,6 +250,7 @@ route('GET', /^\/api\/config$/, async ({ user }) => ({
   images: cfg.tmdb.images,
   language: cfg.tmdb.language,
   regions: REGIONS,
+  player_logos: serviceLogos.players(),
   has_files: files.any(), // a title of the file server: then the library gets it as a source to filter on
   trusted_header: !!cfg.trustedUserHeader,
   tvs: users.pub(user).can_tv ? tvs.list() : [], // the TVs on which this user may open a title
@@ -760,9 +761,15 @@ route('GET', /^\/api\/search$/, async ({ query, user }) => {
   if (!q) return { results: [], page: 1, total_pages: 1 };
   const page = intParam(query.get('page'), 1, 50) || 1;
   const r = await tmdb.search(q, page);
-  // On the first page also the film collections with that name. If that fails, you simply do not see them.
-  const collections = page === 1 ? await tmdb.searchCollections(q).catch(() => []) : [];
-  return { ...r, results: queries.decorate(user.id, r.results), collections };
+  // On the first page also the film collections and the actors with that name. If that fails, you simply do not see them.
+  const [collections, people] = page === 1 ? await Promise.all([tmdb.searchCollections(q), tmdb.searchPeople(q)].map((x) => x.catch(() => []))) : [[], []];
+  return { ...r, results: queries.decorate(user.id, r.results), collections, people };
+});
+
+// An actor with their films and series.
+route('GET', /^\/api\/person\/(\d{1,9})$/, async ({ params, user }) => {
+  const p = await tmdb.person(Number(params[0]));
+  return { ...p, items: queries.decorate(user.id, p.items) };
 });
 
 /* ---- film collections (James Bond) ---- */
@@ -807,7 +814,8 @@ async function inTurn(items, fn) {
 const atHome = (s) => s.in_plex || s.in_jellyfin || s.in_kodi || s.in_files || !!s.arr;
 
 // Discover. Titles this user is "not interested" in are filtered out. kind=dismissed shows exactly those titles.
-const DISCOVER_MAX_PAGES = 10; // this many TMDB pages per list, at most
+const DISCOVER_MAX_PAGES = 200; // this many TMDB pages per list, at most
+const DISCOVER_AT_ONCE = 10; // and this many for one answer: with a big library whole pages can be left out
 const DISCOVER_MIN_SHOWN = 12; // a response tries to give at least this many titles
 
 // Handled: the user or the household has already done something with it, so it no longer needs to be discovered.
@@ -827,11 +835,20 @@ route('GET', /^\/api\/discover$/, async ({ query, user }) => {
   }
   if (query.get('kind') === 'new') {
     // New at a streaming service. What you already watched or do not want to see is left out; a new season of a series you follow is not.
-    const page = intParam(query.get('page'), 1, 50) || 1;
-    const r = await whatsNew.list(String(query.get('service') || ''), page);
+    let page = intParam(query.get('page'), 1, DISCOVER_MAX_PAGES + 1) || 1;
     const no = queries.dismissedKeys(user.id);
-    const items = r.items.filter((x) => !no.has(`${x.type}:${x.tmdb_id}`) && !unwantedLang(user, x));
-    return { results: queries.decorate(user.id, items).filter((x) => x.type === 'tv' || x.state.status !== 'seen'), more: r.more, next: page + 1, exact: r.exact };
+    const results = [];
+    let exact = null;
+    let more = true;
+    for (let n = 0; more && n < DISCOVER_AT_ONCE && results.length < DISCOVER_MIN_SHOWN; n++) {
+      const r = await whatsNew.list(String(query.get('service') || ''), page);
+      page++;
+      exact ??= r.exact;
+      more = r.more && page <= DISCOVER_MAX_PAGES;
+      const items = r.items.filter((x) => !no.has(`${x.type}:${x.tmdb_id}`) && !unwantedLang(user, x));
+      results.push(...queries.decorate(user.id, items).filter((x) => x.type === 'tv' || x.state.status !== 'seen'));
+    }
+    return { results, more, next: page, exact };
   }
   const kind = ['movies', 'tv'].includes(query.get('kind')) ? query.get('kind') : 'trending';
   // The recommended lists only show what has not been "handled" yet: nothing that is already in your library (Plex, Jellyfin or Kodi), with
@@ -843,7 +860,8 @@ route('GET', /^\/api\/discover$/, async ({ query, user }) => {
   const results = [];
   const have = new Set();
   let last = 0;
-  while (page <= DISCOVER_MAX_PAGES && results.length < DISCOVER_MIN_SHOWN) {
+  const until = Math.min(DISCOVER_MAX_PAGES, page + DISCOVER_AT_ONCE - 1);
+  while (page <= until && results.length < DISCOVER_MIN_SHOWN) {
     const r = await tmdb.discover(kind, page);
     page++;
     last = r.results.length;

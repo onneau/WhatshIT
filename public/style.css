@@ -1206,3 +1206,14 @@ html.tv .fopts .chip { height: 32px; }
 .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 8px 0; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.region.fold { display: block; padding: 0; }
+.region.fold > summary { padding: 12px 0; cursor: pointer; color: var(--muted); }
+.region.fold > summary b { margin: 0 8px 0 4px; font: 700 14px/1.2 var(--display); color: var(--soft); }
+.region.fold > summary small { font-size: 13px; }
+.region.fold[open] { padding-bottom: 12px; }
+.region.fold .lnk { display: inline-block; margin-top: 10px; }
+a.cm { color: inherit; text-decoration: none; border-radius: 12px; }
+a.cm:hover b { text-decoration: underline; }
+.phead { display: flex; align-items: center; gap: 16px; }
+.phead .cphoto { flex: none; }
+.phead .colsum { margin-top: 4px; }

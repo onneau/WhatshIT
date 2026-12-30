@@ -479,7 +479,8 @@ try {
     assert.equal((await dismiss(onno, 4242, true)).data.state.dismissed, true);
     r = (await onno.get('/api/discover?kind=movies')).data;
     assert.equal(r.results.length, 0, 'hidden title no longer appears in Discover');
-    assert.equal(r.more, false, 'the server itself kept looking up to the limit and found nothing new');
+    assert.deepEqual([r.more, r.next], [true, 11], 'the server itself looked ten pages further; there is more, so the button stays');
+    assert.equal((await onno.get('/api/discover?kind=movies&page=195')).data.more, false, 'until the last page');
     assert.equal((await stateOf(anna, 'movie', 4242)).dismissed, false, 'another user keeps it');
     assert.equal((await anna.get('/api/discover?kind=movies')).data.results.length, 1);
     const list = (await onno.get('/api/discover?kind=dismissed')).data.results;
@@ -1841,6 +1842,7 @@ try {
       asked.push(url);
       if (url === 'https://www.kijk.nl/') return answer('<link rel="apple-touch-icon" href="/icons/apple.png">');
       if (url === 'https://www.kijk.nl/icons/apple.png') return answer(png);
+      if (url === 'https://kodi.tv/apple-touch-icon.png') return answer(png);
       return answer('no', 404);
     };
     const tmdb = { providerLogos: async () => [{ name: 'Videoland', logo: '/vl.jpg' }, { name: 'NPO Start', logo: '/npo.jpg' }] };
@@ -1854,6 +1856,8 @@ try {
     assert.ok(!asked.some((u) => u.includes('videoland')), 'no visit to a service that TMDB knows');
     assert.equal(l.file('kijk.png').type, 'image/png');
     assert.equal(l.file('../kijk.png'), null);
+    assert.deepEqual(l.players(), { kodi: '/logos/service/kodi.png', vlc: null }, 'the players as well, and nothing when a site has no icon');
+    assert.equal(l.file('kodi.png').type, 'image/png');
     assert.equal(l.file('kijk.jpg'), null);
     fs.rmSync(dir, { recursive: true, force: true });
   });
@@ -4330,6 +4334,7 @@ try {
       { provider_id: 350, provider_name: 'Apple TV', logo_path: '/a.png', display_priorities: { NL: 5 } },
       { provider_id: 2, provider_name: 'Apple TV Store', logo_path: '/s.png', display_priorities: { NL: 2 } },
       { provider_id: 71, provider_name: 'Pathé Thuis', logo_path: '/p.png', display_priorities: { NL: 4 } },
+      { provider_id: 98, provider_name: 'Almost empty', logo_path: null, display_priorities: { NL: 7 } },
       { provider_id: 99, provider_name: 'Something else', logo_path: null, display_priorities: { NL: 6 } },
     ];
     const plain = await startApp({ TMDB_API_KEY: KEYS.tmdb });
@@ -4338,7 +4343,7 @@ try {
     const names = (r) => r.results.map((x) => x.title);
     try {
       const s = (await plain.get('/api/discover/services')).data;
-      assert.deepEqual([s.region, s.services.map((x) => x.name)], ['NL', ['Netflix', 'Videoland', 'Apple TV']], 'no shops, and a service with several numbers once');
+      assert.deepEqual([s.region, s.services.map((x) => x.name)], ['NL', ['Netflix', 'Videoland', 'Apple TV', 'Something else']], 'the well-known ones first, no shops, nothing without titles, and a service with several numbers once');
       // Without a key: the newest at this service, films and series together.
       let r = await news(plain, `&service=${s.services[0].key}`);
       assert.equal(r.exact, false);
@@ -4350,15 +4355,18 @@ try {
       const n = calls();
       r = await news(b);
       assert.equal(r.exact, true);
-      assert.deepEqual(r.results.map((x) => [x.title, x.fresh.service, x.fresh.season]), [['Game of Thrones', 'Netflix', 2], ['The Dark Knight', 'Netflix', null], ['Inception', 'Videoland', null]]);
-      assert.deepEqual(names(await news(b, `&service=${s.services[1].key}`)), ['Inception']);
+      assert.deepEqual(r.results.map((x) => [x.title, x.fresh.service, x.fresh.season]), [['Game of Thrones', 'Netflix', 2], ['The Dark Knight', 'Netflix', null], ['Inception', 'Videoland', null], ['Breaking Bad', null, undefined], ['The Matrix', null, undefined]],
+        'then the newest that the services have, without what was already there');
+      assert.equal(r.more, false, 'only at the real end there is no more');
+      assert.deepEqual(names(await news(b, `&service=${s.services[1].key}`)), ['Inception', 'The Dark Knight', 'Breaking Bad', 'The Matrix']);
+      assert.equal((await news(b, `&service=${s.services[3].key}`)).exact, false, 'a service that the key does not know');
       await news(b);
       assert.equal(calls() - n, 4, 'the answer is kept: every question counts');
       // Watched films and hidden titles are left out, a new season of a series you follow is not.
       await b.post('/api/watched', { type: 'movie', tmdb_id: 155 });
       await b.post('/api/watched', { type: 'tv', tmdb_id: 1399, season: 1 });
       await b.post('/api/dismiss', { type: 'movie', tmdb_id: 27205, on: true });
-      assert.deepEqual(names(await news(b)), ['Game of Thrones']);
+      assert.deepEqual(names(await news(b)), ['Game of Thrones', 'Breaking Bad', 'The Matrix']);
     } finally {
       mocks.state.providers = null;
       await Promise.all([plain.stop(), b.stop()]);
@@ -4391,7 +4399,7 @@ try {
       }
       const root2 = `plugin.video.${brand.slug}/`;
       assert.ok(Object.keys(inside).every((n) => n.startsWith(root2)));
-      for (const n of ['addon.xml', 'plugin.py', 'service.py', 'resources/icon.png', 'resources/language/resource.language.nl_nl/strings.po']) assert.ok(inside[root2 + n], n);
+      for (const n of ['addon.xml', 'plugin.py', 'service.py', 'resources/icon.png', 'resources/media/continue.png', 'resources/language/resource.language.nl_nl/strings.po']) assert.ok(inside[root2 + n], n);
       for (const [n, data] of Object.entries(inside)) if (!n.endsWith('.png')) assert.doesNotMatch(data.toString(), /\{\{/, n);
       assert.deepEqual(JSON.parse(inside[`${root2}resources/server.json`]), { app: brand.name, url: b.base });
 
@@ -4431,11 +4439,18 @@ try {
       const list = (await onno2.post('/api/lists', { name: 'Together' })).data.list;
       await onno2.post('/api/watchlist', { type: 'movie', tmdb_id: 603 });
       await onno2.post(`/api/lists/${list.id}/items`, { type: 'tv', tmdb_id: 1399 });
-      assert.deepEqual((await k.get('home')).data.lists, [{ id: list.id, name: 'Together' }]);
+      assert.deepEqual((await k.get('home')).data.lists, [{ id: list.id, name: 'Together', count: 1, shared: false }]);
       assert.equal((await h2.get(`items?list=${list.id}`)).status, 404, 'not her list');
       assert.deepEqual((await k.get('items?list=watchlist')).data.items.map((i) => [i.title, i.watched]), [['The Matrix', false]]);
       assert.deepEqual((await k.get(`items?list=${list.id}`)).data.items.map((i) => i.title), ['Game of Thrones']);
+      // Along with it: what the title is about and where it is.
+      const card = (await k.get('items?list=watchlist')).data.items[0];
+      assert.ok(card.plot && card.genres.length && card.minutes > 0, JSON.stringify(card));
+      assert.ok(card.sources.includes('Netflix'), JSON.stringify(card.sources));
+      const film = (await k.get('play?type=movie&id=603')).data;
+      assert.ok(film.overview && film.cast[0].name && film.genres.length && !('backdrop' in film));
       const show = (await k.get('show/1399')).data;
+      assert.ok(show.cast.length && Array.isArray(show.sources));
       assert.deepEqual([show.next, show.seasons[0].episodes > 0], [{ season: 1, episode: 1 }, true]);
       const p = (await k.get('play?type=tv&id=1399&season=1&episode=1')).data;
       assert.deepEqual([p.ids.tvdb, p.position_ms, p.watched, p.choices], [121361, 0, false, []]);
@@ -4473,6 +4488,23 @@ try {
       assert.equal((await k.get('home')).status, 401);
       await b.put(`/api/users/${anna.id}`, { disabled: true });
       assert.equal((await h2.get('home')).status, 401, 'a closed account no longer works in Kodi either');
+    } finally {
+      await b.stop();
+    }
+  });
+
+  await step('Actors: found by name, with their films and series and the role', async () => {
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+    try {
+      assert.deepEqual((await b.get('/api/search?q=reeves')).data.people, [{ id: 6384, name: 'Keanu Reeves', photo: '/kr.jpg', known_for: ['The Matrix', 'A series'] }], 'only who acts');
+      assert.deepEqual((await b.get('/api/search?q=matrix&page=2')).data.people, []);
+      await b.post('/api/watched', { type: 'movie', tmdb_id: 603 });
+      const p = (await b.get('/api/person/6384')).data;
+      assert.deepEqual([p.name, p.birthday, p.birthplace], ['Keanu Reeves', '1964-09-02', 'Beirut, Lebanon']);
+      assert.deepEqual(p.items.map((x) => [x.title, x.role, x.state.status]), [['The Matrix', 'Neo / Thomas Anderson', 'seen'], ['The Dark Knight', 'Someone', 'unseen'], ['Game of Thrones', 'A guest', 'unseen']],
+        'best known first, two roles as one title, a guest role lower, no talk shows and nobody as themselves');
+      assert.equal((await b.get('/api/person/1')).status, 404);
+      assert.equal((await b.anon.get('/api/person/6384')).status, 401);
     } finally {
       await b.stop();
     }

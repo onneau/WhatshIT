@@ -284,6 +284,23 @@ export async function startMocks() {
         : q.includes('breaking') ? [tvItem(1396)] : [];
       return json(res, { page: 1, total_pages: 1, results });
     }
+    if (p === '/search/person') {
+      const q = (url.searchParams.get('query') || '').toLowerCase();
+      return json(res, { page: 1, results: q.includes('reeves') || q.includes('matrix') ? [
+        { id: 6384, name: 'Keanu Reeves', known_for_department: 'Acting', profile_path: '/kr.jpg', known_for: [{ title: 'The Matrix' }, { name: 'A series' }] },
+        { id: 6385, name: 'Someone Reeves', known_for_department: 'Directing', known_for: [] },
+      ] : [] });
+    }
+    if (p === '/person/6384') {
+      const role = (x, character, votes, extra) => ({ ...x, character, vote_count: votes, ...extra });
+      return json(res, {
+        id: 6384, name: 'Keanu Reeves', birthday: '1964-09-02', deathday: null, place_of_birth: 'Beirut, Lebanon', profile_path: '/kr.jpg',
+        combined_credits: { cast: [
+          role(tvItem(1399), 'A guest', 9000, { episode_count: 1 }), role(movieItem(155), 'Someone', 800), role(movieItem(603), 'Neo', 5000), role(movieItem(603), 'Thomas Anderson', 5000),
+          role(movieItem(27205), 'Self', 9999), role(tvItem(1396), 'Guest', 9999, { genre_ids: [10767] }),
+        ] },
+      });
+    }
     if (p === '/search/collection') {
       const q = (url.searchParams.get('query') || '').toLowerCase();
       return json(res, { page: 1, results: q.includes('matrix') ? [{ id: 2344, name: 'The Matrix Collection', poster_path: '/c1.jpg' }] : [] });
@@ -309,6 +326,7 @@ export async function startMocks() {
     if (/^\/watch\/providers\/(movie|tv)$/.test(p) && state.providers) return json(res, { results: state.providers });
     if (/^\/discover\/(movie|tv)$/.test(p) && url.searchParams.has('with_watch_providers')) {
       state.newestCalls = [...(state.newestCalls || []), `${p}|${url.searchParams.get('with_watch_providers')}|${url.searchParams.get('watch_region')}`];
+      if (!url.searchParams.has('page')) return json(res, { results: [], total_results: { 99: 40, 98: 3 }[url.searchParams.get('with_watch_providers')] || state.providerTitles || 0 });
       if (url.searchParams.get('page') !== '1') return json(res, { results: [] });
       return json(res, { results: p.endsWith('movie') ? [{ ...movieItem(603), release_date: '2026-01-05' }, { ...movieItem(155), release_date: '2026-03-01' }] : [{ ...tvItem(1396), first_air_date: '2026-02-01' }] });
     }

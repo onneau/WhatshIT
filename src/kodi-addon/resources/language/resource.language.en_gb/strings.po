@@ -123,14 +123,6 @@ msgctxt "#30035"
 msgid "Where to watch: {0}"
 msgstr ""
 
-msgctxt "#30036"
-msgid "File: {0}"
-msgstr ""
-
-msgctxt "#30037"
-msgid "IPTV: {0}"
-msgstr ""
-
 msgctxt "#30038"
 msgid "Something went wrong: {0}"
 msgstr ""
@@ -145,4 +137,8 @@ msgstr ""
 
 msgctxt "#30041"
 msgid "Try again"
+msgstr ""
+
+msgctxt "#30042"
+msgid "Available on: {0}"
 msgstr ""

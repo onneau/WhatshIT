@@ -210,6 +210,19 @@ def in_library(kind, ids, season=None, episode=None):
     return None
 
 
+def described(li, info, plot=''):
+    """Genres, rating and cast on a list item. Returns the description with, above it, where the title is: every skin shows that text."""
+    tag = li.getVideoInfoTag()
+    if info.get('genres'):
+        tag.setGenres(info['genres'])
+    if info.get('rating'):
+        tag.setRating(float(info['rating']), 0, 'themoviedb', True)
+    if info.get('cast'):
+        tag.setCast([xbmc.Actor(p['name'], p.get('role') or '', n, p.get('photo') or '') for n, p in enumerate(info['cast'])])
+    where = info.get('sources') or []
+    return '\n'.join(x for x in ('[B]%s[/B]' % tr(30042, ', '.join(where)) if where else '', plot or '') if x)
+
+
 def clock(ms):
     s = int(ms // 1000)
     return '%d:%02d:%02d' % (s // 3600, s % 3600 // 60, s % 60) if s >= 3600 else '%d:%02d' % (s // 60, s % 60)

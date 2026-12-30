@@ -474,7 +474,8 @@
     h('span', { class: 'bar' }, pct ? h('i', { class: st.status === 'seen' ? 'seen' : 'partial', style: `width:${pct}%` }) : null),
     h('span', { class: 't' }, item.title),
     h('span', { class: 'm' }, h('span', {}, item.year || t('Unknown')), h('span', {}, TYPE_LABEL[item.type])),
-    item.fresh ? h('span', { class: 'm' }, freshText(item.fresh)) : null);
+    item.fresh ? h('span', { class: 'm' }, freshText(item.fresh)) : null,
+    item.role ? h('span', { class: 'm' }, item.role) : null); // on the page of an actor
     CARD_ITEMS.set(btn, item);
     return btn;
   }
@@ -941,7 +942,7 @@
       });
     }
 
-    if (S.view === 'discover' && !S.q && !S.colId) {
+    if (S.view === 'discover' && !S.q && !S.colId && !S.personId) {
       const lang = langKey(item);
       if (/^[a-z]{2}$/.test(lang || '') && lang !== 'en' && lang !== i18n.lang) { // hiding your own language or English: only under Settings
         const words = { language: langName(lang) };
@@ -1127,12 +1128,13 @@
       more.disabled = true;
       if (!page) msg.textContent = t('Loading…');
       try {
-        const r = await fetchPage(page);
+        const first = !page;
+        let r = await fetchPage(page);
+        // A page of which everything is left out (watched, hidden) while there is more: go on by itself, otherwise it looks like the end.
+        for (let n = 0; !r.items.length && r.hasMore && n < 5; n++) r = await fetchPage(++page);
         msg.textContent = '';
-        if (!page) {
-          if (onTotal) onTotal(r.total ?? r.items.length);
-          if (!r.items.length) wrap.replaceChildren(emptyNode);
-        }
+        if (first && onTotal) onTotal(r.total ?? r.items.length);
+        if (!grid.childElementCount) wrap.replaceChildren(...(r.items.length ? [grid, msg] : [emptyNode]), more);
         page++;
         append(grid, r.items.map((it) => makeCard(it)));
         more.hidden = !r.hasMore;
@@ -1273,13 +1275,23 @@
     let shown = '';
     const textOf = (g) => g.options.find(([v]) => v === g.value)?.[1] || '';
     const active = () => groups().filter((g) => !g.pill && g.value !== g.standard);
+    // A long row of choices starts with the first ones, and the one you chose.
+    const unfolded = new Set();
+    const folded = (g) => (!g.fold || unfolded.has(g.label) || g.options.length <= g.fold + 2 ? g.options : g.options.filter(([v], i) => i < g.fold || v === g.value));
     const change = (g, v) => { g.set(v); draw(); sheet?.redraw(); };
     const open = () => {
       sheet = openSheet({
         title: t('Filter'),
         draw: (close) => [
           groups().map((g) => h('div', { class: 'fgroup' }, h('p', {}, g.label), h('div', { class: 'fopts', role: 'group', 'aria-label': g.label },
-            g.options.map(([v, text, logo]) => h('button', { class: 'chip', type: 'button', 'data-k': `${g.label}:${v}`, 'aria-pressed': String(v === g.value), onclick: () => change(g, v) }, logo || null, text))))),
+            folded(g).map(([v, text, logo]) => h('button', { class: 'chip', type: 'button', 'data-k': `${g.label}:${v}`, 'aria-pressed': String(v === g.value), onclick: () => change(g, v) }, logo || null, text)),
+            folded(g).length < g.options.length ? h('button', { class: 'chip', type: 'button', 'data-k': `${g.label}:more`, onclick: (e) => {
+              const row2 = e.currentTarget.parentElement.getAttribute('aria-label');
+              const at = folded(g).length;
+              unfolded.add(g.label);
+              sheet.redraw();
+              [...document.querySelectorAll('#dlg .fopts')].find((x) => x.getAttribute('aria-label') === row2)?.children[at - 1]?.focus();
+            } }, t('Show all {n}', { n: g.options.length - 1 })) : null))),
           note ? h('p', { class: 'note' }, note) : null,
           h('div', { class: 'dlgbtns' },
             h('button', { class: 'btn', type: 'button', 'data-k': 'clear', disabled: !active().length, onclick: () => { for (const g of active()) g.set(g.standard); draw(); sheet.redraw(); } }, t('Clear filters')),
@@ -1330,8 +1342,48 @@
     h('span', { class: 'qthumb' }, thumbEl(imgUrl(c.poster, 'w92'))),
     h('span', {}, h('b', {}, c.name), h('small', {}, t('Film collection'))), icon('chevron', 16));
 
+  // An actor in the search results: photo, name and what they are known for.
+  const personLink = (p) => h('a', { class: 'colcard', href: `#discover/person/${p.id}` },
+    h('span', { class: 'qthumb' }, thumbEl(imgUrl(p.photo, 'w185'))),
+    h('span', {}, h('b', {}, p.name), h('small', {}, p.known_for.join(', ') || t('Actor'))), icon('chevron', 16));
+
   const inHouse = (s) => s.in_plex || s.in_jellyfin || s.in_kodi || s.in_files;
   const seenOf = (parts) => t('{done} of {total} watched', { done: parts.filter((p) => p.state.status === 'seen').length, total: parts.length });
+
+  // An actor: every film and series with them, with the role. Everything is already there, so the filters work without asking the server.
+  function personView(id) {
+    const root = h('section', { class: 'colview' });
+    const back = h('a', { class: 'back', href: '#discover' }, t('← Discover'));
+    fill(root, back, h('p', { class: 'note' }, t('Loading…')));
+    const f = { type: '', sort: '', seen: '' };
+    const day = (d) => new Date(`${d}T12:00:00`).toLocaleDateString(i18n.locale, { day: 'numeric', month: 'long', year: 'numeric' });
+    api(`/api/person/${id}`).then((p) => {
+      const results = h('div');
+      const draw = () => {
+        const list = p.items.filter((x) => (!f.type || x.type === f.type) && (!f.seen || (f.seen === 'yes') === (x.state.status === 'seen')));
+        if (f.sort === 'new') list.sort((a, b) => String(b.date || '9999').localeCompare(String(a.date || '9999')));
+        if (f.sort === 'old') list.sort((a, b) => String(a.date || '9999').localeCompare(String(b.date || '9999')));
+        if (f.sort === 'rating') list.sort((a, b) => (b.rating || 0) - (a.rating || 0));
+        bar.setCount(tn(list.length, '{n} title', '{n} titles'));
+        fill(results, pagedGrid(async (i) => ({ items: list.slice(i * 48, (i + 1) * 48), hasMore: list.length > (i + 1) * 48 }), empty(t('Nothing found'), t('Choose another filter.'))));
+      };
+      const set = (key) => (v) => { f[key] = v; draw(); };
+      const bar = filterBar({
+        groups: () => [
+          { label: t('Type'), options: [['', t('All')], ['movie', t('Movies')], ['tv', t('Series')]], value: f.type, standard: '', set: set('type') },
+          { label: t('Status'), options: [['', t('All')], ['no', t('Still to watch')], ['yes', t('Watched')]], value: f.seen, standard: '', set: set('seen') },
+          { label: t('Order'), options: [['', t('Best known')], ['new', t('Newest first')], ['old', t('Oldest first')], ['rating', t('Rating')]], value: f.sort, standard: '', set: set('sort'), pill: true },
+        ],
+      });
+      const born = p.birthday ? [t('Born on {date}', { date: day(p.birthday) }), p.birthplace, p.deathday ? t('died on {date}', { date: day(p.deathday) }) : null].filter(Boolean).join(', ') : null;
+      fill(root, back,
+        h('div', { class: 'phead' }, p.photo ? img({ class: 'cphoto', src: imgUrl(p.photo, 'w185'), alt: '' }, () => h('span', { class: 'cphoto ph' }, p.name.slice(0, 1))) : h('span', { class: 'cphoto ph' }, p.name.slice(0, 1)),
+          h('div', {}, h('h1', { class: 'h' }, p.name), h('p', { class: 'colsum' }, seenOf(p.items)), born ? h('p', { class: 'colsum' }, born) : null)),
+        bar.el, results);
+      draw();
+    }, (e) => fill(root, back, empty(t('Loading failed'), e.message)));
+    return root;
+  }
 
   // All films of one collection (James Bond), in the order in which they came out.
   function collectionView(id) {
@@ -1385,17 +1437,22 @@
 
   function discoverView() {
     if (S.colId) return collectionView(S.colId);
+    if (S.personId) return personView(S.personId);
     const root = h('section');
     if (S.q) {
       const cols = h('div', { class: 'colcards' });
+      const none = empty(t('Nothing found'), t('Try another spelling or the original title.'));
       root.append(h('h1', { class: 'h' }, t('Results for “{q}”', { q: S.q })));
       root.append(cols, pagedGrid(
         async (i) => {
           const r = await api(`/api/search?q=${encodeURIComponent(S.q)}&page=${i + 1}`);
-          if (!i) fill(cols, (r.collections || []).map(collectionLink));
+          if (!i) {
+            fill(cols, (r.people || []).map(personLink), (r.collections || []).map(collectionLink));
+            if (r.people?.length) fill(none, h('p', {}, t('No movie or series with this name. Choose an actor above.')));
+          }
           return { items: r.results, hasMore: r.page < r.total_pages };
         },
-        empty(t('Nothing found'), t('Try another spelling or the original title.')),
+        none,
       ));
       return root;
     }
@@ -1415,7 +1472,7 @@
       extra: choose,
       groups: () => [
         { label: t('Show'), options: kinds, value: S.kind, standard: 'trending', set: pick('kind'), pill: true },
-        ...(S.kind === 'new' ? [{ label: t('Streaming service'), options: [['', t('All services')], ...(S.services || []).map((x) => [x.key, x.name, serviceLogo(x)])], value: S.service, standard: '', set: pick('service') }] : []),
+        ...(S.kind === 'new' ? [{ label: t('Streaming service'), fold: 13, options: [['', t('Well-known services')], ...(S.services || []).map((x) => [x.key, x.name, serviceLogo(x)])], value: S.service, standard: '', set: pick('service') }] : []),
       ],
     });
     root.append(bar.el);
@@ -1431,15 +1488,18 @@
     }
     // The server skips watched, requested and hidden titles and says at which TMDB page it continues next time.
     let cursor = 1;
+    const have = new Set(); // what is popular moves while you look: the same title can come by on the next page
     root.append(pagedGrid(
       async () => {
         const r = await api(`/api/discover?kind=${S.kind}&page=${cursor}${S.kind === 'new' ? `&service=${encodeURIComponent(S.service)}` : ''}`);
-        if (S.kind === 'new') {
-          hint.textContent = r.exact ? t('What the services added last, also new seasons.')
+        if (S.kind === 'new' && cursor === 1) {
+          hint.textContent = r.exact ? t('First what the services added last, also new seasons. After that the newest titles that they have.')
             : t('The newest titles that these services have, by the date they came out. With a key for Streaming links (Settings, Connections) you see what was really added.');
         }
         cursor = r.next ?? cursor + 1;
-        return { items: r.results, hasMore: !!r.more };
+        const items = r.results.filter((x) => !have.has(`${x.type}:${x.tmdb_id}`));
+        for (const x of items) have.add(`${x.type}:${x.tmdb_id}`);
+        return { items, hasMore: !!r.more };
       },
       empty(t('Nothing new to see'), t('What is already handled is left out by {app}: what is in your library, with Radarr or Sonarr, on your watchlist or in a list of your own, and what you watched, started or hid (you can find those under Personal). Search for a title to find something anyway. If this stays empty, check your TMDB key under Settings, Connections.')),
       null,
@@ -4636,7 +4696,7 @@
   }
 
   // The address of the current view, also when a list of your own is open.
-  const viewHash = () => (S.view === 'discover' && S.colId ? `discover/collection/${S.colId}` : S.view === 'lists' && S.listId ? `lists/${S.listId}` : S.view === 'settings' && S.sub ? `settings/${S.sub}` : S.view === 'mine' ? `mine/${S.mine}` : S.view);
+  const viewHash = () => (S.view === 'discover' && S.colId ? `discover/collection/${S.colId}` : S.view === 'discover' && S.personId ? `discover/person/${S.personId}` : S.view === 'lists' && S.listId ? `lists/${S.listId}` : S.view === 'settings' && S.sub ? `settings/${S.sub}` : S.view === 'mine' ? `mine/${S.mine}` : S.view);
 
   function navigateToTitle(type, id) {
     T.pushed = true;
@@ -4974,15 +5034,18 @@
   //    Connections, Kodi)
   //    to the Kodi that is set up there. It plays on that Kodi, with your watch position, and it goes through your server at home.
   //  - On this device (where = 'here'): the video opens in a player on the device itself, such as Kodi or VLC on this phone or TV.
+  //  - Both next to each other (where = 'both'): a Kodi, and VLC on the device itself.
   function playGroup(where, kodiId, ...buttons) {
     const list = buttons.flat().filter(Boolean);
     if (!list.length) return null;
-    const caption = where === 'tv'
+    const caption = where === 'both'
+      ? (kodiOnThisTv(kodiId) ? t('On this TV, in Kodi or VLC') : manyKodis() ? t('On a Kodi, or in VLC on this device') : t('On the TV with Kodi, or in VLC on this device'))
+      : where === 'tv'
       ? (kodiOnThisTv(kodiId) ? t('On this TV (Kodi via the web connection)')
         : manyKodis() ? (kodiId ? t('On {name} (Kodi, via the web connection)', { name: kodiLabel(kodiId) }) : t('On a Kodi (via the web connection)'))
           : t('On the TV (Kodi central, via the web connection)'))
       : t('On this device (in Kodi, VLC or another player)');
-    return h('div', { class: `kgroup ${where}`, role: 'group', 'aria-label': caption },
+    return h('div', { class: `kgroup ${where === 'both' ? 'tv' : where}`, role: 'group', 'aria-label': caption },
       h('span', { class: 'kgl' }, caption),
       h('div', { class: 'kgb' }, list));
   }
@@ -5120,6 +5183,10 @@
     return sourceRow('Jellyfin', hint || null, play, sourceLink('Jellyfin Web', j.web_url, APP || play ? 'btn' : 'btn primary'), open);
   }
 
+  // The logo in the button of a player: the one you chose yourself (Kodi), otherwise the one of its own website, otherwise the first letter.
+  const playerLogo = (name) => (name === 'Kodi' && brandLogo('kodi', 20)) || serviceLogo({ name, logo_url: S.cfg.player_logos?.[name.toLowerCase()] });
+  const bare = (logo) => (logo.tagName === 'IMG' ? '' : ' nologo'); // a letter needs a little more room
+
   // Kodi is controlled from the server: the app tells Kodi what to play. One row per Kodi that is set up (id = 'kodi', 'kodi2', ...).
   function kodiRow(x, id) {
     const k = x[id];
@@ -5135,10 +5202,10 @@
     const hint = k.resumes
       ? null
       : k.owner ? t("Kodi's watch position is {owner}'s. Here you start from the beginning.", { owner: k.owner }) : t('Under Users, choose whose watch status comes from Kodi, to keep your place.');
-    // The same shape as the streaming services: logo (if you chose one), name and what happens.
-    const logo = brandLogo('kodi', 20);
-    const play = h('button', { class: `svc svcbtn has${logo ? '' : ' nologo'}`, type: 'button', title: here ? t('Play on Kodi on this TV, via the web connection') : multi ? t('Play on {name}, via the web connection of that Kodi', { name }) : t('Play on the TV, in the Kodi that is set up centrally (via the web connection)') },
-      logo || h('span', { class: 'svcph', 'aria-hidden': 'true' }, 'K'),
+    // The same shape as the streaming services: logo, name and what happens.
+    const logo = playerLogo('Kodi');
+    const play = h('button', { class: `svc svcbtn has${bare(logo)}`, type: 'button', title: here ? t('Play on Kodi on this TV, via the web connection') : multi ? t('Play on {name}, via the web connection of that Kodi', { name }) : t('Play on the TV, in the Kodi that is set up centrally (via the web connection)') },
+      logo,
       h('span', {}, k.error ? t('Start Kodi and play') : multi ? t('Play on {name}', { name }) : t('Play on the TV')),
       !k.error && k.resumes && k.position_ms > 0 ? h('small', {}, t('resume at {v1}', { v1: hms(k.position_ms) })) : null);
     play.addEventListener('click', async () => {
@@ -5205,8 +5272,9 @@
       // One button per Kodi (with one Kodi it is just "Play on the TV").
       for (const kd of p.kodis || []) {
         const multi = manyKodis();
-        const play = h('button', { class: 'svc svcbtn has nologo', type: 'button', title: kodiOnThisTv(kd.id) ? t('Play on Kodi on this TV, via the web connection') : multi ? t('Play on {name}, via the web connection of that Kodi', { name: kd.name }) : t('Play on the TV, in the Kodi that is set up centrally (via the web connection)') },
-          h('span', { class: 'svcph', 'aria-hidden': 'true' }, 'K'), h('span', {}, multi ? t('Play on {name}', { name: kd.name }) : t('Play on the TV')));
+        const logo = playerLogo('Kodi');
+        const play = h('button', { class: `svc svcbtn has${bare(logo)}`, type: 'button', title: kodiOnThisTv(kd.id) ? t('Play on Kodi on this TV, via the web connection') : multi ? t('Play on {name}, via the web connection of that Kodi', { name: kd.name }) : t('Play on the TV, in the Kodi that is set up centrally (via the web connection)') },
+          logo, h('span', {}, multi ? t('Play on {name}', { name: kd.name }) : t('Play on the TV')));
         play.addEventListener('click', async () => {
           play.disabled = true;
           try {
@@ -5241,17 +5309,26 @@
       } }, t('Play on this device')));
       else here.push(h('a', { class: 'btn', href: absolute, target: '_blank', rel: 'noopener noreferrer', onclick: noteWatch, title: t('Open the stream on this device or in a player you have there') }, t('Open stream here')));
       // VLC tells the app where it stopped, so afterwards nothing needs to be asked. It also starts where you left off.
-      if (vlcOk()) here.push(h('button', { class: 'btn', type: 'button', title: t('Play in VLC on this device. {app} then knows where you stopped.'), onclick: () => playInVlc(x, absolute, watchBody, p.resume_ms, o.watch) }, t('Play in VLC')));
+      // With a Kodi it is next to "Play on the TV": those are the two that start at once, without choosing a player first.
+      const beside = vlcOk() && buttons.length > 0;
+      if (vlcOk()) {
+        const logo = beside ? playerLogo('VLC') : null;
+        (beside ? buttons : here).push(h('button', {
+          class: logo ? `svc svcbtn${bare(logo)}` : 'btn', type: 'button', title: t('Play in VLC on this device. {app} then knows where you stopped.'),
+          onclick: () => playInVlc(x, absolute, watchBody, p.resume_ms, o.watch),
+        }, logo, h('span', {}, t('Play in VLC'))));
+      }
       // An iPhone or iPad cannot play every format in the browser (no MKV): there VLC and Infuse take over.
       if (!APP && window.Players?.isIos()) {
         for (const p of window.Players.links(absolute)) {
           here.push(h('a', { class: 'btn', href: p.href, onclick: noteWatch, title: t('Opens the stream in {name}. You need that app on your iPhone or iPad.', { name: p.name }) }, t('Open in {name}', { name: p.name })));
         }
       }
-      return sourceRow(o.name, hint, playGroup('tv', manyKodis() ? null : (p.kodis || [])[0]?.id, ...buttons), playGroup('here', null, ...here));
+      return sourceRow(o.name, hint, playGroup(beside ? 'both' : 'tv', manyKodis() ? null : (p.kodis || [])[0]?.id, ...buttons), playGroup('here', null, ...here));
     });
   }
 
+  const OPEN_REGIONS = new Set(); // which other countries are open: the panel is drawn again with every source that answers
   function streamingRows(x) {
     return x.streaming.map((reg) => {
       const items = reg.items.map((it) => ({
@@ -5295,10 +5372,14 @@
         }, ...chip.childNodes, h('small', {}, how));
         return b;
       });
-      return h('div', { class: 'region' },
-        h('h4', {}, regionName(reg.region), sourceLink(t('All options'), reg.link, 'lnk')),
-        otherKind(reg.other),
-        h('div', { class: 'svcs' }, chips));
+      const all = sourceLink(t('All options'), reg.link, 'lnk');
+      const rest = [otherKind(reg.other), h('div', { class: 'svcs' }, chips)];
+      // Your own country (the first one) is what you want to see. The others are one line, until you open them.
+      if (reg.region === (S.cfg.regions || [])[0]) return h('div', { class: 'region' }, h('h4', {}, regionName(reg.region), all), rest);
+      const box = h('details', { class: 'region fold', open: OPEN_REGIONS.has(reg.region) },
+        h('summary', {}, h('b', {}, regionName(reg.region)), h('small', {}, tn(items.length, '{n} service', '{n} services'))), rest, all);
+      box.addEventListener('toggle', () => { if (box.open) OPEN_REGIONS.add(reg.region); else OPEN_REGIONS.delete(reg.region); });
+      return box;
     });
   }
 
@@ -5571,7 +5652,7 @@
     if (!d.cast?.length) return null;
     return h('section', { class: 'cast', 'aria-label': t('Cast') },
       h('h3', {}, t('Cast')),
-      h('div', { class: 'castrow' }, d.cast.map((c) => h('div', { class: 'cm' },
+      h('div', { class: 'castrow' }, d.cast.map((c) => h('a', { class: 'cm', href: `#discover/person/${c.id}`, title: t('Everything with {name}', { name: c.name }) },
         c.photo
           ? img({ class: 'cphoto', src: imgUrl(c.photo, 'w185'), alt: '', loading: 'lazy', decoding: 'async' }, () => h('span', { class: 'cphoto ph' }, c.name.slice(0, 1)))
           : h('span', { class: 'cphoto ph' }, c.name.slice(0, 1)),
@@ -6144,6 +6225,8 @@
     if (v === 'lists' && /^\d+$/.test(parts[0] || '')) listId = Number(parts.shift());
     let colId = null;
     if (v === 'discover' && parts[0] === 'collection' && /^\d+$/.test(parts[1] || '')) colId = Number(parts.splice(0, 2)[1]);
+    let personId = null;
+    if (v === 'discover' && parts[0] === 'person' && /^\d+$/.test(parts[1] || '')) personId = Number(parts.splice(0, 2)[1]);
     let sub = '';
     const legacyId = LEGACY_IDS[v]?.[parts[0]];
     if (legacyId) { // a Dutch address from version 3.9.0 or earlier (the list Requested was already called that since 3.8.0)
@@ -6159,11 +6242,12 @@
       sub = S.mine;
     }
     const [type, id] = parts;
-    const key = `${v}:${colId ?? ''}:${listId ?? ''}:${sub}:${v === 'mine' ? S.seenMode : ''}`;
+    const key = `${v}:${colId ?? ''}:${personId ?? ''}:${listId ?? ''}:${sub}:${v === 'mine' ? S.seenMode : ''}`;
     if (key !== shownView) {
       S.view = v;
       S.listId = listId;
       S.colId = colId;
+      S.personId = personId;
       S.sub = v === 'settings' ? sub : '';
       shownView = key;
       renderView();
@@ -6551,7 +6635,7 @@
       if (!open && (input.value || S.q)) { // closing the field also wipes the search
         input.value = '';
         S.q = '';
-        if (S.view === 'discover' && !S.colId) renderView();
+        if (S.view === 'discover' && !S.colId && !S.personId) renderView();
       }
       setOpen(open);
     });
@@ -6625,7 +6709,7 @@
       clearTimeout(timer);
       timer = setTimeout(() => {
         S.q = input.value.trim();
-        if (S.view !== 'discover' || S.colId) location.hash = 'discover';
+        if (S.view !== 'discover' || S.colId || S.personId) location.hash = 'discover';
         else renderView();
       }, 350);
     });
@@ -6633,7 +6717,7 @@
       e.preventDefault();
       clearTimeout(timer);
       S.q = input.value.trim();
-      if (S.view !== 'discover' || S.colId) location.hash = 'discover';
+      if (S.view !== 'discover' || S.colId || S.personId) location.hash = 'discover';
       else renderView();
       input.blur();
     });

@@ -319,6 +319,32 @@ export function createTmdb({ cfg, db }) {
       const r = await api('/search/collection', { query, include_adult: 'false' }, D);
       return (r?.results || []).filter((c) => c.id && c.name).slice(0, 6).map((c) => ({ id: c.id, name: c.name, poster: c.poster_path || null }));
     },
+    // Actors by name, with what they are best known for (so that you can tell two with the same name apart).
+    async searchPeople(query) {
+      const r = await api('/search/person', { query, include_adult: 'false' }, D);
+      return (r?.results || []).filter((p) => p.id && p.name && p.known_for_department === 'Acting').slice(0, 6)
+        .map((p) => ({ id: p.id, name: p.name, photo: p.profile_path || null, known_for: (p.known_for || []).map((x) => x.title || x.name).filter(Boolean).slice(0, 3) }));
+    },
+    // An actor and every film and series with them, the best known first. Talk shows, news and other appearances as themselves are left out.
+    async person(id) {
+      const p = await api(`/person/${id}`, { append_to_response: 'combined_credits' }, D);
+      const roles = new Map();
+      for (const c of p.combined_credits?.cast || []) {
+        const x = normalize(c);
+        if (!x || c.adult || (c.genre_ids || []).some((g) => g === 10763 || g === 10767) || /^(?:self|himself|herself|themselves)\b/i.test(c.character || '')) continue;
+        const key = `${x.type}:${x.tmdb_id}`;
+        const old = roles.get(key);
+        if (old) { // two roles in the same title
+          if (c.character && !old.role.includes(c.character)) old.role = old.role ? `${old.role} / ${c.character}` : c.character;
+          continue;
+        }
+        // A guest in one or two episodes of a famous series is not what somebody is known for.
+        const guest = x.type === 'tv' && c.episode_count > 0 && c.episode_count < 3;
+        roles.set(key, { ...x, role: c.character || '', date: c.release_date || c.first_air_date || null, known: (c.vote_count || 0) * (guest ? 0.05 : 1) });
+      }
+      const items = [...roles.values()].sort((a, b) => b.known - a.known).map(({ known, ...x }) => x);
+      return { id: p.id ?? id, name: p.name || '', photo: p.profile_path || null, birthday: p.birthday || null, deathday: p.deathday || null, birthplace: p.place_of_birth || null, items };
+    },
     async collection(id) {
       const c = await api(`/collection/${id}`, {}, D);
       // In the order in which they came out; what has no date yet comes last.
@@ -337,6 +363,11 @@ export function createTmdb({ cfg, db }) {
       const r = await api(`/watch/providers/${kind}`, { watch_region: region }, 7 * D);
       return (r?.results || []).filter((p) => p.provider_id && p.provider_name)
         .map((p) => ({ id: p.provider_id, name: p.provider_name, logo: p.logo_path || null, priority: p.display_priorities?.[region] ?? p.display_priority ?? 999 }));
+    },
+    // How many films or series a service has here without paying per title. A shop has none.
+    async countAt(kind, region, id) {
+      const r = await api(`/discover/${kind}`, { with_watch_providers: id, watch_region: region, with_watch_monetization_types: 'flatrate|free|ads' }, 7 * D);
+      return r?.total_results ?? (r?.results || []).length;
     },
     // The newest titles that these services have in this country, by the date they came out. date = that date.
     async newestAt(kind, region, ids, page) {

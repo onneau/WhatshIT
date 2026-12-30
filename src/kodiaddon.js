@@ -9,7 +9,7 @@ import { createPairing } from './pairing.js';
 import { zip } from './zip.js';
 import { t } from './i18n.js';
 import { KODI_IDS } from './kodi-ids.js';
-import { kodiOn } from './config.js';
+import { kodiOn, REGIONS } from './config.js';
 
 // The add-on for Kodi (the files are in src/kodi-addon): your lists in Kodi, and what you watch there goes straight to your account.
 //
@@ -49,6 +49,7 @@ export function createKodiAddon({ db, auth, users, cfg, brand, tmdb, queries, li
     const fill = (s, esc = (x) => x) => s.replaceAll('{{id}}', id).replaceAll('{{app}}', esc(brand.name));
     const files = walk(DIR).sort().map((f) => {
       const rel = path.relative(DIR, f).split(path.sep).join('/');
+      if (/\.png$/.test(rel)) return [`${id}/${rel}`, fs.readFileSync(f)];
       return [`${id}/${rel}`, fill(fs.readFileSync(f, 'utf8'), rel.endsWith('.xml') ? xml : undefined)];
     });
     files.push([`${id}/resources/server.json`, JSON.stringify({ app: brand.name, url: origin })]);
@@ -83,7 +84,26 @@ export function createKodiAddon({ db, auth, users, cfg, brand, tmdb, queries, li
   /* ---- what the add-on shows ---- */
 
   const image = (p, size) => (p ? `${cfg.tmdb.images}/${size}${p}` : null);
-  const card = (i) => ({
+  const titleRow = db.prepare('SELECT original_title, overview, backdrop, runtime, genres FROM titles WHERE type = ? AND tmdb_id = ?');
+  const streamRows = db.prepare(`SELECT DISTINCT name FROM providers WHERE type = ? AND tmdb_id = ? AND region = ? AND kind IN ('flatrate', 'free', 'ads') ORDER BY priority, name`);
+  const people = (cast) => (cast || []).map((c) => ({ name: c.name, role: c.character, photo: image(c.photo, 'w185') }));
+  // Where a title is, in the order in which Kodi would play it: at home, IPTV, and then the streaming services (that open on another device).
+  function places(user, i, d) {
+    const s = i.state || {};
+    return [
+      s.in_kodi && t('Library of Kodi'), s.in_files && t('File server'), ...sources.iptvNames(user, i.type, i.tmdb_id, d),
+      s.in_plex && 'Plex', s.in_jellyfin && 'Jellyfin', ...streamRows.all(i.type, i.tmdb_id, REGIONS[0] || '').slice(0, 4).map((r) => r.name),
+    ].filter(Boolean);
+  }
+  const genresOf = (v) => { try { return JSON.parse(v || '[]'); } catch { return []; } };
+  const card = (user) => (i) => {
+    const d = titleRow.get(i.type, i.tmdb_id) || {};
+    return {
+      ...base(i), plot: d.overview || '', genres: genresOf(d.genres), minutes: d.runtime || 0, fanart: image(d.backdrop, 'w1280'),
+      sources: places(user, i, { title: i.title, original_title: d.original_title, year: i.year }),
+    };
+  };
+  const base = (i) => ({
     type: i.type, id: i.tmdb_id, title: i.title, year: i.year || null, poster: image(i.poster, 'w500'), rating: i.rating || null,
     watched: i.state?.status === 'seen', position_ms: i.type === 'movie' ? i.state?.resume?.position_ms || 0 : 0, duration_ms: i.state?.resume?.duration_ms || 0,
   });
@@ -143,7 +163,7 @@ export function createKodiAddon({ db, auth, users, cfg, brand, tmdb, queries, li
 
     home(req) {
       const user = who(req);
-      return { name: user.name, version, lists: lists.all(user.id).map((l) => ({ id: l.id, name: l.name })) };
+      return { name: user.name, version, lists: lists.all(user.id).map((l) => ({ id: l.id, name: l.name, count: l.count, shared: l.shared_count > 0 || l.role !== 'owner' })) };
     },
 
     async items(req, query) {
@@ -160,7 +180,7 @@ export function createKodiAddon({ db, auth, users, cfg, brand, tmdb, queries, li
         if (!offset) await invites.freshen(lid);
         r = queries.listLibrary({ ...page, listId: lid });
       }
-      return { items: r.items.map(card), total: r.total, offset };
+      return { items: r.items.map(card(user)), total: r.total, offset };
     },
 
     async show(req, tid) {
@@ -169,8 +189,10 @@ export function createKodiAddon({ db, auth, users, cfg, brand, tmdb, queries, li
       const d = await tmdb.details('tv', sid);
       const seen = queries.seasonProgress(user.id, sid);
       const next = await sources.nextEpisode(user, sid);
+      const [item] = queries.decorate(user.id, [{ type: 'tv', tmdb_id: sid }]);
       return {
-        title: d.title, overview: d.overview || '', poster: image(d.poster, 'w500'), fanart: image(d.backdrop, 'w1280'),
+        title: d.title, year: d.year || null, overview: d.overview || '', poster: image(d.poster, 'w500'), fanart: image(d.backdrop, 'w1280'),
+        genres: d.genres, rating: d.rating || null, cast: people(d.cast), sources: places(user, item, d),
         next: next && { season: next.season, episode: next.episode },
         seasons: d.seasons.filter((s) => s.number > 0).map((s) => ({ season: s.number, name: s.name || null, episodes: s.episode_count || 0, watched: seen.get(s.number) || 0 })),
       };
@@ -184,9 +206,10 @@ export function createKodiAddon({ db, auth, users, cfg, brand, tmdb, queries, li
       const partial = queries.progressEpisodes(user.id, sid, Number(n));
       const today = new Date(now()).toISOString().slice(0, 10);
       return {
-        title: d.title, poster: image(d.poster, 'w500'), fanart: image(d.backdrop, 'w1280'),
+        title: d.title, genres: d.genres, cast: people(d.cast), poster: image(d.poster, 'w500'), fanart: image(d.backdrop, 'w1280'),
+        sources: places(user, queries.decorate(user.id, [{ type: 'tv', tmdb_id: sid }])[0], d),
         episodes: eps.filter((e) => e.air_date && e.air_date <= today).map((e) => ({
-          episode: e.episode_number, title: e.name || '', overview: e.overview || '', aired: e.air_date, minutes: e.runtime || 0,
+          episode: e.episode_number, title: e.name || '', overview: e.overview || '', still: image(e.still_path, 'w500'), rating: e.vote_average ? Math.round(e.vote_average * 10) / 10 : null, aired: e.air_date, minutes: e.runtime || 0,
           watched: seen.has(e.episode_number), position_ms: partial.get(e.episode_number)?.position_ms || 0, duration_ms: partial.get(e.episode_number)?.duration_ms || 0,
         })),
       };
@@ -199,7 +222,8 @@ export function createKodiAddon({ db, auth, users, cfg, brand, tmdb, queries, li
       const r = titleRef(query.get('type'), query.get('id'));
       const ep = target(r.type, { season: query.get('season'), episode: query.get('episode') });
       const found = await sources.forAddon(user, r.type, r.id, ep);
-      return { ...found, poster: image(found.poster, 'w500'), ...position(user, r, ep) };
+      const { backdrop, cast, ...rest } = found;
+      return { ...rest, poster: image(found.poster, 'w500'), fanart: image(backdrop, 'w1280'), cast: people(cast), ...position(user, r, ep) };
     },
 
     // The address of one of those files or streams. takeover: stop the IPTV stream that is playing elsewhere.
