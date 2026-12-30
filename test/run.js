@@ -40,6 +40,9 @@ const freePort = () =>
   });
 
 const apps = [];
+// A text as it is, to put in a regular expression.
+const reText = (x) => x.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&');
+
 async function startApp(env, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-test-'))) {
   const port = await freePort();
   const log = [];
@@ -3736,7 +3739,12 @@ try {
       assert.equal(r.data.label, 'The Matrix');
       assert.equal(K.opens.length, 1);
       const file = K.opens[0].item.file;
-      assert.match(file, new RegExp(`^${b.base.replace(/[.]/g, '\\.')}/iptv/0/movie/501\\.mkv\\?e=\\d{10}&t=[0-9a-f]{32}$`));
+      assert.match(file, new RegExp(`^${reText(b.base)}/iptv/0/movie/501\\.mkv\\?e=\\d{10}&t=[0-9a-f]{32}$`));
+      { // Whoever knows everything about the provider still cannot make the signature: a random key of this server is in it.
+        const [, exp, sig] = /\?e=(\d+)&t=(\w+)$/.exec(file);
+        const guess = (version) => crypto.createHmac('sha256', crypto.createHash('sha256').update([`${brand.slug}-iptv-${version}`, 0, mocks.urls.iptv, KEYS.iptvUser, KEYS.iptvPassword, ''].join('\0')).digest()).update(`0/movie/501.mkv\0${exp}`).digest('hex').slice(0, 32);
+        assert.ok(![2, 3].some((v) => guess(v) === sig), 'the signature cannot be calculated from the login alone');
+      }
       assert.ok(!file.includes(KEYS.iptvPassword) && !file.includes(KEYS.iptvUser) && !file.includes(mocks.urls.iptv), "Kodi does not get to see the provider's login");
       assert.deepEqual(Object.keys(K.opens[0]), ['item'], 'a stream does not need a resume point from Kodi');
       const got = await fetch(file); // this is what Kodi does now
@@ -4175,7 +4183,7 @@ try {
       assert.ok(after.some((l) => l.url === 'https://example.org/annas-own'), "a removed user's link stays");
 
       // Nothing of the addresses in the log.
-      assert.ok(!b.log.join('').includes('de-nieuwe-wildernis') && !b.log.join('').includes('example.org'), 'the addresses are not in the log');
+      assert.ok(!b.log.join('').includes('de-nieuwe-wildernis') && !/annas-own|\/\/example/.test(b.log.join('')), 'the addresses are not in the log');
     } finally {
       await b.stop();
     }
@@ -4569,7 +4577,7 @@ try {
       assert.equal(p.status, 200, JSON.stringify(p.data));
       assert.equal(K.opens.length, 1);
       const file = K.opens[0].item.file;
-      assert.match(file, new RegExp(`^${b.base.replace(/[.]/g, '\\.')}/iptv/${sid}/movie/501\\.mkv\\?e=\\d{10}&t=[0-9a-f]{32}$`));
+      assert.match(file, new RegExp(`^${reText(b.base)}/iptv/${sid}/movie/501\\.mkv\\?e=\\d{10}&t=[0-9a-f]{32}$`));
       none(file + JSON.stringify(p.data), KEYS.iptvPassword2, KEYS.iptvUser2, mocks.urls.iptv);
 
       // The administrator's provider (source 0) is not Anna's, and neither is a source that does not exist.

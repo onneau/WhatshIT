@@ -1,7 +1,7 @@
 import { createActivity } from './activity.js';
 import crypto from 'node:crypto';
 import { httpError, pool } from './http.js';
-import { tx } from './db.js';
+import { signingSecret, tx } from './db.js';
 import { iptvBase } from './config.js';
 import { m3uReader, toRows } from './m3u.js';
 import { normTitle, parseName } from './iptv-name.js';
@@ -192,8 +192,10 @@ export function createIptv({ db, conf, enabled, log }) {
 
   // A player gets /iptv/<source>/<kind>/<number>.<type>?e=<expires>&t=<signature>. The signature depends on the source and on the login
   // details: whoever tries to guess another number does not get through, after another password old addresses stop working, and an address
-  // works for one day at most. A player cannot send a cookie, so the signature is the key.
-  const secretOf = (src) => crypto.createHash('sha256').update([`${brand.slug}-iptv-2`, src.id, src.url, src.user, src.password, src.secret].join('\0')).digest();
+  // works for one day at most. A player cannot send a cookie, so the signature is the key. The random key of this installation goes into it:
+  // without that, whoever has one address could try passwords of the provider against it until the signature fits.
+  const installKey = signingSecret(db);
+  const secretOf = (src) => crypto.createHmac('sha256', installKey).update([`${brand.slug}-iptv-3`, src.id, src.url, src.user, src.password, src.secret].join('\0')).digest();
   const sign = (src, path, exp) => crypto.createHmac('sha256', secretOf(src)).update(`${path}\0${exp}`).digest('hex').slice(0, 32);
   function streamPath(src, kind, id, ext, now = Date.now()) {
     const exp = Math.floor(now / 1000) + STREAM_TTL;

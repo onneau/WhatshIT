@@ -61,8 +61,9 @@ for (const name of ['index.html', 'share.html']) {
   const html = fs.readFileSync(indexFile, 'utf8');
   html.split('\n').forEach((l, n) => {
     for (const m of l.matchAll(/\{\{t:((?:[^{}]|\{\w+\})*)\}\}/g)) used.set(m[1], [...(used.get(m[1]) || []), `public/${name}:${n + 1}`]);
-    const bare = l.replace(/\{\{.*?\}\}/g, '').replace(/<[^>]*>/g, (tag) => (tag.match(/(?:aria-label|title|placeholder|alt)="([^"]*)"/g) || []).join(' '));
-    if (looksDutch(bare.replace(/<!--.*?-->/g, '')) && !/i18n-ignore/.test(l)) raw.push({ where: `public/${name}:${n + 1}`, text: bare.trim().slice(0, 100) });
+    const plain = l.split('<!--').map((x, i) => (i ? x.split('-->').slice(1).join('-->') : x)).join(''); // without comments
+    const bare = plain.replace(/\{\{.*?\}\}/g, '').replace(/<[^>]*>/g, (tag) => (tag.match(/(?:aria-label|title|placeholder|alt)="([^"]*)"/g) || []).join(' '));
+    if (looksDutch(bare) && !/i18n-ignore/.test(l)) raw.push({ where: `public/${name}:${n + 1}`, text: bare.trim().slice(0, 100) });
   });
 }
 

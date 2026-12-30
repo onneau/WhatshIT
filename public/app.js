@@ -3626,7 +3626,8 @@
 
     // append (and not root.append): empty parts are skipped instead of being shown as the text "null".
     root.subnav = nav; // is the second row of tabs under the main tabs (renderView)
-    append(root, [sections[sub]()]);
+    const section = Object.hasOwn(sections, sub) ? sections[sub] : sections.display;
+    append(root, [section()]);
     return root;
   }
 

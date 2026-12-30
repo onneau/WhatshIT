@@ -96,7 +96,7 @@ const want = schema(dbOf(freshDir));
 
 for (const [name, sha] of versions) {
   const code = fs.mkdtempSync(path.join(os.tmpdir(), `upgrade-code-${name}-`));
-  execFileSync('bash', ['-c', `git -C ${repo} archive ${sha} | tar -x -C ${code}`]);
+  execFileSync('tar', ['-x', '-C', code], { input: execFileSync('git', ['-C', repo, 'archive', sha], { maxBuffer: 256 * 1024 * 1024 }) });
   const data = fs.mkdtempSync(path.join(os.tmpdir(), `upgrade-data-${name}-`));
   const old = await run(code, data);
   if (!old.ok) { results.push({ name, error: 'old version does not start:\n' + old.log.slice(-400) }); continue; }

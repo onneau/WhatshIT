@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createActivity } from './activity.js';
-import { tx } from './db.js';
+import { signingSecret, tx } from './db.js';
 import { httpError } from './http.js';
 import { words } from './match.js';
 import { nameAndYear } from './unlinked.js';
@@ -48,10 +48,7 @@ export function createFiles({ db, cfg, log, tmdb, servers, arrs }) {
   const state = { running: false, progress: null, result: null, error: null };
   const track = createActivity();
 
-  // The key for the signed addresses, kept in the database so that an address survives a restart.
-  db.exec('CREATE TABLE IF NOT EXISTS file_secret (id INTEGER PRIMARY KEY CHECK (id = 1), value TEXT NOT NULL)');
-  db.prepare("INSERT OR IGNORE INTO file_secret(id, value) VALUES(1, ?)").run(crypto.randomBytes(32).toString('hex'));
-  const secret = db.prepare("SELECT value FROM file_secret WHERE id = 1").get().value;
+  const secret = signingSecret(db); // for the signed addresses
   const linksOf = db.prepare('SELECT * FROM file_links WHERE type = ? AND tmdb_id = ? ORDER BY path');
   const linkById = db.prepare('SELECT * FROM file_links WHERE id = ?');
   const allLinks = db.prepare(`SELECT k.*, t.title AS tmdb_title, t.year AS tmdb_year FROM file_links k

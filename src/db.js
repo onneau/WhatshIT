@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -542,6 +543,14 @@ export function openDb(dir, opts = {}) {
   // Clean up expired cache rows at startup.
   db.prepare('DELETE FROM cache WHERE expires < ?').run(Date.now() - 7 * 86400e3);
   return db;
+}
+
+// The random key of this installation for signing the addresses that a player gets (a player cannot send a cookie). Made once and kept in
+// the database, so that an address survives a restart.
+export function signingSecret(db) {
+  db.exec('CREATE TABLE IF NOT EXISTS file_secret (id INTEGER PRIMARY KEY CHECK (id = 1), value TEXT NOT NULL)');
+  db.prepare('INSERT OR IGNORE INTO file_secret(id, value) VALUES(1, ?)').run(crypto.randomBytes(32).toString('hex'));
+  return db.prepare('SELECT value FROM file_secret WHERE id = 1').get().value;
 }
 
 // Synchronous transaction. fn must not contain an await.
