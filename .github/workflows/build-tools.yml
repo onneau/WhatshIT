@@ -46,8 +46,9 @@ jobs:
         run: |
           set -euo pipefail
           FILES=$(gh pr diff "$PR" --name-only)
-          if grep -q '^\.github/workflows/' <<<"$FILES"; then
-            echo "::notice::This proposal changes a workflow. GitHub may not merge that by itself: choose Merge in the proposal."
+          # Only the files that hold the versions. Everything else (a workflow too) waits for a person.
+          if [ -z "$FILES" ] || grep -qvE '^(\.github/actions/build-tools/action\.yml|android/build\.gradle\.kts|android/gradlew(\.bat)?|android/gradle/wrapper/gradle-wrapper\.(jar|properties))$' <<<"$FILES"; then
+            echo "::notice::This proposal changes more than the versions of the build tools, or a workflow. Look at it yourself and then choose Merge."
             exit 0
           fi
           gh pr merge "$PR" --squash --delete-branch --match-head-commit "$HEAD"
