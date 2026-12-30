@@ -1,5 +1,7 @@
-// The page of a list that someone shared with a link (/s/<secret>). Anyone with the link may look and suggest titles; the owner decides.
-// No account and nothing stored on this device except the name that you typed (so that you do not have to type it again).
+// The page of a list that someone shared with you (/s/<secret>). With an invitation you first enter the code you received; until then this
+// page knows nothing about the list. After that you see it, add titles under the name of your invitation and mark what you watched. With a
+// link without a code (only at the owner's home) you look and suggest, and the owner decides.
+// Nothing is stored on this device except a cookie that says that this device is known, and the name you typed with a link without a code.
 (() => {
   'use strict';
   const token = location.pathname.split('/')[2] || '';
@@ -15,14 +17,14 @@
       else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
       else e.setAttribute(k, v === true ? '' : String(v));
     }
-    for (const k of kids.flat()) if (k != null && k !== false) e.append(k);
+    for (const k of kids.flat(2)) if (k != null && k !== false) e.append(k);
     return e;
   }
   const getJson = async (url, body) => {
     const res = await fetch(url, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
     let data = null;
     try { data = await res.json(); } catch { /* no JSON */ }
-    if (!res.ok) throw new Error(data?.error || t('Something went wrong. Try again later.'));
+    if (!res.ok) throw Object.assign(new Error(data?.error || t('Something went wrong. Try again later.')), { needCode: !!data?.needCode });
     return data;
   };
   const store = {
@@ -39,16 +41,91 @@
     ? el('img', { src, alt: '', loading: 'lazy', decoding: 'async', draggable: 'false' })
     : el('span', { class: 'ph2' }));
 
-  function tile(i, action) {
+  const code2 = (s, e) => `S${String(s).padStart(2, '0')}E${String(e || 1).padStart(2, '0')}`;
+
+  function tile(i, ...more) {
     return el('li', { class: 'stile' },
       el('div', { class: 'sposter' }, poster(i.poster)),
       el('b', { class: 'stitle' }, i.title || '?'),
-      el('small', {}, [i.year, i.type === 'tv' ? t('Series') : t('Movie')].filter(Boolean).join(' · ')),
-      action || null);
+      el('small', {}, [i.year, i.type === 'tv' ? t('TV show') : t('Movie')].filter(Boolean).join(' · ')),
+      more);
   }
 
-  function suggestBox(list) {
-    const name = el('input', { class: 'field', id: 'who', maxlength: '40', autocomplete: 'nickname', placeholder: t('Your name (optional)'), value: store.get() });
+  /* ---- the code ---- */
+
+  function codePage(message) {
+    const input = el('input', { class: 'field', id: 'code', maxlength: '20', placeholder: 'XXXX-XXXX', autocomplete: 'one-time-code', autocapitalize: 'characters', spellcheck: 'false', 'aria-label': t('Code') });
+    const err = el('p', { class: 'formerr', role: 'alert' }, message || '');
+    const go = el('button', { class: 'btn primary', type: 'submit' }, t('Open the list'));
+    const form = el('form', { class: 'codeform', novalidate: true },
+      el('div', { class: 'big', 'aria-hidden': 'true' }, '🍿'),
+      el('h1', { class: 'h' }, t('You are invited!')),
+      el('p', { class: 'note' }, t('Enter the code you received. It works once; after that this device is remembered.')),
+      input, err, go);
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      err.textContent = '';
+      go.disabled = true;
+      try {
+        await getJson(`${api}/code`, { code: input.value });
+        await main(true);
+      } catch (x) {
+        err.textContent = x.message;
+        go.disabled = false;
+        input.select();
+      }
+    });
+    root.replaceChildren(brand(), form);
+    input.focus();
+  }
+
+  /* ---- the list ---- */
+
+  // The buttons under a title for someone who was invited: watched or not, and taking out what you added yourself.
+  function ownTile(i, reload) {
+    const msg = el('small', { class: 'formerr' });
+    const send = async (btn, path, body) => {
+      btn.disabled = true;
+      msg.textContent = '';
+      try {
+        await getJson(`${api}/${path}`, { type: i.type, tmdb_id: i.tmdb_id, ...body });
+        await reload();
+      } catch (e) {
+        msg.textContent = e.message;
+        btn.disabled = false;
+      }
+    };
+    const all = i.seen_by.filter((w) => w.status === 'seen').map((w) => w.name);
+    const part = i.seen_by.filter((w) => w.status !== 'seen').map((w) => (w.season ? `${w.name}: ${code2(w.season, w.episode)}` : w.name));
+    const watched = [all.length ? t('Watched by {names}', { names: all.join(', ') }) : null, ...part].filter(Boolean).join(' · ');
+    const seen = el('button', { class: 'btn small', type: 'button', 'aria-pressed': String(i.seen), onclick: () => send(seen, 'seen', { watched: !i.seen }) }, i.seen ? t('✓ Watched') : t('Watched?'));
+    const out = i.mine ? el('button', { class: 'btn small', type: 'button', onclick: () => send(out, 'items', { on: false }) }, t('Remove')) : null;
+    return tile(i, i.by ? el('small', {}, t('by {name}', { name: i.by })) : null, watched ? el('small', {}, watched) : null, seen, out, msg);
+  }
+
+  // "Watched together, says Onno. Did you watch it too?"
+  function questionBox(list, reload) {
+    if (!list.questions?.length) return null;
+    return el('section', { class: 'sharebox2' },
+      el('h2', {}, t('Did you watch this too?')),
+      el('ul', { class: 'suggs' }, list.questions.map((q) => {
+        const say = async (yes) => {
+          try { await getJson(`${api}/answer`, { id: q.id, yes }); } catch { /* already answered on another device */ }
+          await reload();
+        };
+        const what = q.season == null ? '' : q.episode == null ? ` · ${t('Season {n}', { n: q.season })}` : ` · ${code2(q.season, q.episode)}`;
+        return el('li', { class: 'sugg' },
+          el('div', { class: 'sposter' }, poster(q.poster)),
+          el('div', { class: 'sinfo' }, el('b', {}, q.title + what), el('small', {}, t('Watched together, says {name}', { name: q.by }))),
+          el('div', { class: 'uact' },
+            el('button', { class: 'btn small primary', type: 'button', onclick: () => say(true) }, t('Yes, watched')),
+            el('button', { class: 'btn small', type: 'button', onclick: () => say(false) }, t('No'))));
+      })));
+  }
+
+  function suggestBox(list, reload) {
+    const invited = !!list.invited;
+    const name = invited ? null : el('input', { class: 'field', id: 'who', maxlength: '40', autocomplete: 'nickname', placeholder: t('Your name (optional)'), value: store.get() });
     const q = el('input', { class: 'field', id: 'q', type: 'search', maxlength: '100', placeholder: t('Search a movie or series'), autocomplete: 'off' });
     const out = el('ul', { class: 'sgrid' });
     const msg = el('p', { class: 'note', role: 'status' });
@@ -59,10 +136,13 @@
       btn.disabled = true;
       msg.textContent = '';
       try {
-        const r = await getJson(`${api}/suggest`, { type: item.type, tmdb_id: item.tmdb_id, who: name.value.trim() });
-        store.set(name.value.trim());
-        btn.textContent = r.status === 'already' ? t('Already in the list') : r.status === 'waiting' ? t('Already suggested') : t('Suggested');
+        const r = invited
+          ? await getJson(`${api}/items`, { type: item.type, tmdb_id: item.tmdb_id, on: true })
+          : await getJson(`${api}/suggest`, { type: item.type, tmdb_id: item.tmdb_id, who: name.value.trim() });
+        if (name) store.set(name.value.trim());
+        btn.textContent = r.status === 'added' ? t('Added') : r.status === 'already' ? t('Already in the list') : r.status === 'waiting' ? t('Already suggested') : t('Suggested');
         msg.textContent = r.status === 'sent' ? t('Thanks! {by} will look at it.', { by: list.by }) : '';
+        if (r.status === 'added') await reload();
       } catch (e) {
         btn.disabled = false;
         msg.textContent = e.message;
@@ -76,7 +156,7 @@
         const r = await getJson(`${api}/search?q=${encodeURIComponent(text)}`);
         if (mine !== seq) return;
         out.replaceChildren(...r.results.map((x) => {
-          const btn = el('button', { class: 'btn small', type: 'button', disabled: x.in_list }, x.in_list ? t('Already in the list') : t('Suggest'));
+          const btn = el('button', { class: 'btn small', type: 'button', disabled: x.in_list }, x.in_list ? t('Already in the list') : invited && list.direct ? t('Add') : t('Suggest'));
           btn.addEventListener('click', () => suggest(x, btn));
           return tile(x, btn);
         }));
@@ -87,14 +167,14 @@
     }
     q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 350); });
     return el('section', { class: 'sharebox2' },
-      el('h2', {}, t('Suggest a title')),
-      el('p', { class: 'note' }, t('{by} decides whether it goes in the list.', { by: list.by })),
-      el('label', { class: 'lbl', for: 'who' }, t('Your name'), name),
+      el('h2', {}, invited && list.direct ? t('Add a title') : t('Suggest a title')),
+      invited && list.direct ? null : el('p', { class: 'note' }, t('{by} decides whether it goes in the list.', { by: list.by })),
+      name ? el('label', { class: 'lbl', for: 'who' }, t('Your name'), name) : null,
       el('label', { class: 'lbl', for: 'q' }, t('Search'), q),
       msg, out);
   }
 
-  function ownApp() {
+  function ownApp(list) {
     const copy = el('button', { class: 'btn small', type: 'button' }, t('Copy link'));
     copy.addEventListener('click', async () => {
       try {
@@ -108,24 +188,33 @@
     });
     return el('section', { class: 'sharebox2' },
       el('h2', {}, t('Do you have {app} yourself?', { app: i18n.app })),
-      el('p', { class: 'note' }, t('Then add this list to your own app: copy the link and choose Lists, Add a list from a link. You decide yourself which changes you take over.')),
+      el('p', { class: 'note' }, list.invited
+        ? t('Then this list can stay the same in your own app: ask {by} for a new code, copy the link and choose Lists, Add a list from a link.', { by: list.by })
+        : t('Then add this list to your own app: copy the link and choose Lists, Add a list from a link. You decide yourself which changes you take over.')),
       el('div', { class: 'linkrow' }, el('input', { class: 'field', readonly: true, value: location.href, 'aria-label': t('Link') }), copy));
   }
 
-  async function main() {
+  // The list itself is drawn again after every change; the search field stays as it is.
+  async function main(afterCode) {
     try {
-      const list = await getJson(api);
-      document.title = `${list.name} · ${i18n.app}`;
-      root.replaceChildren(
-        brand(),
-        el('p', { class: 'sharefrom' }, t('{by} shares a list with you', { by: list.by })),
-        el('h1', { class: 'h' }, list.name),
-        list.description ? el('p', { class: 'ldescfull' }, list.description) : null,
-        el('p', { class: 'note' }, tn(list.count, '{n} title', '{n} titles')),
-        list.items.length ? el('ul', { class: 'sgrid' }, list.items.map((i) => tile(i))) : el('p', { class: 'note' }, t('This list is still empty')),
-        list.can_suggest ? suggestBox(list) : null,
-        ownApp());
+      let list = await getJson(api);
+      const body = el('div', {});
+      const reload = async () => { list = await getJson(api); draw(); };
+      const draw = () => {
+        document.title = `${list.name} · ${i18n.app}`;
+        body.replaceChildren(...[
+          el('p', { class: 'sharefrom' }, list.invited ? t('Hi {name}, {by} shares this list with you', { name: list.me, by: list.by }) : t('{by} shares a list with you', { by: list.by })),
+          el('h1', { class: 'h' }, list.name),
+          list.description ? el('p', { class: 'ldescfull' }, list.description) : null,
+          el('p', { class: 'note' }, tn(list.count, '{n} title', '{n} titles')),
+          questionBox(list, reload),
+          list.items.length ? el('ul', { class: 'sgrid' }, list.items.map((i) => (list.invited ? ownTile(i, reload) : tile(i)))) : el('p', { class: 'note' }, t('This list is still empty')),
+        ].filter(Boolean));
+      };
+      draw();
+      root.replaceChildren(...[brand(), body, list.can_suggest ? suggestBox(list, reload) : null, ownApp(list)].filter(Boolean));
     } catch (e) {
+      if (e.needCode) return codePage(afterCode ? t('This device could not be remembered. Allow cookies and ask for a new code.') : '');
       root.replaceChildren(brand(), el('h1', { class: 'h' }, t('This link does not work')), el('p', { class: 'note' }, e.message));
     }
   }

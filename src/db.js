@@ -145,6 +145,80 @@ CREATE TABLE IF NOT EXISTS list_outbound (
   PRIMARY KEY (list_id, type, tmdb_id)
 );
 
+-- Inviting someone to a list by name (src/invites.js): a link of their own plus a one-time code. Only hashes of the code and of the keys.
+CREATE TABLE IF NOT EXISTS list_invites (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+  token TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  direct INTEGER NOT NULL DEFAULT 1,   -- 1 = what they add is in the list at once, 0 = the owner approves it first
+  code_hash TEXT,
+  code_expires INTEGER,
+  code_tries INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  opened_at INTEGER,                   -- the last time a code was exchanged
+  opened_seen INTEGER NOT NULL DEFAULT 1 -- 0 = the owner has not seen yet that it was opened
+);
+CREATE INDEX IF NOT EXISTS list_invites_list ON list_invites(list_id);
+-- The browsers and servers that exchanged a code.
+CREATE TABLE IF NOT EXISTS list_devices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  invite_id INTEGER NOT NULL REFERENCES list_invites(id) ON DELETE CASCADE,
+  key_hash TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,                  -- 'browser' or 'server'
+  created_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL
+);
+-- The last change of every title in a list, also of what was taken out: that is how two servers know which change is the latest. Filled by
+-- the triggers at the end, so that no change can be forgotten. dirty = still has to go to the server of the owner.
+CREATE TABLE IF NOT EXISTS list_sync (
+  list_id INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  on_list INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  dirty INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (list_id, type, tmdb_id)
+);
+-- What people from outside (src 'i<invite>') or at the other server (src 'r:<name>') watched of the titles in a list.
+CREATE TABLE IF NOT EXISTS list_seen (
+  list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+  src TEXT NOT NULL,
+  who TEXT NOT NULL,
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  status TEXT NOT NULL,                -- 'seen' or 'partial'
+  season INTEGER,
+  episode INTEGER,                     -- for a series: how far
+  PRIMARY KEY (list_id, src, type, tmdb_id)
+);
+CREATE TABLE IF NOT EXISTS list_prefs (
+  list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  show_seen INTEGER NOT NULL,          -- may the others in the list see what this person watched?
+  PRIMARY KEY (list_id, user_id)
+);
+-- "Watched together": the question to the others whether they saw it too, and for whom it is still open ('u<user>' or 'i<invite>').
+CREATE TABLE IF NOT EXISTS list_together (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+  uid TEXT NOT NULL,                   -- the same on both servers
+  type TEXT NOT NULL,
+  tmdb_id INTEGER NOT NULL,
+  season INTEGER,
+  episode INTEGER,
+  by_name TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  wire INTEGER NOT NULL DEFAULT 0,     -- 1 = still has to go to the owner's server, 2 = came from there, not confirmed yet
+  UNIQUE (list_id, uid)
+);
+CREATE TABLE IF NOT EXISTS list_together_to (
+  together_id INTEGER NOT NULL REFERENCES list_together(id) ON DELETE CASCADE,
+  who TEXT NOT NULL,
+  PRIMARY KEY (together_id, who)
+);
+
 -- The picture that someone uploaded as their profile picture (users.avatar = 'img:<number>'). See src/avatars.js.
 CREATE TABLE IF NOT EXISTS user_avatars (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -365,6 +439,18 @@ CREATE TABLE IF NOT EXISTS cache (
   expires INTEGER NOT NULL
 );
 
+CREATE TRIGGER IF NOT EXISTS list_items_in AFTER INSERT ON list_items BEGIN
+  DELETE FROM list_sync WHERE list_id = NEW.list_id AND type = NEW.type AND tmdb_id = NEW.tmdb_id;
+  INSERT INTO list_sync(list_id, type, tmdb_id, on_list, at, dirty) VALUES(NEW.list_id, NEW.type, NEW.tmdb_id, 1, NEW.added_at, 1);
+END;
+CREATE TRIGGER IF NOT EXISTS list_items_out AFTER DELETE ON list_items WHEN EXISTS (SELECT 1 FROM lists WHERE id = OLD.list_id) BEGIN
+  DELETE FROM list_sync WHERE list_id = OLD.list_id AND type = OLD.type AND tmdb_id = OLD.tmdb_id;
+  INSERT INTO list_sync(list_id, type, tmdb_id, on_list, at, dirty)
+    VALUES(OLD.list_id, OLD.type, OLD.tmdb_id, 0, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER), 1);
+END;
+CREATE TRIGGER IF NOT EXISTS lists_out AFTER DELETE ON lists BEGIN
+  DELETE FROM list_sync WHERE list_id = OLD.id;
+END;
 ${IPTV_SCHEMA}
 -- Logging in (3.0.0). A session is a random number in a cookie; only its hash is kept here.
 CREATE TABLE IF NOT EXISTS sessions (
@@ -441,6 +527,11 @@ function ensureColumns(db) {
   if (!hasColumn(db, 'users', 'disabled')) db.exec('ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0');
   // Profile picture (3.11.0): empty, 'icon:<name>:<colour>' or 'img:<number>' (src/avatars.js).
   if (!hasColumn(db, 'users', 'avatar')) db.exec('ALTER TABLE users ADD COLUMN avatar TEXT');
+  // Someone from outside who put a title in a list (3.25.0): their name, and their invitation as long as it exists.
+  if (!hasColumn(db, 'list_items', 'added_name')) db.exec('ALTER TABLE list_items ADD COLUMN added_name TEXT');
+  if (!hasColumn(db, 'list_items', 'added_invite')) db.exec('ALTER TABLE list_items ADD COLUMN added_invite INTEGER');
+  // The key with which this server keeps a list in sync with the owner's server (3.25.0). Empty = a list from a link without a code.
+  if (!hasColumn(db, 'list_subscriptions', 'key')) db.exec('ALTER TABLE list_subscriptions ADD COLUMN key TEXT');
   // Languages this user does not want to see in Discover (3.24.0): JSON, { movie: ['ko'], tv: [] }.
   if (!hasColumn(db, 'users', 'hide_langs')) db.exec('ALTER TABLE users ADD COLUMN hide_langs TEXT');
   if (!hasColumn(db, 'users', 'can_kodi')) db.exec('ALTER TABLE users ADD COLUMN can_kodi INTEGER NOT NULL DEFAULT 1');

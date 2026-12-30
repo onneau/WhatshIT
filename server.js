@@ -34,6 +34,8 @@ import { fetchPoster, imageType } from './src/avatars.js';
 import { createAppDist } from './src/appdist.js';
 import { createKodiWatch } from './src/kodiwatch.js';
 import { createTvLogin } from './src/tvlogin.js';
+import { createInvites } from './src/invites.js';
+import { createPublicShare } from './src/publicshare.js';
 import { createShareLinks } from './src/sharelinks.js';
 import { createLog } from './src/applog.js';
 import brand from './src/brand.js';
@@ -133,8 +135,11 @@ const watch = createWatch({ db, tmdb, queries, writeback });
 const calendar = createCalendar(db);
 const recap = createRecap({ db, tmdb });
 const lists = createLists({ db, tmdb });
-const shareLinks = createShareLinks({ db, cfg, tmdb, lists, log, brand });
-lists.setExtras((id, mine) => shareLinks.info(id, mine));
+// Inviting people to a list and keeping lists the same on two servers. The port for the internet is made further on, with the server.
+let publicShare = null;
+const invites = createInvites({ db, cfg, tmdb, lists, queries, watch, log, brand, publicBase: () => publicShare?.base() || '' });
+const shareLinks = createShareLinks({ db, cfg, tmdb, lists, log, brand, invites });
+lists.setExtras((id, mine) => ({ ...shareLinks.info(id, mine), ...invites.info(id, mine) }));
 const extras = createExtras({ db, cfg });
 const streamlinks = createStreamLinks({ cfg, enabled });
 // Just before playing on a Kodi: what do the Kodi's say about this title? What is newer than the app knows goes into the app (and from
@@ -890,7 +895,7 @@ route('GET', /^\/api\/title\/(\w+)\/(\d+)$/, async ({ params, user }) => {
     seasons = d.seasons.filter((s) => s.number > 0).map((s) => ({ ...s, watched: progress.get(s.number) || 0 }));
   }
   // The IPTV provider is not a library, but we do show whether it has the title (the "In IPTV" label).
-  return { ...d, seasons, state, in_iptv: iptv.find(iptv.sourcesFor(user), type, id, d).length > 0, own_links: titleLinks.forTitle(user, type, id) };
+  return { ...d, seasons, state, in_iptv: iptv.find(iptv.sourcesFor(user), type, id, d).length > 0, own_links: titleLinks.forTitle(user, type, id), shared_lists: invites.togetherLists(user.id, type, id) };
 });
 
 // Additional sources for the detail page: ratings (OMDb), broadcast time (TVmaze) and streaming services that TMDB does not know
@@ -1131,6 +1136,7 @@ route('POST', /^\/api\/lists$/, async ({ body, user }) => ({ list: lists.create(
 
 route('GET', /^\/api\/lists\/(\d+)$/, async ({ params, query, user }) => {
   const id = listIdOf(params[0]);
+  if (!intParam(query.get('offset'), 0, 1e6)) await invites.freshen(id); // the same list on another server: first see what changed there
   const list = lists.get(user.id, id);
   const r = queries.listLibrary({
     userId: user.id,
@@ -1143,7 +1149,12 @@ route('GET', /^\/api\/lists\/(\d+)$/, async ({ params, query, user }) => {
     offset: intParam(query.get('offset'), 0, 1e6),
   });
   // With a shared list, each title says who added it.
-  if (list.shared_count > 0 || !list.mine) r.items = lists.annotate(id, r.items);
+  // and what the others watched of it.
+  list.together = invites.others(id, `u${user.id}`);
+  list.show_seen = invites.showSeen(id, user.id);
+  list.names = list.together || lists.fromOutside(id); // what someone added stays theirs, also after their access has ended
+  if (list.names) r.items = lists.annotate(id, r.items);
+  if (list.together) r.items = invites.annotate(id, user.id, r.items);
   return { list, ...r };
 });
 
@@ -1163,6 +1174,38 @@ route('POST', /^\/api\/lists\/(\d+)\/leave$/, async ({ params, user }) => {
   return { ok: true };
 });
 
+// Inviting people by name, with a one-time code (src/invites.js). Owner only.
+route('GET', /^\/api\/lists\/(\d+)\/invites$/, async ({ params, user }) => invites.status(user.id, listIdOf(params[0])));
+route('POST', /^\/api\/lists\/(\d+)\/invites$/, async ({ params, body, user }) => {
+  const out = invites.invite(user.id, listIdOf(params[0]), body);
+  log.add('info', 'app', t('Someone was invited to a list'));
+  return out;
+});
+route('POST', /^\/api\/lists\/(\d+)\/invites\/(\d+)\/code$/, async ({ params, user }) => invites.renewCode(user.id, listIdOf(params[0]), Number(params[1])));
+route('PUT', /^\/api\/lists\/(\d+)\/invites\/(\d+)$/, async ({ params, body, user }) => invites.change(user.id, listIdOf(params[0]), Number(params[1]), body));
+route('DELETE', /^\/api\/lists\/(\d+)\/invites\/(\d+)$/, async ({ params, user }) => {
+  const out = invites.withdraw(user.id, listIdOf(params[0]), Number(params[1]));
+  log.add('info', 'app', t('The access of someone to a list was withdrawn'));
+  return out;
+});
+// Who opened the list since the owner last looked. Asking is looking: the notification is gone after it.
+route('POST', /^\/api\/lists\/(\d+)\/opened$/, async ({ params, user }) => ({ names: invites.openedNews(user.id, listIdOf(params[0])) }));
+// May the others in this list see what you watched?
+route('PUT', /^\/api\/lists\/(\d+)\/prefs$/, async ({ params, body, user }) => invites.setPrefs(user.id, listIdOf(params[0]), body));
+
+// Watched together: marks it for yourself and asks the others. GET = the questions that are open for you.
+route('GET', /^\/api\/lists\/(\d+)\/together$/, async ({ params, user }) => {
+  lists.get(user.id, listIdOf(params[0]));
+  return { questions: invites.questions(user.id, listIdOf(params[0])) };
+});
+route('POST', /^\/api\/lists\/(\d+)\/together$/, async ({ params, body, user }) => invites.together(user.id, listIdOf(params[0]), body));
+route('POST', /^\/api\/lists\/(\d+)\/together\/(\d+)$/, async ({ params, body, user }) => invites.answerLocal(user.id, listIdOf(params[0]), Number(params[1]), body?.yes === true));
+
+// The port for the internet, on which only invitations exist (src/publicshare.js).
+route('GET', /^\/api\/public-share$/, async () => publicShare.view(), { access: 'admin' });
+route('PUT', /^\/api\/public-share$/, async ({ body }) => publicShare.save(body), { access: 'admin' });
+route('POST', /^\/api\/public-share\/check$/, async () => publicShare.check(), { access: 'admin' });
+
 // Sharing a list beyond this installation (src/sharelinks.js). The owner's side: the secret link, and what visitors suggested.
 route('GET', /^\/api\/lists\/(\d+)\/link$/, async ({ params, user }) => shareLinks.status(user.id, listIdOf(params[0])));
 route('POST', /^\/api\/lists\/(\d+)\/link$/, async ({ params, body, user }) => {
@@ -1179,7 +1222,7 @@ route('POST', /^\/api\/lists\/(\d+)\/suggestions\/(\d+)$/, async ({ params, body
 
 // The recipient's side: a list from a link of someone else, and the updates that wait for approval.
 route('POST', /^\/api\/lists\/subscribe$/, async ({ body, user }) => {
-  const list = await shareLinks.subscribe(user.id, body?.url);
+  const list = await shareLinks.subscribe(user.id, body?.url, body?.code);
   log.add('info', 'app', t('A list from a link has been added'));
   return { list };
 });
@@ -1195,13 +1238,36 @@ route('POST', /^\/api\/lists\/(\d+)\/refresh$/, async ({ params, user }) => {
 // What this user still has to approve, for the number on the Lists tab and the notification of the Android app.
 route('GET', /^\/api\/inbox$/, async ({ user }) => shareLinks.inbox(user.id));
 
-// What anyone with the link can do, without an account: look, search and suggest (only the one list of that link, and with limits).
+// An invitation, also through the address of the app itself (at home, or with the whole app behind a reverse proxy). Whoever has no invitation
+// goes on to the link without a code.
+const viaInvite = (path) => async (c) => {
+  const out = await invites.handle(shareToken(c.params[0]), c.req.method === 'HEAD' ? 'GET' : c.req.method, path ?? c.params[1], {
+    req: c.req, query: c.query, read: async () => c.body, ip: auth.clientIp(c.req), secure: auth.isHttps(c.req),
+  });
+  if (!out) return null;
+  c.res.setHeader('Cache-Control', 'no-store');
+  if (out.cookie) c.setCookie(out.cookie);
+  return out.data;
+};
+route('POST', /^\/api\/share\/([\w-]{1,100})\/(code|items|seen|answer|sync)$/, async (c) => {
+  const out = await viaInvite()(c);
+  if (!out) throw httpError(404, t('This link no longer works. Ask the person who sent it for a new one.'));
+  return out;
+}, { access: 'public' });
+
+// What anyone with a link without a code can do, without an account: look, search and suggest (only the one list of that link, with limits).
 const shareToken = (v) => String(v || '');
-route('GET', /^\/api\/share\/([\w-]{1,100})$/, async ({ params, req, res }) => {
+route('GET', /^\/api\/share\/([\w-]{1,100})$/, async (c) => {
+  const { params, req, res } = c;
+  const invited = await viaInvite('')(c);
+  if (invited) return invited;
   res.setHeader('Cache-Control', 'no-store');
   return shareLinks.view(shareToken(params[0]), auth.clientIp(req));
 }, { access: 'public' });
-route('GET', /^\/api\/share\/([\w-]{1,100})\/search$/, async ({ params, query, req, res }) => {
+route('GET', /^\/api\/share\/([\w-]{1,100})\/search$/, async (c) => {
+  const { params, query, req, res } = c;
+  const invited = await viaInvite('search')(c);
+  if (invited) return invited;
   res.setHeader('Cache-Control', 'no-store');
   return shareLinks.search(shareToken(params[0]), query.get('q'), auth.clientIp(req));
 }, { access: 'public' });
@@ -1619,7 +1685,8 @@ if (process.argv[2] === '--code') {
   process.exit(0);
 }
 
-async function handle(req, res) {
+// The headers that every answer gets, on both ports.
+function safeHeaders(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'DENY');
@@ -1627,6 +1694,10 @@ async function handle(req, res) {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   if (auth.isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=15552000'); // only if you already open the app over https
+}
+
+async function handle(req, res) {
+  safeHeaders(req, res);
   let url;
   try {
     url = new URL(req.url, 'http://localhost');
@@ -1678,7 +1749,7 @@ async function handle(req, res) {
     if (status >= 500) log.add('error', 'server', `${req.method} ${url.pathname.split('/').slice(0, 3).join('/')}: ${e.message}`, e.stack ? String(e.stack).split('\n').slice(0, 6).join('\n') : undefined);
     // An error that we did not foresee can hold details of the server (a path, a query): those are for the administrator and the log.
     const text = e.status || user?.role === 'admin' ? e.message : t('Something went wrong on the server. The admin can find it in the log.');
-    send(res, status, { error: text || t('Unknown error'), ...(e.busy ? { busy: true } : {}) }, e.retryAfter ? { 'Retry-After': String(e.retryAfter) } : {});
+    send(res, status, { error: text || t('Unknown error'), ...(e.busy ? { busy: true } : {}), ...(e.needCode ? { needCode: true } : {}) }, e.retryAfter ? { 'Retry-After': String(e.retryAfter) } : {});
   }
 }
 
@@ -1691,7 +1762,27 @@ const server = http.createServer((req, res) => {
   });
 });
 
+// The page of an invitation on the port for the internet: everything it needs comes from under its own secret address, and a messenger that
+// makes a preview of the link sees a general picture, never the name of the list.
+function invitePage(req, res, token, base) {
+  const { buf } = renderedFile(path.join(PUBLIC, 'share.html'), '/share.html');
+  const esc = (v) => String(v).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  const meta = {
+    'og:type': 'website', 'og:site_name': brand.name, 'og:title': t('You are invited to a list'), 'og:description': t('See what is on it and add movies and series yourself.'),
+    'og:image': `${base}/s/${token}/a/share-preview.png`, 'og:image:width': '1200', 'og:image:height': '630',
+  };
+  const html = buf.toString('utf8')
+    .replace(/(href|src)="\/(?!\/)/g, `$1="/s/${token}/a/`)
+    .replace('<!--preview-->', Object.entries(meta).map(([k, v]) => `<meta property="${k}" content="${esc(v)}">`).join('\n  ') + '\n  <meta name="twitter:card" content="summary_large_image">');
+  res.writeHead(200, { 'Content-Type': MIME['.html'], 'Content-Length': Buffer.byteLength(html), 'Cache-Control': 'no-store' });
+  res.end(req.method === 'HEAD' ? '' : html);
+}
+publicShare = createPublicShare({
+  db, invites, log, brand, page: invitePage, asset: serveStatic, headers: safeHeaders, readJson, sameOrigin, isHttps: auth.isHttps, mainPort: cfg.port, defaultPort: Number(process.env.SHARE_PORT) || cfg.port + 1,
+});
+
 server.listen(cfg.port, () => {
+  publicShare.apply().catch((e) => log.add('error', 'app', e.message));
   const on = Object.entries(enabled).filter(([, v]) => v).map(([k]) => k);
   console.log(t('{app} is running on port {port} (connected: {v2}, users: {length})', { port: cfg.port, v2: on.join(', ') || t('nothing'), length: users.all().length }));
   log.add('info', 'app', t('{app} started{version}: port {port}, connected: {linked}, {users} users', { version: VERSION ? t(' (version {version})', { version: VERSION }) : '', port: cfg.port, linked: on.join(', ') || t('nothing'), users: users.all().length }));
@@ -1708,6 +1799,8 @@ server.listen(cfg.port, () => {
   if (cfg.syncMinutes > 0) {
     setTimeout(() => shareLinks.refreshAll().catch(() => {}), 90e3).unref();
     setInterval(() => shareLinks.refreshAll().catch(() => {}), 30 * 60e3).unref();
+    setTimeout(() => invites.syncAll().catch(() => {}), 30e3).unref();
+    setInterval(() => invites.syncAll().catch(() => {}), 5 * 60e3).unref(); // lists that are the same on two servers
   }
 });
 

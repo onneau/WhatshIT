@@ -63,7 +63,7 @@ export function createLists({ db, tmdb }) {
   const hasItem = db.prepare('SELECT 1 FROM list_items WHERE list_id = ? AND type = ? AND tmdb_id = ?');
   const touch = db.prepare('UPDATE lists SET updated_at = ? WHERE id = ?');
   const addedBy = db.prepare(
-    `SELECT i.type, i.tmdb_id, CASE WHEN i.added_by IS NULL THEN ow.name ELSE u.name END AS name
+    `SELECT i.type, i.tmdb_id, CASE WHEN i.added_name IS NOT NULL THEN i.added_name WHEN i.added_by IS NULL THEN ow.name ELSE u.name END AS name
      FROM list_items i JOIN lists l ON l.id = i.list_id JOIN users ow ON ow.id = l.user_id LEFT JOIN users u ON u.id = i.added_by
      WHERE i.list_id = ?`,
   );
@@ -133,6 +133,8 @@ export function createLists({ db, tmdb }) {
       const who = new Map(addedBy.all(Number(listId)).map((r) => [`${r.type}:${r.tmdb_id}`, r.name]));
       return items.map((i) => ({ ...i, added_by: who.get(`${i.type}:${i.tmdb_id}`) || null }));
     },
+
+    fromOutside: (listId) => !!db.prepare('SELECT 1 FROM list_items WHERE list_id = ? AND added_name IS NOT NULL LIMIT 1').get(Number(listId)),
 
     create(userId, body) {
       const name = listName(body?.name);

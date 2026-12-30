@@ -1027,7 +1027,7 @@ html.tv .ptile .av { --s: 60px !important; }
 /* Sharing a list with a link (public/share.html and share.js, and the link and follow panels in app.js). */
 .sharepage { max-width: 880px; margin: 0 auto; padding: 18px 16px 64px; }
 .sharehead { display: flex; align-items: center; padding: 6px 0 18px; }
-.sharehead .brand { font: 800 30px/1 var(--display); letter-spacing: -0.03em; color: var(--text); }
+.sharehead .brand { gap: 0; font: 800 30px/1 var(--display); letter-spacing: -0.03em; color: var(--text); }
 .sharehead .brand b { color: var(--coral); font-weight: 800; }
 .sharefrom { margin: 0 0 4px; color: var(--muted); font-size: 14px; }
 .sgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 14px; margin: 14px 0; padding: 0; list-style: none; }
@@ -1064,3 +1064,24 @@ html.tv .ptile .av { --s: 60px !important; }
 .sharebox2 .lbl { margin: 10px 0 0; }
 .lform .lbl { margin-top: 10px; }
 .lform .lead { margin: 0 0 8px; color: var(--soft); font-size: 13px; }
+
+/* Inviting people to a list, and what they watched. */
+.msgs, .msgbox { display: grid; gap: 10px; }
+.msgbox { padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); min-width: 0; }
+.invite .msgbox { grid-column: 1 / -1; }
+.msgtext { width: 100%; height: auto; padding: 12px; font: 400 14px/1.45 var(--body); resize: vertical; }
+.sugg.invite { grid-template-columns: minmax(0, 1fr); }
+.sharebox .check, .seentoggle, .invite .check { display: flex; align-items: flex-start; gap: 10px; font: 500 14px/1.4 var(--body); color: var(--soft); }
+.sharebox .check input, .seentoggle input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--coral); }
+.sharebox .lform { display: grid; gap: 10px; }
+.oldlink summary { cursor: pointer; color: var(--muted); font: 600 13px/1.4 var(--body); }
+.oldlink .sharebox { margin-top: 10px; }
+.cby .ico { vertical-align: -2px; }
+.pubbox { display: grid; gap: 12px; max-width: 520px; }
+.pubbox .lbl { display: grid; gap: 6px; font: 600 13px/1.2 var(--body); color: var(--soft); }
+.codeform { display: grid; gap: 14px; max-width: 420px; margin: 8vh auto 0; padding: 24px 20px; border: 1px solid var(--line); border-radius: 18px; background: var(--panel); text-align: center; }
+.codeform h1 { margin: 0; }
+.codeform .big { font-size: 44px; line-height: 1; }
+.codeform .field { height: 56px; text-align: center; font: 700 24px/1 var(--display); letter-spacing: 0.12em; text-transform: uppercase; }
+.codeform .note { margin: 0; }
+.stile .btn[aria-pressed="true"] { border-color: var(--mint, var(--coral)); }

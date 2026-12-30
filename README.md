@@ -99,6 +99,7 @@ The full list with explanations is in [`.env.example`](.env.example). You can on
 | `TRUST_PROXY` | Set to `1` if WhatshIT is behind a reverse proxy |
 | `ALLOWED_ORIGINS` | Public address, if your proxy changes the `Host` |
 | `PUBLIC_URL` | Public address for the links with which you share lists (for example `https://whatshit.example.com`) |
+| `SHARE_PORT` | Port on which only shared lists exist, once you switch that on in the app (default the port of the server plus 1: 8687) |
 | `SHARE_LINKS_ALLOW_PRIVATE` | `1` allows fetching a list from a link at an address on your own network (two installations in the same network) |
 | `TRUSTED_USER_HEADER` | Let a proxy such as Authelia handle logging in (for example `Remote-User`) |
 | `TV_PROFILES` | "Who's watching?" on the TV (1 = on, 0 = off) |

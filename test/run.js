@@ -6364,6 +6364,270 @@ try {
     }
   });
 
+  await step('Inviting to a list: one-time code, a port of its own for the internet with nothing else on it', async () => {
+    const a = await startApp({ ...fullEnv });
+    const port = await freePort();
+    const pub = `http://127.0.0.1:${port}`;
+    const ask = async (base, p, { method = 'GET', body, headers = {} } = {}) => {
+      const res = await fetch(base + p, { method, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, redirect: 'manual' });
+      const text = await res.text();
+      let data = text;
+      try { data = JSON.parse(text); } catch { /* text */ }
+      return { status: res.status, data, text, headers: res.headers };
+    };
+    const db = (sql, ...args) => {
+      const d = new DatabaseSync(path.join(a.dir, DB_FILE));
+      try { return d.prepare(sql).all(...args); } finally { d.close(); }
+    };
+    try {
+      const anna = (await a.post('/api/users', { name: 'Anna' })).data;
+      const list = (await a.post('/api/lists', { name: 'Secret film night', description: 'Hush' })).data.list;
+      const L = `/api/lists/${list.id}`;
+      await a.post(`${L}/items`, { type: 'movie', tmdb_id: 603 });
+
+      // The port: off by default, only for the administrator, only with an https address.
+      assert.deepEqual((await a.get('/api/public-share')).data.on, false);
+      assert.equal((await a.as(anna.id).get('/api/public-share')).status, 403);
+      assert.equal((await a.put('/api/public-share', { on: true, port })).status, 400, 'first an address');
+      for (const url of ['http://x.example', 'https://x.example/path', 'https://u:p@x.example', 'nonsense nonsense']) assert.equal((await a.put('/api/public-share', { on: true, port, url })).status, 400, url);
+      assert.equal((await a.put('/api/public-share', { on: true, port: Number(new URL(a.base).port), url: 'https://x.example' })).status, 400, 'not the port of the app');
+      let r = await a.put('/api/public-share', { on: true, port, url: 'lijst.example' });
+      assert.deepEqual([r.status, r.data.running, r.data.url, r.data.error], [200, true, 'https://lijst.example', null], JSON.stringify(r.data));
+
+      // Inviting: owner only, names once, and the code is nowhere in the database.
+      assert.equal((await a.as(anna.id).post(`${L}/invites`, { name: 'X' })).status, 404);
+      assert.equal((await a.post(`${L}/invites`, { name: ' ' })).status, 400);
+      r = await a.post(`${L}/invites`, { name: 'Bea' });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      const bea = r.data.invites[0];
+      const code = r.data.made.code;
+      assert.match(code, /^[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$/);
+      assert.equal(r.data.base, 'https://lijst.example');
+      assert.ok(!JSON.stringify(db('SELECT * FROM list_invites')).includes(code.replace('-', '')));
+      assert.equal((await a.post(`${L}/invites`, { name: 'bea' })).status, 409);
+      assert.equal((await a.get(`${L}/invites`)).data.made, undefined);
+      const old = (await a.post(`${L}/link`, {})).data.link.token;
+
+      // On the port of the internet nothing exists but the invitation. Everything else is exactly the same bare answer.
+      const nothing = await ask(pub, '/');
+      assert.deepEqual([nothing.status, nothing.text], [404, 'Not found']);
+      assert.ok(!nothing.headers.get('content-security-policy'), 'nothing that gives away what runs here');
+      for (const p of ['/index.html', '/app.js', '/style.css', '/i18n.js', '/share.html', '/health', '/api/session', '/api/config', '/api/me', '/api/lists', '/api/server-settings', '/login', '/iptv/1/x', '/files/x', '/logos/kodi',
+        '/manifest.webmanifest', '/s/', `/s/${'A'.repeat(43)}`, `/s/${old}`, `/api/share/${old}`, `/api/share/${old}/search?q=matrix`, `/s/${bea.token}/a/app.js`, `/s/${bea.token}/a/../../server.js`, `/s/${bea.token}/a/%2e%2e/server.js`, `/s/${bea.token}/a/index.html`, `/s/${bea.token}x`]) {
+        const x = await ask(pub, p);
+        assert.deepEqual([x.status, x.text], [404, 'Not found'], p);
+      }
+      assert.equal((await ask(pub, '/api/login', { method: 'POST', body: { name: 'Onno', password: 'x' } })).text, 'Not found');
+      assert.equal((await ask(pub, '/api/share/' + old + '/suggest', { method: 'POST', body: { type: 'movie', tmdb_id: 155 } })).text, 'Not found');
+      const session = await a.get('/api/session');
+      assert.equal(session.status, 200);
+
+      // With the link alone: a page that says nothing about the list, also not in the preview of a messenger.
+      const S1 = `/api/share/${bea.token}`;
+      r = await ask(pub, `/s/${bea.token}`);
+      assert.equal(r.status, 200);
+      assert.ok(!/Secret|Hush|Onno|Bea\b|Matrix/.test(r.text), 'no name of the list or of anyone');
+      assert.match(r.text, new RegExp(`og:image" content="https://lijst\\.example/s/${bea.token}/a/share-preview\\.png"`));
+      assert.ok(!/(?:src|href)="\/(?!s\/)/.test(r.text), 'everything comes from under the secret address');
+      for (const f of ['style.css', 'share.js', 'i18n.js', 'share-preview.png', 'fonts/instrument-sans-latin-wght-normal.woff2']) assert.equal((await ask(pub, `/s/${bea.token}/a/${f}`)).status, 200, f);
+      for (const [method, p] of [['GET', ''], ['GET', '/search?q=matrix'], ['POST', '/items'], ['POST', '/seen'], ['POST', '/sync'], ['POST', '/answer']]) {
+        const x = await ask(pub, S1 + p, { method, ...(method === 'POST' ? { body: {} } : {}) });
+        assert.equal(x.status, 401, p);
+        assert.equal(x.data.needCode, true);
+        assert.ok(!/Secret|Onno|Matrix/.test(x.text));
+      }
+      // At home the link of the invitation asks for the code too; the link without a code keeps working there.
+      assert.equal((await ask(a.base, S1)).status, 401);
+      assert.equal((await ask(a.base, `/api/share/${old}`)).data.name, 'Secret film night');
+
+      // Five wrong tries and the code is gone, also for the right one. A new code works, once.
+      for (let i = 0; i < 5; i++) assert.equal((await ask(pub, `${S1}/code`, { method: 'POST', body: { code: 'AAAA-AAAA' } })).status, 403);
+      const wrong = await ask(pub, `${S1}/code`, { method: 'POST', body: { code } });
+      assert.equal(wrong.status, 403, 'the right code no longer works after five wrong ones');
+      const code2 = (await a.post(`${L}/invites/${bea.id}/code`, {})).data.made.code;
+      assert.equal((await ask(pub, `${S1}/code`, { method: 'POST', body: { code: code2 }, headers: { Origin: 'https://evil.example' } })).status, 403, 'not from another site');
+      r = await ask(pub, `${S1}/code`, { method: 'POST', body: { code: code2.toLowerCase().replace('-', ' ') } });
+      assert.equal(r.status, 200, r.text);
+      const set = r.headers.get('set-cookie');
+      assert.match(set, /^s_[0-9a-f]{12}=[\w-]{43}; Path=\/; HttpOnly; SameSite=Strict; Max-Age=\d+; Secure$/);
+      const Cookie = set.split(';')[0];
+      assert.equal((await ask(pub, `${S1}/code`, { method: 'POST', body: { code: code2 } })).status, 403, 'a code works once');
+      const inbox = (await a.get('/api/inbox')).data;
+      assert.ok(inbox.items.some((i) => i.kind === 'opened' && /Bea/.test(i.text)), JSON.stringify(inbox));
+      assert.deepEqual((await a.post(`${L}/opened`, {})).data.names, ['Bea']);
+      assert.ok(!(await a.get('/api/inbox')).data.items.some((i) => i.kind === 'opened'));
+
+      // Now Bea sees the list, adds titles under her name, and takes out only what is hers.
+      const beaAsk = (p, body) => ask(pub, S1 + p, { method: body ? 'POST' : 'GET', body, headers: { Cookie } });
+      r = await beaAsk('');
+      assert.deepEqual([r.data.name, r.data.me, r.data.by, r.data.items.length, r.data.items[0].mine], ['Secret film night', 'Bea', 'Onno', 1, false]);
+      assert.equal((await beaAsk('/items', { type: 'movie', tmdb_id: 155, on: true })).data.status, 'added');
+      let items = (await a.get(L)).data.items;
+      assert.equal(items.find((i) => i.tmdb_id === 155).added_by, 'Bea');
+      assert.equal((await beaAsk('/items', { type: 'movie', tmdb_id: 603, on: false })).status, 403);
+      assert.equal((await beaAsk('/sync', { format: 2 })).status, 404, 'a browser is not a server');
+      // Watched: under her name for the owner; it changes nothing for the owner.
+      const before = (await stateOf(a, 'movie', 155)).status;
+      await beaAsk('/seen', { type: 'movie', tmdb_id: 155, watched: true });
+      items = (await a.get(L)).data.items;
+      assert.deepEqual(items.find((i) => i.tmdb_id === 155).seen_by.map((w) => [w.name, w.status]), [['Bea', 'seen']]);
+      assert.equal((await stateOf(a, 'movie', 155)).status, before);
+      // Watched together: counts for the owner at once, and is a question for Bea.
+      await a.post('/api/watched', { type: 'movie', tmdb_id: 4242, watched: false });
+      await a.post(`${L}/items`, { type: 'movie', tmdb_id: 4242 });
+      assert.equal((await a.post(`${L}/together`, { type: 'movie', tmdb_id: 4242 })).status, 200);
+      assert.equal((await stateOf(a, 'movie', 4242)).status, 'seen');
+      r = (await beaAsk('')).data;
+      assert.deepEqual(r.questions.map((q) => [q.tmdb_id, q.by]), [[4242, 'Onno']]);
+      assert.equal(r.items.find((i) => i.tmdb_id === 4242).seen, false, 'nothing changes without her yes');
+      await beaAsk('/answer', { id: r.questions[0].id, yes: true });
+      r = (await beaAsk('')).data;
+      assert.deepEqual([r.questions.length, r.items.find((i) => i.tmdb_id === 4242).seen], [0, true]);
+      assert.deepEqual(r.items.find((i) => i.tmdb_id === 4242).seen_by.map((w) => w.name), ['Onno']);
+      await a.put(`${L}/prefs`, { show_seen: false });
+      assert.deepEqual((await beaAsk('')).data.items.find((i) => i.tmdb_id === 4242).seen_by, [], 'the owner can switch that off');
+
+      // With approval: a suggestion, and her name stays with it.
+      await a.put(`${L}/invites/${bea.id}`, { direct: false });
+      assert.equal((await beaAsk('/items', { type: 'movie', tmdb_id: 27205, on: true })).data.status, 'sent');
+      const sug = (await a.get(`${L}/link`)).data.suggestions[0];
+      assert.equal(sug.who, 'Bea');
+      await a.post(`${L}/suggestions/${sug.id}`, { accept: true });
+      assert.equal((await a.get(L)).data.items.find((i) => i.tmdb_id === 27205).added_by, 'Bea');
+
+      // Another list has nothing to do with it, and withdrawing ends the access at once. What she added stays, with her name.
+      const other = (await a.post('/api/lists', { name: 'Other' })).data.list;
+      const piet = (await a.post(`/api/lists/${other.id}/invites`, { name: 'Piet' })).data.invites[0];
+      assert.equal((await ask(pub, `/api/share/${piet.token}`, { headers: { Cookie } })).status, 401);
+      await a.del(`${L}/invites/${bea.id}`);
+      assert.deepEqual([(await beaAsk('')).status, (await beaAsk('')).text], [404, 'Not found']);
+      assert.equal((await a.get(L)).data.items.find((i) => i.tmdb_id === 155).added_by, 'Bea');
+
+      // The check sees when an address leads to the whole app; switching off closes the port.
+      assert.equal((await a.put('/api/public-share', { on: false })).data.running, false);
+      await assert.rejects(fetch(pub));
+    } finally {
+      await a.stop();
+    }
+  });
+
+  await step('The same list on two servers: changes both ways, watch status, watched together, catching up and withdrawing', async () => {
+    const a = await startApp({ ...fullEnv, SHARE_LINKS_ALLOW_PRIVATE: '1' });
+    const b = await startApp({ ...fullEnv, SHARE_LINKS_ALLOW_PRIVATE: '1' });
+    const until = async (fn, what) => {
+      for (let i = 0; i < 60; i++) {
+        if (await fn()) return;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.fail(what);
+    };
+    try {
+      await b.put(`/api/users/${(await b.get('/api/me')).data.id}`, { name: 'Kees' });
+      const list = (await a.post('/api/lists', { name: 'Together' })).data.list;
+      const A = `/api/lists/${list.id}`;
+      for (const id of [603, 155]) await a.post(`${A}/items`, { type: 'movie', tmdb_id: id });
+      const made = (await a.post(`${A}/invites`, { name: 'Bea' })).data;
+      const link = `${a.base}/s/${made.invites[0].token}`;
+
+      assert.equal((await b.post('/api/lists/subscribe', { url: link })).status, 400, 'asks for the code');
+      assert.equal((await b.post('/api/lists/subscribe', { url: link, code: 'AAAA-AAAA' })).status, 403);
+      assert.equal((await a.post('/api/lists/subscribe', { url: link, code: made.made.code })).status, 409, 'not on the same server');
+      let r = await b.post('/api/lists/subscribe', { url: link, code: made.made.code });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      const B = `/api/lists/${r.data.list.id}`;
+      assert.equal(r.data.list.synced, true);
+      const ids = async (app, L) => (await app.get(L)).data.items.map((i) => i.tmdb_id).sort((x, y) => x - y);
+      const sync = async () => { const x = await b.post(`${B}/refresh`, {}); assert.equal(x.data.checked.ok, true, JSON.stringify(x.data.checked)); };
+      assert.deepEqual(await ids(b, B), [155, 603]);
+      assert.equal((await b.get(B)).data.items[0].added_by, 'Onno');
+      assert.equal((await b.post(`${B}/invites`, { name: 'X' })).status, 409, 'only the owner invites');
+
+      // Kees (called Bea in the invitation) adds one and removes one: it is at Onno's by itself, without approval.
+      await b.post(`${B}/items`, { type: 'tv', tmdb_id: 1396 });
+      await b.post(`${B}/items`, { type: 'movie', tmdb_id: 155, on: false });
+      await until(async () => (await ids(a, A)).join() === '603,1396', 'the change arrives at the owner');
+      assert.equal((await a.get(A)).data.items.find((i) => i.tmdb_id === 1396).added_by, 'Bea');
+      assert.equal((await b.get(B)).data.items.find((i) => i.tmdb_id === 1396).added_by, 'Kees');
+      // And the other way round.
+      await a.post(`${A}/items`, { type: 'movie', tmdb_id: 4242 });
+      await a.post(`${A}/items`, { type: 'movie', tmdb_id: 603, on: false });
+      await sync();
+      assert.deepEqual(await ids(b, B), [1396, 4242]);
+      // The same title out and in again: the last change counts, on both sides.
+      await b.post(`${B}/items`, { type: 'movie', tmdb_id: 4242, on: false });
+      await sync();
+      assert.deepEqual(await ids(a, A), [1396]);
+      await a.post(`${A}/items`, { type: 'movie', tmdb_id: 4242 });
+      await sync();
+      await sync();
+      assert.deepEqual([await ids(a, A), await ids(b, B)], [[1396, 4242], [1396, 4242]]);
+
+      // Watch status: shown, never taken over. For a series: how far.
+      await b.post('/api/watched', { type: 'movie', tmdb_id: 4242 });
+      await b.post('/api/watched', { type: 'tv', tmdb_id: 1396, season: 1, episode: 1 });
+      await sync();
+      const seen = Object.fromEntries((await a.get(A)).data.items.map((i) => [i.tmdb_id, i.seen_by]));
+      assert.deepEqual(seen[4242], [{ name: 'Bea', status: 'seen', season: null, episode: null }]);
+      assert.deepEqual(seen[1396], [{ name: 'Bea', status: 'partial', season: 1, episode: 1 }]);
+      assert.equal((await stateOf(a, 'movie', 4242)).status, 'unseen');
+      await b.put(`${B}/prefs`, { show_seen: false });
+      await sync();
+      assert.deepEqual((await a.get(A)).data.items.flatMap((i) => i.seen_by), []);
+
+      // Watched together from the other side: a question for Onno, in the notifications too. His yes changes his status, his no does not.
+      await b.post(`${B}/together`, { type: 'tv', tmdb_id: 1396, season: 1, episode: 2 });
+      await until(async () => (await a.get(`${A}/together`)).data.questions.length === 1, 'the question arrives');
+      const q = (await a.get(`${A}/together`)).data.questions[0];
+      assert.deepEqual([q.by, q.season, q.episode], ['Bea', 1, 2]);
+      assert.ok((await a.get('/api/inbox')).data.items.some((i) => i.kind === 'together' && /Bea/.test(i.text)));
+      assert.equal((await stateOf(a, 'tv', 1396)).watched_count, 0);
+      await a.post(`${A}/together/${q.id}`, { yes: true });
+      assert.equal((await stateOf(a, 'tv', 1396)).watched_count, 1);
+      assert.equal((await a.post(`${A}/together/${q.id}`, { yes: true })).status, 404, 'answered once');
+      // And from Onno to Kees; a second sync does not ask again.
+      await a.post(`${A}/items`, { type: 'movie', tmdb_id: 7777 });
+      await a.post(`${A}/together`, { type: 'movie', tmdb_id: 7777 });
+      await sync();
+      await sync();
+      const qb = (await b.get(`${B}/together`)).data.questions;
+      assert.deepEqual(qb.map((x) => [x.tmdb_id, x.by]), [[7777, 'Onno']]);
+      await b.post(`${B}/together/${qb[0].id}`, { yes: false });
+      await sync();
+      assert.equal((await b.get(`${B}/together`)).data.questions.length, 0);
+      assert.equal((await stateOf(b, 'movie', 7777)).status, 'unseen');
+
+      // With approval: what Kees adds waits, what he removes stays at Onno's.
+      const inv = (await a.get(`${A}/invites`)).data.invites[0];
+      assert.equal(inv.server, true);
+      await a.put(`${A}/invites/${inv.id}`, { direct: false });
+      await b.post(`${B}/items`, { type: 'movie', tmdb_id: 27205 });
+      await b.post(`${B}/items`, { type: 'movie', tmdb_id: 7777, on: false });
+      await sync();
+      await sync();
+      assert.ok(!(await ids(a, A)).includes(27205) && (await ids(a, A)).includes(7777));
+      assert.ok((await ids(b, B)).includes(27205) && !(await ids(b, B)).includes(7777));
+      assert.deepEqual((await a.get(`${A}/link`)).data.suggestions.map((x) => [x.tmdb_id, x.who]), [[27205, 'Bea']]);
+
+      // Rubbish from a coupled server does no harm.
+      const key = (() => { const d = new DatabaseSync(path.join(b.dir, DB_FILE)); try { return d.prepare('SELECT key FROM list_subscriptions').get().key; } finally { d.close(); } })();
+      const raw = (body) => fetch(`${link.replace('/s/', '/api/share/')}/sync`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: JSON.stringify(body) });
+      const had = await ids(a, A);
+      assert.equal((await raw({ format: 9 })).status, 400);
+      assert.equal((await raw({ format: 2, now: 'x', changes: [null, 5, { type: 'x', tmdb_id: 1, on: true }, { type: 'movie', tmdb_id: -1, on: true }, { type: 'movie', tmdb_id: 66666666, on: true, at: 9e99 }], seen: 'x', together: [{ uid: '1' }, null], got: [{}] })).status, 200);
+      assert.deepEqual(await ids(a, A), had);
+      assert.equal((await fetch(`${link.replace('/s/', '/api/share/')}`, { headers: { Authorization: `Bearer ${key}` } })).status, 404, 'the key of a server only syncs');
+
+      // Withdrawn: it stops, and what Kees has stays.
+      await a.del(`${A}/invites/${inv.id}`);
+      const last = await ids(b, B);
+      r = await b.post(`${B}/refresh`, {});
+      assert.equal(r.data.checked.ok, false);
+      assert.deepEqual(await ids(b, B), last);
+    } finally {
+      await Promise.all([a.stop(), b.stop()]);
+    }
+  });
+
   await step('sharing a list with a link: a list from a link of someone else, updates only after approval, suggestions go back', async () => {
     const a = await startApp({ ...fullEnv, PUBLIC_URL: 'https://kijklijst.example' }); // the owner
     const b = await startApp({ ...fullEnv, SHARE_LINKS_ALLOW_PRIVATE: '1' }); // someone with an installation of their own, in the same test network

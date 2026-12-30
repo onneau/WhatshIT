@@ -13,19 +13,22 @@ import { t } from './i18n.js';
 //     as an update that they accept or ignore. What they add themselves to such a list goes back to the owner as a suggestion.
 // Nothing changes in the other person's lists without their approval, on both sides. The link works for this one list only and can be
 // switched off at any moment.
+//
+// This is the link without a code: whoever has it can use it, so it only works through the address of the app itself and never on the port for
+// the internet. Inviting someone by name, with a one-time code, and keeping two servers the same is in src/invites.js.
 
 const SHARE_FORMAT = 1; // the version of what a link serves, so that a newer app can recognise an older server and the other way round
-const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+export const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const MAX_PENDING = 50; // suggestions that may be waiting for approval per list
 const MAX_REMOTE_ITEMS = 500; // titles that we take over from someone else's list
 const REFRESH_TITLES = 20; // new titles per check of which we fetch the details (for the poster) straight away
 const MAX_BODY = 2_000_000;
 
-const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const clean = (v, max) => String(v ?? '').replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
+export const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+export const clean = (v, max) => String(v ?? '').replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
 
 // A simple limiter: at most `limit` actions per key in `windowMs`. In memory; that is enough, a restart only gives a visitor a fresh start.
-function limiter() {
+export function limiter() {
   const hits = new Map();
   return {
     take(key, limit, windowMs) {
@@ -43,7 +46,7 @@ function limiter() {
   };
 }
 
-export function createShareLinks({ db, cfg, tmdb, lists, log, brand }) {
+export function createShareLinks({ db, cfg, tmdb, lists, log, brand, invites }) {
   const rate = limiter();
   const tooMany = () => Object.assign(httpError(429, t('Too many requests. Try again in a few minutes.')), { retryAfter: 120 });
 
@@ -105,7 +108,10 @@ export function createShareLinks({ db, cfg, tmdb, lists, log, brand }) {
     const l = lists.requireOwner(userId, listId);
     const s = db.prepare('SELECT * FROM list_suggestions WHERE id = ? AND list_id = ?').get(Number(suggestionId), l.id);
     if (!s) throw httpError(404, t('This suggestion no longer exists.'));
-    if (accept) await lists.setItem(userId, l.id, s.type, Number(s.tmdb_id), true);
+    if (accept) {
+      await lists.setItem(userId, l.id, s.type, Number(s.tmdb_id), true);
+      if (s.who) db.prepare('UPDATE list_items SET added_name = ? WHERE list_id = ? AND type = ? AND tmdb_id = ?').run(s.who, l.id, s.type, s.tmdb_id); // whose idea it was
+    }
     db.prepare('DELETE FROM list_suggestions WHERE id = ?').run(s.id);
     return status(userId, listId);
   }
@@ -201,6 +207,10 @@ export function createShareLinks({ db, cfg, tmdb, lists, log, brand }) {
       res.stream.destroy();
       throw Object.assign(httpError(404, t('This link no longer works. Ask the person who sent it for a new one.')), { gone: true });
     }
+    if (res.status === 401) {
+      res.stream.destroy();
+      throw httpError(400, t('This link comes with a code. Enter the code you received as well.'));
+    }
     if (res.status !== 200) {
       res.stream.destroy();
       throw httpError(502, t('The server of the list answered with an error ({status})', { status: res.status }));
@@ -254,13 +264,14 @@ export function createShareLinks({ db, cfg, tmdb, lists, log, brand }) {
   };
 
   // Adds a list from a link: it becomes a list of their own, filled with what is in it now.
-  async function subscribe(userId, input) {
+  async function subscribe(userId, input, code) {
     const link = parseLink(input);
     const dup = db.prepare('SELECT s.list_id FROM list_subscriptions s JOIN lists l ON l.id = s.list_id WHERE l.user_id = ? AND s.url = ?').get(Number(userId), link.page);
     if (dup) throw httpError(409, t('You already have this list.'));
     // A link to a list on this very server is of no use: that is something to share with people, not to copy.
     const mine = listFor(link.page.slice(link.page.lastIndexOf('/') + 1));
-    if (mine) throw httpError(409, t('This link belongs to a list of this app itself. Open the list under Lists.'));
+    if (mine || invites.has(link.page.slice(link.page.lastIndexOf('/') + 1))) throw httpError(409, t('This link belongs to a list of this app itself. Open the list under Lists.'));
+    if (clean(code, 40)) return invites.join(userId, link.page, code, uniqueName);
     const remote = await fetchRemote(link.data);
     const list = lists.create(userId, { name: uniqueName(userId, remote.name), description: remote.description });
     try {
@@ -285,6 +296,7 @@ export function createShareLinks({ db, cfg, tmdb, lists, log, brand }) {
   async function refresh(listId) {
     const sub = subOf.get(Number(listId));
     if (!sub) return null;
+    if (sub.key) return invites.syncNow(sub.list_id);
     const mark = (ok, text) => db.prepare('UPDATE list_subscriptions SET checked_at = ?, status = ?, status_ok = ? WHERE list_id = ?').run(Date.now(), text, ok ? 1 : 0, sub.list_id);
     let remote;
     try {
@@ -332,7 +344,7 @@ export function createShareLinks({ db, cfg, tmdb, lists, log, brand }) {
   }
 
   async function refreshAll() {
-    for (const s of db.prepare('SELECT list_id FROM list_subscriptions').all()) {
+    for (const s of db.prepare('SELECT list_id FROM list_subscriptions WHERE key IS NULL').all()) {
       try {
         await refresh(s.list_id);
       } catch (e) {
@@ -385,6 +397,7 @@ export function createShareLinks({ db, cfg, tmdb, lists, log, brand }) {
   function afterChange(listId, type, tmdbId, on) {
     const sub = subOf.get(Number(listId));
     if (!sub) return;
+    if (sub.key) return invites.soon(listId);
     if (on === false) {
       db.prepare('DELETE FROM list_outbound WHERE list_id = ? AND type = ? AND tmdb_id = ?').run(Number(listId), type, tmdbId);
       return;
@@ -429,7 +442,7 @@ export function createShareLinks({ db, cfg, tmdb, lists, log, brand }) {
   }
   function shapeSub(sub) {
     return {
-      host: hostOf(sub.url), name: sub.remote_name, by: sub.remote_by, can_suggest: !!sub.can_suggest,
+      host: hostOf(sub.url), synced: !!sub.key, name: sub.remote_name, by: sub.remote_by, can_suggest: !!sub.can_suggest,
       checked_at: sub.checked_at || null, ok: sub.status_ok == null ? null : !!sub.status_ok, status: sub.status || null,
       pending: db.prepare('SELECT COUNT(*) AS n FROM list_pending WHERE list_id = ?').get(sub.list_id).n,
     };
@@ -460,8 +473,9 @@ export function createShareLinks({ db, cfg, tmdb, lists, log, brand }) {
       const text = n > 1 ? t('{n} updates are waiting for you', { n }) : t('1 update is waiting for you');
       items.push({ key: `u${r.id}`, kind: 'updates', list_id: Number(r.id), name: r.name, count: n, mark: Number(r.mark), text });
     }
+    items.push(...invites.inbox(uid));
     const watch = !!db.prepare(
-      `SELECT 1 FROM lists l WHERE l.user_id = ? AND (EXISTS (SELECT 1 FROM list_links k WHERE k.list_id = l.id) OR EXISTS (SELECT 1 FROM list_subscriptions s WHERE s.list_id = l.id)) LIMIT 1`,
+      `SELECT 1 FROM lists l WHERE l.user_id = ? AND (EXISTS (SELECT 1 FROM list_links k WHERE k.list_id = l.id) OR EXISTS (SELECT 1 FROM list_subscriptions s WHERE s.list_id = l.id) OR EXISTS (SELECT 1 FROM list_invites v WHERE v.list_id = l.id)) LIMIT 1`,
     ).get(uid);
     return { items, count: items.reduce((a, i) => a + i.count, 0), watch, channel: t('Lists: something to approve') };
   }

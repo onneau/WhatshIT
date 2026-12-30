@@ -36,7 +36,7 @@ Everything you see comes from a local database. That is why it is fast: with 500
 - **Trailer and recap.** A title has a **Trailer** button (the best YouTube video, in your language if there is one) with **Share link**, and for a series you partly watched **Recap**: a short summary of the last episodes you saw, without spoilers, plus a search for a recap video.
 - **Settings in submenus.** At the top of Settings is a bar with sections: **View** (cards per row, and for the admin the logos), **Account** (name, password, Plex token), **My IPTV**, **Android app** (wifi, updating, server address; only in the app or if there is an app to download), and for the admin **Users** (with the TVs) and **Connections**, and **About**. Each section has its own address (for example `#settings/koppelingen`), so Back and refresh bring you to the same section again.
 - **Logos.** Under Settings, View, Logos you choose a logo for IMDb, Rotten Tomatoes, Metacritic and Kodi yourself (svg, png or webp, at most 300 kB). The ratings and the Kodi button then show that logo; without a logo the name of the service is shown. WhatshIT contains no logos itself. The files are in the `logos` folder in your data folder (so also in your backup). Choosing files works in your phone's browser, not in the Android app.
-- **Sharing lists with a link.** You make a secret link of one of your own lists and send it through Signal, WhatsApp or another messenger. Whoever gets it sees the list and can suggest titles; you decide what goes in. If that person has WhatshIT of their own, they add the list to their own app and changes only arrive once they approve them (see [Sharing lists with a link](#sharing-lists-with-a-link)).
+- **Inviting people to a list.** You invite someone by name, with a link of their own and a one-time code. That person sees the list, adds titles and marks what they watched. If they have WhatshIT of their own, the list stays the same on both servers (see [Inviting people to a list](#inviting-people-to-a-list)).
 - **Profile picture.** Every user has a picture next to their name: by default a coloured letter, or pick one from a set of drawings in six colours, or upload a picture of your own (see [Choosing a profile picture](#choosing-a-profile-picture)).
 - **Extra sources besides TMDB.** Ratings from IMDb, Rotten Tomatoes and Metacritic (via OMDb, free key, optional) and the air time and channel of the next episode (via TVmaze, no key). If a description is missing in your language, WhatshIT shows the English one, with a note.
 - Your own API (see below) for your own scripts.
@@ -423,11 +423,39 @@ Two settings in `.env`, only there because a wrong value opens your network:
 
 For the admin nothing changes: the provider they enter under Settings may also be on the own network.
 
-## Sharing lists with a link
+## Inviting people to a list
 
-You share one of your own lists with people who have no account on your WhatshIT (or no WhatshIT at all) with a secret link. Unlike **Share** (with users of your own WhatshIT), no login is needed here.
+You invite someone by name, also if that person has no account with you. Open the list, choose **Invite** and enter a name. WhatshIT then prepares two messages: the invitation with the link, and the code. You can still change the text, and you send them with **Share** or **WhatsApp**.
 
-**Making the link.** Open the list and choose **Link**, **Make a link**. You get an address like `https://your-address/s/…` with a long secret code, plus the buttons **Copy link** and (on a phone) **Send…** to put it straight into Signal, WhatsApp or another messenger. **New link** makes a different code, after which the old one stops working at once; **Switch off the link** turns the link off completely. Whoever has the link can do everything listed below, so only send it to people you trust. A list has at most one link.
+- **Send the code another way** than the invitation. Whoever only has the link sees nothing, not even the name of the list. Whoever only has the code can do nothing with it.
+- **The code works once**, on one device, and expires after 7 days or after 5 wrong tries. After that the device is remembered. For a second device you make a **New code**.
+- **You see who has access** and withdraw it per person. That works at once, on all their devices. As soon as someone opens the list you get a notification.
+- **What someone you invited can do:** look at the list, add titles, take out their own titles and mark what they watched. Every title says who added it. If you want to approve titles first, switch off **Changes go straight into the list** for that person.
+
+### Keeping the list the same on two servers
+
+Does the other person have WhatshIT or WhatshIT too (version 3.25.0 or newer)? Then they choose **Add from a link** under **Lists** and enter the link and the code. From then on the list is the same on both sides: adding and removing go back and forth by themselves. The latest change counts. If a server was off for a while, it catches up afterwards. Only your server has to be reachable from outside; the other one asks for changes every 5 minutes, and at once when someone opens or changes the list. Nothing else crosses over than this list and what was watched of these titles.
+
+### Who watched what, and Watched together
+
+A title says **Watched by Anna**, or how far she is in a series. Your own status never changes because of that. If you watched together, choose **Watched together** on the page of the title (for a series with the season and the episode). For you it counts at once, and the others are asked whether they watched it too. Only with **Yes, watched** does it change for them. If you do not want others to see what you watched, switch off **The others see what I watched of this list** in the list. For housemates with whom you share a list at home it is off until they switch it on themselves.
+
+### Only shared lists over the internet
+
+For people outside your home WhatshIT has a second port (8687 by default) on which only invitations exist. Logging in, your other lists, settings, IPTV and Kodi are not there. Whoever has no valid link only gets "Not found" and cannot see what is running. The port is closed until you switch it on.
+
+1. Switch it on under **Settings**, **Connections**, **Sharing lists over the internet**, with your public address, for example `https://list.yourname.synology.me`.
+2. Let your reverse proxy forward that address (https, port 443) to `http://IP-OF-WHATSHIT:8687`. On a Synology: **Control Panel**, **Login Portal**, **Advanced**, **Reverse Proxy**. After that choose the certificate for this address under **Security**, **Certificate**, **Settings**.
+3. In your router, forward only port 443 to the reverse proxy. Never port 8686, 8687, 5000 or 5001.
+4. Choose **Check the address**. WhatshIT warns you if the address leads to the whole app by accident.
+
+If you use Docker, publish port 8687 as well (`-p 8687:8687`).
+
+## Sharing lists with a link without a code
+
+This older way only works where WhatshIT itself can be reached, not through the port for the internet. You share one of your own lists with people who have no account on your WhatshIT (or no WhatshIT at all) with a secret link. Unlike **Share** (with users of your own WhatshIT), no login is needed here.
+
+**Making the link.** Open the list and choose **Invite**, **Link without a code (only at home)**, **Make a link**. You get an address like `https://your-address/s/…` with a long secret code, plus the buttons **Copy link** and (on a phone) **Send…** to put it straight into Signal, WhatsApp or another messenger. **New link** makes a different code, after which the old one stops working at once; **Switch off the link** turns the link off completely. Whoever has the link can do everything listed below, so only send it to people you trust. A list has at most one link.
 
 **The address must be reachable.** The link contains the address with which you opened WhatshIT yourself. If you open WhatshIT through an address on your own network (such as `192.168.1.20:8686`), people outside it cannot open the link, and WhatshIT warns you about that. Set `PUBLIC_URL` in `.env` to the public address of your WhatshIT (for example `https://whatshit.example.com`, see [Safely over the internet](#safely-over-the-internet)); the links then always use that address. A link only works as long as your WhatshIT is reachable.
 
@@ -437,7 +465,7 @@ You share one of your own lists with people who have no account on your WhatshIT
 
 **Notification on your phone.** From version 1.7.0 the Android app also gives a notification when it is closed. As soon as you have a list with a link to share (or follow one), Android asks once whether that is allowed. After that you can switch it on or off under **Settings**, **Android app**. The app asks your own server about every 15 minutes, without a service from Google or anyone else; when your phone is asleep, Android sometimes waits longer. If your server can only be reached at home, the notification comes when you are home again. On a TV, in a browser and on an iPhone or iPad there is no notification outside the page; there you see the number and the message as soon as you open WhatshIT.
 
-**Do you have WhatshIT yourself?** Under **Lists**, choose **Add from a link** and paste the link. You get a list of your own with what is in it now (with the name of the sender mentioned). That list stays yours: you can put titles in it or take them out and share it with people of your own WhatshIT. What the sender adds or removes afterwards does not arrive by itself: WhatshIT checks the link every half hour (if automatic sync is on) and immediately with **Check now**, and shows the changes, after which you choose per title, or **Accept all**, **Add** (or **Remove**) or **Ignore**. An ignored change does not come back. Titles that you put in such a list yourself go back to the sender as a suggestion, which they approve in turn; removing does not go back. If the link is switched off or the server cannot be reached, the list says so and everything stays as it was.
+**Do you have WhatshIT yourself?** Under **Lists**, choose **Add from a link** and paste the link; leave the field for the code empty. You get a list of your own with what is in it now (with the name of the sender mentioned). That list stays yours: you can put titles in it or take them out and share it with people of your own WhatshIT. What the sender adds or removes afterwards does not arrive by itself: WhatshIT checks the link every half hour (if automatic sync is on) and immediately with **Check now**, and shows the changes, after which you choose per title, or **Accept all**, **Add** (or **Remove**) or **Ignore**. An ignored change does not come back. Titles that you put in such a list yourself go back to the sender as a suggestion, which they approve in turn; removing does not go back. If the link is switched off or the server cannot be reached, the list says so and everything stays as it was.
 
 **Security.** The link only works for that one list and without your password. A list that you received through a link cannot be shared again through a link by you. The address in a link that you paste yourself is checked in the same way as the addresses of IPTV providers: an address on your own network or a reserved address is refused. If the two installations are in the same network (for example at two family members' homes), set `SHARE_LINKS_ALLOW_PRIVATE=1` in the recipient's `.env`. The link itself is not in the log and not in answers of the server to anyone but the owner. Keeping two lists fully in sync in both directions is not (yet) part of it: you always decide for yourself what you take over.
 

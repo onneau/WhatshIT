@@ -892,6 +892,15 @@
       run: quickLists,
     });
 
+    if (!tv && S.view === 'lists' && S.listId && Array.isArray(item.seen_by)) {
+      out.push({
+        key: 'together',
+        icon: 'eye',
+        label: t('Watched together'),
+        run: () => quickAct({ call: () => api(`/api/lists/${S.listId}/together`, ref), done: t('Watched. The others are asked whether they watched it too.') }),
+      });
+    }
+
     if (st.dismissed || (!st.watchlist && st.status === 'unseen')) {
       const hide = !st.dismissed;
       out.push({
@@ -1444,8 +1453,9 @@
   function shareLine(l) {
     if (!l.mine) return h('span', { class: 'lshare' }, t('From {owner} · {rights}', { owner: l.owner.name, rights: l.can_edit ? t('add to it together') : t('view only') }));
     const bits = [];
-    if (l.subscribed) bits.push(t('From a link on {host}', { host: l.subscribed.host }));
+    if (l.subscribed) bits.push(l.synced ? t('The same as at {name}', { name: l.subscribed.by || l.subscribed.host }) : t('From a link on {host}', { host: l.subscribed.host }));
     if (l.shared_count > 0) bits.push(tn(l.shared_count, 'Shared with {n} person', 'Shared with {n} people'));
+    if (l.invites > 0) bits.push(tn(l.invites, '{n} person invited', '{n} people invited'));
     if (l.link) bits.push(t('Link to share'));
     return bits.length ? h('span', { class: 'lshare' }, bits.join(' · ')) : null;
   }
@@ -1495,6 +1505,179 @@
     else box.append(h('p', { class: 'note' }, t('Loading…')));
     api(`/api/lists/${list.id}/link`).then((d) => { if (!busy) { draw(d.suggestions); changed(d, true); } }).catch((e) => { box.append(err); err.textContent = e.message; });
     return box;
+  }
+
+  /* ---- inviting someone by name, with a link and a one-time code ---- */
+
+  const dayText = (ms) => new Date(ms).toLocaleDateString(i18n.locale, { day: 'numeric', month: 'long' });
+
+  // One of the two messages, ready to send. You can change the text first; "Share" opens the messengers of your phone.
+  function messageBox(title, text, note) {
+    const area = h('textarea', { class: 'field msgtext', rows: String(text.split('\n').length + 2), 'aria-label': title }, text);
+    const wa = h('span', { class: 'lbtns' });
+    const drawWa = () => fill(wa, sourceLink('WhatsApp', `https://wa.me/?text=${encodeURIComponent(area.value)}`, 'btn small'));
+    area.addEventListener('input', drawWa);
+    drawWa();
+    const send = h('button', { class: 'btn small primary', type: 'button', onclick: async () => {
+      if (typeof navigator.share === 'function') {
+        try {
+          return await navigator.share({ text: area.value });
+        } catch (e) {
+          if (e?.name === 'AbortError') return;
+        }
+      }
+      toast((await copyText(area.value)) ? t('Copied. Paste it into a message.') : t("Copying doesn't work here. Select the text and copy it yourself."));
+    } }, t('Share'));
+    return h('div', { class: 'msgbox' }, h('h3', { class: 'fh' }, title), area, h('div', { class: 'uact' }, send, wa), note ? h('p', { class: 'note' }, note) : null);
+  }
+
+  const inviteText = (list, v, url) => [
+    `🍿 *${t('Hi {name}, you are invited!', { name: v.name })}*`, '',
+    t('{owner} shares the list {list} with you on {app}.', { owner: list.owner.name, list: `*${list.name}*` }), '',
+    `🎬 ${t('See what is on it')}`,
+    `💡 ${v.direct ? t('Add movies and series yourself') : t('Suggest movies and series yourself')}`, '',
+    `👉 ${url}`, '',
+    `🔐 ${t('You need a code. {owner} sends it to you separately.', { owner: list.owner.name })}`,
+  ].join('\n');
+  // Without the link and without the name of the list: whoever only sees this message can do nothing with it.
+  const codeText = (made) => [
+    `🔐 *${t('Your code for {app}')}*`, '', `*${made.code}*`, '',
+    `⏳ ${t('Valid until {date}, for one device', { date: dayText(made.until) })}`,
+    `🤫 ${t('For you only, do not pass it on')}`,
+  ].join('\n');
+
+  // Who is invited to a list: invite, send the link and the code, see who has access and take it away.
+  function inviteEditor(list, changed, close) {
+    const box = h('div', { class: 'sharebox' }, h('p', { class: 'note' }, t('Loading…')));
+    const err = h('p', { class: 'formerr', role: 'alert' });
+    let data = null;
+    let made = null; // the code that was just made: the only moment that anyone can read it
+    let showing = null; // the invitation whose link is being sent again
+
+    const urlOf = (v) => `${data.base || location.origin}/s/${v.token}`;
+    async function call(path, body, method) {
+      err.textContent = '';
+      try {
+        const r = await api(`/api/lists/${list.id}/invites${path}`, body, method);
+        data = r;
+        made = r.made || null;
+        showing = null;
+        draw();
+        changed(r);
+        if (made) box.querySelector('.msgbox')?.scrollIntoView({ block: 'nearest' });
+        return true;
+      } catch (e) {
+        err.textContent = e.message;
+        return false;
+      }
+    }
+
+    function row(v) {
+      const state = v.server ? t('Own server') : v.browsers ? tn(v.browsers, '{n} device', '{n} devices') : t('Not opened yet');
+      const bits = [state, v.last_seen ? t('last seen {date}', { date: dayText(v.last_seen) }) : null, v.code_until ? t('code valid until {date}', { date: dayText(v.code_until) }) : v.browsers || v.server ? null : t('the code is no longer valid')];
+      const direct = h('input', { type: 'checkbox', id: `iv-${v.id}`, checked: v.direct, onchange: () => call(`/${v.id}`, { direct: direct.checked }, 'PUT') });
+      return h('li', { class: 'sugg invite' },
+        h('div', { class: 'sinfo' }, h('b', {}, v.name), h('small', {}, bits.filter(Boolean).join(' · '))),
+        h('span', { class: 'check' }, direct, h('label', { for: `iv-${v.id}` }, t('Changes go straight into the list'))),
+        h('div', { class: 'uact' },
+          h('button', { class: 'btn small', type: 'button', onclick: () => { made = null; showing = showing === v.id ? null : v.id; draw(); } }, t('Invitation')),
+          h('button', { class: 'btn small', type: 'button', onclick: async () => {
+            if (v.code_until && !await askYesNo({ title: t('Make a new code?'), text: t('The code that {name} may already have stops working.', { name: v.name }), yes: t('New code'), no: t('Cancel') })) return;
+            call(`/${v.id}/code`, {});
+          } }, t('New code')),
+          h('button', { class: 'btn small', type: 'button', onclick: async () => {
+            if (await askYesNo({ title: t('Withdraw the access of {name}?', { name: v.name }), text: t('{name} can no longer open the list, on any device. What {name} added stays.', { name: v.name }), yes: t('Withdraw'), no: t('Cancel') })) call(`/${v.id}`, undefined, 'DELETE');
+          } }, t('Withdraw'))),
+        showing === v.id ? messageBox(t('The invitation'), inviteText(list, v, urlOf(v)), t('A new device needs a new code.')) : null);
+    }
+
+    function draw() {
+      const name = h('input', { class: 'field', id: 'iv-name', maxlength: '40', autocomplete: 'off', placeholder: t('For example Anna') });
+      const direct = h('input', { type: 'checkbox', id: 'iv-direct', checked: true });
+      const go = h('button', { class: 'btn small primary', type: 'submit' }, t('Invite'));
+      const form = h('form', { class: 'lform', novalidate: true },
+        h('label', { class: 'lbl', for: 'iv-name' }, t('Who do you invite?'), name),
+        h('span', { class: 'check' }, direct, h('label', { for: 'iv-direct' }, t('Changes go straight into the list'))),
+        err,
+        h('div', { class: 'uact' }, go, h('button', { class: 'btn small', type: 'button', onclick: close }, t('Close'))));
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        go.disabled = true;
+        if (!await call('', { name: name.value, direct: direct.checked })) go.disabled = false;
+      });
+      const who = made && data.invites.find((v) => v.id === made.id);
+      const old = h('details', { class: 'oldlink', open: !!list.link }, h('summary', {}, t('Link without a code (only at home)')));
+      const fillOld = () => { if (old.open && !old.querySelector('.sharebox')) old.append(linkEditor(list, changed, close)); };
+      old.addEventListener('toggle', fillOld);
+      fillOld();
+      fill(box,
+        h('p', { class: 'lead' }, t('Everyone you invite gets a link of their own and a one-time code. Without the code nobody sees anything, not even the name of the list.')),
+        data.on_internet ? null : h('p', { class: 'note warn' }, t('Sharing over the internet is off, so the link only works where {app} itself can be reached.'), ' ',
+          S.me?.admin ? h('a', { href: '#settings/connections' }, t('Switch it on')) : null),
+        who ? h('div', { class: 'msgs' },
+          who.opened_at ? null : messageBox(t('1. The invitation'), inviteText(list, who, urlOf(who))),
+          messageBox(who.opened_at ? t('The new code') : t('2. The code'), codeText(made), t('Send the code another way than the invitation, for example by text message or phone. You see this code only now.'))) : null,
+        data.invites.length ? h('ul', { class: 'suggs' }, data.invites.map(row)) : null,
+        form, old);
+    }
+    api(`/api/lists/${list.id}/invites`).then((d) => { data = d; draw(); }).catch((e) => fill(box, h('p', { class: 'formerr' }, e.message), h('button', { class: 'btn small', type: 'button', onclick: close }, t('Close'))));
+    return box;
+  }
+
+  // What the others watched of a title: "Watched by Anna", or how far they are in a series.
+  function seenText(who) {
+    const all = (who || []).filter((w) => w.status === 'seen').map((w) => w.name);
+    const part = (who || []).filter((w) => w.status !== 'seen').map((w) => (w.season ? `${w.name}: ${epCode(w.season, w.episode || 1)}` : w.name));
+    return [all.length ? t('Watched by {names}', { names: all.join(', ') }) : null, ...part].filter(Boolean).join(' · ');
+  }
+
+  const questionTitle = (q) => `${q.title}${q.season == null ? '' : q.episode == null ? ` · ${t('Season {n}', { n: q.season })}` : ` · ${epCode(q.season, q.episode)}`}`;
+
+  // "Anna watched this. Did you too?" Only your own yes changes your watch status.
+  function togetherBox(list, changed) {
+    const box = h('section', { class: 'pendbox', hidden: true, 'aria-label': t('Watched together') });
+    const draw = (questions) => {
+      box.hidden = !questions.length;
+      fill(box, h('h2', { class: 'fh' }, t('Did you watch this too?')),
+        h('ul', { class: 'suggs' }, questions.map((q) => {
+          const say = async (yes) => {
+            for (const b of box.querySelectorAll('button')) b.disabled = true;
+            try {
+              const r = await api(`/api/lists/${list.id}/together/${q.id}`, { yes });
+              noteWriteback(r.writeback);
+              if (yes) toast(t('{title} is marked as watched', { title: questionTitle(q) }));
+              draw(r.questions);
+              if (yes) changed();
+              inboxCheck();
+            } catch (e) {
+              for (const b of box.querySelectorAll('button')) b.disabled = false;
+              toast(e.message, 'error');
+            }
+          };
+          return h('li', { class: 'sugg' },
+            h('div', { class: 'sposter' }, thumbEl(imgUrl(q.poster, 'w92'))),
+            h('div', { class: 'sinfo' }, h('b', {}, questionTitle(q)), h('small', {}, t('Watched together, says {name}', { name: q.by }))),
+            h('div', { class: 'uact' },
+              h('button', { class: 'btn small primary', type: 'button', onclick: () => say(true) }, t('Yes, watched')),
+              h('button', { class: 'btn small', type: 'button', onclick: () => say(false) }, t('No'))));
+        })));
+    };
+    api(`/api/lists/${list.id}/together`).then((r) => draw(r.questions)).catch(() => {});
+    return box;
+  }
+
+  // May the others in this list see what you watched?
+  function seenToggle(list) {
+    const input = h('input', { type: 'checkbox', id: 'show-seen', checked: list.show_seen });
+    input.addEventListener('change', async () => {
+      try {
+        list.show_seen = (await api(`/api/lists/${list.id}/prefs`, { show_seen: input.checked }, 'PUT')).show_seen;
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+      input.checked = list.show_seen;
+    });
+    return h('span', { class: 'check seentoggle' }, input, h('label', { for: 'show-seen' }, t('The others see what I watched of this list')));
   }
 
   // The link of a list: for sending through Signal, WhatsApp or another messenger. Whoever has it sees the list and may suggest titles;
@@ -1549,9 +1732,32 @@
     return box;
   }
 
+  // A list that is the same here and on the server of someone else.
+  function syncedBox(list, changed) {
+    const sub = list.subscribed;
+    const err = h('p', { class: 'formerr', role: 'alert' });
+    const btn = h('button', { class: 'btn small', type: 'button', onclick: async () => {
+      btn.disabled = true;
+      try {
+        const r = await api(`/api/lists/${list.id}/refresh`, {});
+        if (r.checked && !r.checked.ok) err.textContent = r.checked.message;
+        else changed();
+      } catch (e) {
+        err.textContent = e.message;
+      }
+      btn.disabled = false;
+    } }, t('Check now'));
+    const when = sub.checked_at ? new Date(sub.checked_at).toLocaleString(i18n.locale, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null;
+    return h('div', { class: 'followbox' },
+      h('p', { class: 'note' }, t('This list stays the same as the one of {name} ({host}). What you add or remove here also changes there, and the other way round.', { name: sub.by || '?', host: sub.host })),
+      h('p', { class: `note${sub.ok === false ? ' warn' : ''}` }, [sub.status, when ? t('Checked {when}', { when }) : null].filter(Boolean).join(' · ')),
+      err, h('div', { class: 'uact' }, btn));
+  }
+
   // A list that follows a link: where it comes from, and what changed at the other side. Nothing changes here until you accept it.
   function followBox(list, changed) {
     const sub = list.subscribed;
+    if (sub.synced) return syncedBox(list, changed);
     const box = h('div', { class: `followbox${sub.pending > 0 ? ' pendbox' : ''}` });
     const err = h('p', { class: 'formerr', role: 'alert' });
     let updates = [];
@@ -1616,10 +1822,12 @@
   function followForm(done, cancel) {
     const err = h('p', { class: 'formerr', role: 'alert' });
     const url = h('input', { class: 'field', id: 'f-url', type: 'url', placeholder: 'https://…/s/…', required: true, autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off' });
+    const code = h('input', { class: 'field', id: 'f-code', maxlength: '20', placeholder: 'XXXX-XXXX', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'characters' });
     const go = h('button', { class: 'btn small primary', type: 'submit' }, t('Add list'));
     const form = h('form', { class: 'lform' },
-      h('p', { class: 'lead' }, t('Paste the link that someone sent you. This list becomes a list of your own, with what is in it now. Changes over there only arrive once you accept them.')),
-      h('label', { class: 'lbl', for: 'f-url' }, t('Link'), url), err,
+      h('p', { class: 'lead' }, t('Paste the link that someone sent you, and the code that came with it. The list then stays the same on both sides. With a link without a code you get a copy, and changes over there only arrive once you accept them.')),
+      h('label', { class: 'lbl', for: 'f-url' }, t('Link'), url),
+      h('label', { class: 'lbl', for: 'f-code' }, t('Code'), code), err,
       h('div', { class: 'uact' }, go, h('button', { class: 'btn small', type: 'button', onclick: cancel }, t('Cancel'))));
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1627,7 +1835,7 @@
       go.disabled = true;
       go.textContent = t('Fetching…');
       try {
-        const r = await api('/api/lists/subscribe', { url: url.value.trim() });
+        const r = await api('/api/lists/subscribe', { url: url.value.trim(), code: code.value.trim() });
         done(r.list);
       } catch (x) {
         err.textContent = x.message;
@@ -1754,6 +1962,8 @@
     return (item) => {
       const wrap = h('div', { class: 'cwrap' }, card(item));
       if (perm.shared && item.added_by) wrap.append(h('small', { class: 'cby' }, t('by {name}', { name: item.added_by })));
+      const seen = seenText(item.seen_by);
+      if (seen) wrap.append(h('small', { class: 'cby' }, icon('eye', 12), ' ', seen));
       if (!perm.canEdit) return wrap; // view only: no cross
       wrap.classList.add('hasx');
       const x = h('button', {
@@ -1796,14 +2006,20 @@
     let sharing = false;
     let linking = false;
     let known = null; // the suggestions as we last saw them
+    let greeted = false;
 
     function drawHeader(l) {
       const back = h('a', { class: 'back', href: '#lists' }, t('← All lists'));
       if (!l) return header.replaceChildren(back, h('h1', { class: 'h' }, t('List')));
       perm.canEdit = l.can_edit;
-      perm.shared = !l.mine || l.shared_count > 0;
+      perm.shared = l.names ?? (!l.mine || l.shared_count > 0);
       const by = shareLine(l);
-      const linkBox = linking && l.mine && !l.subscribed ? linkEditor(l, (d) => { l.link = !!d.link; l.suggestions = d.suggestions.length; known = d.suggestions; refreshCards(); inboxCheck(); }, () => { linking = false; drawHeader(l); }) : null;
+      const linkBox = linking && l.mine && !l.subscribed ? inviteEditor(l, (d) => {
+        if (d.suggestions) { l.link = !!d.link; l.suggestions = d.suggestions.length; known = d.suggestions; }
+        if (d.invites) l.invites = d.invites.length;
+        refreshCards();
+        inboxCheck();
+      }, () => { linking = false; drawHeader(l); }) : null;
       const followed = l.subscribed ? followBox(l, () => { refreshCards(); inboxCheck(); }) : null;
       const waiting = l.mine && !l.subscribed && l.suggestions > 0 ? suggestionBox(l, known, (d, first) => {
         known = d.suggestions;
@@ -1842,8 +2058,8 @@
         const edit = h('button', { class: 'btn small', type: 'button', onclick: () => {
           header.replaceChildren(back, listForm(l, (u) => { drawHeader(u); toast(t('Saved')); }, () => drawHeader(l)));
         } }, t('Edit'));
-        const share = h('button', { class: 'btn small', type: 'button', 'aria-expanded': String(sharing), onclick: () => { sharing = !sharing; linking = false; drawHeader(l); } }, icon('plus', 14), t('Share'));
-        const link = l.subscribed ? null : h('button', { class: 'btn small', type: 'button', 'aria-expanded': String(linking), onclick: () => { linking = !linking; sharing = false; drawHeader(l); } }, t('Link'));
+        const share = h('button', { class: 'btn small', type: 'button', 'aria-expanded': String(sharing), onclick: () => { sharing = !sharing; linking = false; drawHeader(l); } }, icon('plus', 14), t('Share at home'));
+        const link = l.subscribed ? null : h('button', { class: 'btn small', type: 'button', 'aria-expanded': String(linking), onclick: () => { linking = !linking; sharing = false; drawHeader(l); } }, icon('plus', 14), t('Invite'));
         actions = [share, link, edit, del];
       } else {
         const leave = h('button', { class: 'btn small', type: 'button' }, confirming ? t('Sure? Leave the list') : t('Leave list'));
@@ -1872,9 +2088,19 @@
         h('h1', { class: 'h' }, l.name),
         by,
         l.description ? h('p', { class: 'ldescfull' }, l.description) : null,
+        l.together ? togetherBox(l, () => refreshCards()) : null,
         waiting, l.subscribed?.pending > 0 ? followed : null, // what waits for you comes first
         h('div', { class: 'lactions' }, actions),
-        sharedBox, linkBox, l.subscribed?.pending > 0 ? null : followed);
+        sharedBox, linkBox, l.together ? seenToggle(l) : null, l.subscribed?.pending > 0 ? null : followed);
+      // Looking at the list is enough to know who opened it: the notification is gone after this.
+      if (l.invites > 0 && !greeted) {
+        greeted = true;
+        api(`/api/lists/${l.id}/opened`, {}).then(({ names }) => {
+          if (!names.length) return;
+          toast(t('{name} opened the list', { name: names.join(', ') }));
+          inboxCheck();
+        }).catch(() => {});
+      }
     }
     drawHeader(null);
 
@@ -1884,7 +2110,7 @@
       listId: id,
       filters,
       header,
-      onList: (l) => { if (!header.querySelector('form') && !header.querySelector('.sharebox')) drawHeader(l); else { perm.canEdit = l.can_edit; perm.shared = !l.mine || l.shared_count > 0; } },
+      onList: (l) => { if (!header.querySelector('form') && !header.querySelector('.sharebox')) drawHeader(l); else { perm.canEdit = l.can_edit; perm.shared = l.names ?? (!l.mine || l.shared_count > 0); } },
       sortOptions: [['listed', t('Last added to the list')], ['title', t('Title')], ['year', t('Year')], ['rating', t('Rating')]],
       makeCard: listCard(id, perm),
       emptyNode: empty(t('This list is still empty'), t('Open a movie or series and choose Lists to add it here.')),
@@ -2857,6 +3083,41 @@
     };
     draw();
     return box;
+  }
+
+  // Sharing lists over the internet: a port of its own on which nothing but invitations exists.
+  function publicBox() {
+    const box = h('div', { class: 'appbox pubbox' }, h('p', { class: 'note' }, t('Loading…')));
+    const draw = (c, said) => {
+      const on = h('input', { type: 'checkbox', id: 'pub-on', checked: c.on });
+      const url = h('input', { class: 'field', id: 'pub-url', type: 'text', inputmode: 'url', value: c.url, placeholder: 'https://lijst.jouwnaam.synology.me', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off' }); // i18n-ignore: example address
+      const port = h('input', { class: 'field', id: 'pub-port', type: 'number', min: '1024', max: '65535', value: c.port });
+      const out = h('p', { class: `note${said && !said.ok ? ' warn' : ''}`, role: 'status' }, said?.message || (c.error || (c.running ? t('On: port {port} is open for shared lists.', { port: c.port }) : t('Off: nothing can be reached from the internet through this port.'))));
+      const busy = (v) => { for (const b of box.querySelectorAll('button')) b.disabled = v; };
+      const run = async (fn) => {
+        busy(true);
+        try {
+          await fn();
+        } catch (e) {
+          out.className = 'note warn';
+          out.textContent = e.message;
+          busy(false);
+        }
+      };
+      fill(box,
+        h('span', { class: 'check' }, on, h('label', { for: 'pub-on' }, t('Shared lists can be reached from the internet'))),
+        h('label', { class: 'lbl', for: 'pub-url' }, t('Public address'), url),
+        h('label', { class: 'lbl', for: 'pub-port' }, t('Port'), port),
+        out,
+        h('div', { class: 'uact' },
+          h('button', { class: 'btn small primary', type: 'button', onclick: () => run(async () => draw(await api('/api/public-share', { on: on.checked, url: url.value, port: Number(port.value) }, 'PUT'))) }, t('Save')),
+          c.on ? h('button', { class: 'btn small', type: 'button', onclick: () => run(async () => { out.textContent = t('Checking…'); draw(c, await api('/api/public-share/check', {})); }) }, t('Check the address')) : null));
+    };
+    api('/api/public-share').then((c) => draw(c)).catch((e) => fill(box, h('p', { class: 'formerr' }, e.message)));
+    return h('div', {},
+      h('h2', {}, t('Sharing lists over the internet')),
+      h('p', { class: 'lead' }, t('On this port only the lists exist to which you invited someone, and only with a link and a code. Logging in, your other lists, settings, IPTV and Kodi are not there. Point your reverse proxy at this port, never at the port of {app} itself.')),
+      box);
   }
 
   // With several Kodi's: which of them runs on this device itself (this choice only applies to this device, like the number of cards).
@@ -3851,6 +4112,7 @@
             t('Here you enter the addresses and keys of your services. It works immediately, without a restart, and takes precedence over the .env file on the server. '),
             t('Keys and tokens are never shown again. Only admins see and change these settings.')),
           connBox),
+        admin ? publicBox() : null,
         admin ? missBox : null,
         admin ? filesBox : null,
       ],
@@ -4876,6 +5138,41 @@
     renderDrawer();
   }
 
+  // "Watched together": in which list, and for a series what exactly. Counts for you at once; the others get the question.
+  function togetherPanel(d, close) {
+    const which = h('select', { class: 'field', 'aria-label': t('List') }, d.shared_lists.map((l) => h('option', { value: l.id, selected: l.id === S.listId }, l.name)));
+    const seasons = (d.seasons || []).filter((s) => s.episode_count > 0);
+    let season = null;
+    let episode = null;
+    if (seasons.length) {
+      const first = seasons.find((s) => s.watched < s.episode_count) || seasons.at(-1);
+      episode = h('select', { class: 'field', 'aria-label': t('Episode') });
+      const drawEp = (pick) => {
+        const s = seasons.find((x) => x.number === Number(season.value));
+        fill(episode, h('option', { value: '' }, t('Whole season')), Array.from({ length: s?.episode_count || 0 }, (_, i) => h('option', { value: i + 1, selected: i + 1 === pick }, t('Episode {n}', { n: i + 1 }))));
+        episode.hidden = !s;
+      };
+      season = h('select', { class: 'field', 'aria-label': t('Season'), onchange: () => drawEp(0) },
+        h('option', { value: '' }, t('Whole series')), seasons.map((s) => h('option', { value: s.number, selected: s === first }, t('Season {n}', { n: s.number }))));
+      drawEp(Math.min(first.watched + 1, first.episode_count));
+    }
+    const go = h('button', { class: 'btn primary', type: 'button', disabled: T.busy, onclick: () => {
+      const body = { type: d.type, tmdb_id: d.tmdb_id };
+      if (season?.value) {
+        body.season = Number(season.value);
+        if (episode.value) body.episode = Number(episode.value);
+      }
+      const id = which.value;
+      T.panel = null;
+      act(async () => ({ message: t('Watched. The others are asked whether they watched it too.'), ...await api(`/api/lists/${id}/together`, body) }), { reload: d.type === 'tv' });
+    } }, icon('check', 14), t('Watched together'));
+    return h('div', { class: 'wpanel p-together' },
+      h('div', { class: 'whead' }, h('h3', {}, t('Watched together')), close),
+      h('p', { class: 'note' }, t('For you it counts at once. The others in the list get the question whether they watched it too.')),
+      h('div', { class: 'linkrow' }, d.shared_lists.length > 1 ? which : null, season, episode),
+      h('div', { class: 'uact' }, go));
+  }
+
   // Own lists for a title: choose which lists it is in, or create a new one right away.
   async function openListsPanel() {
     if (T.panel?.kind === 'lists') return togglePanel('lists');
@@ -4994,6 +5291,7 @@
         h('p', { class: 'note' }, t("The trailer opens on YouTube, in the app if it's on your phone.")));
     }
     if (p.kind === 'lists') return listsPanel(close);
+    if (p.kind === 'together') return togetherPanel(d, close);
     if (p.loading) return h('div', { class: 'wpanel p-recap', 'aria-busy': 'true' }, h('h3', {}, 'Recap'), h('p', { class: 'note' }, t('Fetching recap…')));
     if (p.error) return h('div', { class: 'wpanel p-recap' }, h('h3', {}, 'Recap'), h('p', { class: 'note warn' }, p.error), close);
     const r = p.data;
@@ -5160,6 +5458,11 @@
         title: st.dismissed ? t('Put this title back in Discover') : t('Hide this title from Discover'),
         onclick: () => act(() => api('/api/dismiss', { type: d.type, tmdb_id: d.tmdb_id, on: !st.dismissed })),
       }, icon(st.dismissed ? 'plus' : 'close'), h('span', {}, st.dismissed ? t('Interested after all') : t('Not interested'))));
+    }
+    if (d.shared_lists?.length) {
+      minor.push(h('button', {
+        class: 'btn', type: 'button', 'aria-expanded': String(T.panel?.kind === 'together'), onclick: () => togglePanel('together'),
+      }, icon('eye'), h('span', {}, t('Watched together'))));
     }
     if (isTv && st.watched_count > 0) {
       minor.push(h('button', {

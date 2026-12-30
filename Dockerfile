@@ -11,7 +11,8 @@ COPY src ./src
 COPY public ./public
 
 VOLUME /data
-EXPOSE 8686
+# 8687: only for sharing lists over the internet; closed until you switch it on in the app.
+EXPOSE 8686 8687
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD wget -qO- http://127.0.0.1:8686/health >/dev/null || exit 1
