@@ -873,14 +873,15 @@ route('GET', /^\/api\/discover$/, async ({ query, user }) => {
   const hidden = queries.dismissedKeys(user.id);
   const skip = (x) => hidden.has(`${x.type}:${x.tmdb_id}`) || unwantedLang(user, x);
   if (query.get('kind') === 'new') {
-    // New at a streaming service. What you already watched or do not want to see is left out; a new season of a series you follow is not.
+    // New at a streaming service. What you already watched, what is on your watchlist or in a list of your own and what you do not want to see
+    // is left out; a new season of a series you follow (watched, on no list) is not.
     const service = String(query.get('service') || '');
     let exact = null;
     const r = await fullPage(query.get('page'), async (page) => {
       const got = await whatsNew.list(service, page);
       exact ??= got.exact;
       return got;
-    }, (items) => queries.decorate(user.id, items.filter((x) => !skip(x))).filter((x) => x.type === 'tv' || x.state.status !== 'seen'));
+    }, (items) => queries.decorate(user.id, items.filter((x) => !skip(x))).filter((x) => !x.state.watchlist && !(x.state.lists > 0) && (x.type === 'tv' || x.state.status !== 'seen')));
     return { ...r, exact };
   }
   const kind = ['movies', 'tv'].includes(query.get('kind')) ? query.get('kind') : 'trending';

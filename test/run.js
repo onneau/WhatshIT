@@ -4674,6 +4674,23 @@ try {
       await b.post('/api/watched', { type: 'tv', tmdb_id: 1399, season: 1 });
       await b.post('/api/dismiss', { type: 'movie', tmdb_id: 27205, on: true });
       assert.deepEqual(names(await news(b)), ['Game of Thrones', 'Breaking Bad', 'The Matrix']);
+      // What is on your watchlist or in a list of your own is left out here too, film and series alike, and it comes back when you take it off.
+      await b.post('/api/watchlist', { type: 'movie', tmdb_id: 603, on: true });
+      assert.deepEqual(names(await news(b)), ['Game of Thrones', 'Breaking Bad']);
+      await b.post('/api/watchlist', { type: 'tv', tmdb_id: 1399, on: true });
+      assert.deepEqual(names(await news(b)), ['Breaking Bad'], 'a series that you follow as well: it is on your list, so it is no longer shown');
+      assert.deepEqual(names(await news(b, `&service=${s.services[0].key}`)), ['Breaking Bad'], 'at one service too');
+      await b.post('/api/watchlist', { type: 'movie', tmdb_id: 603, on: false });
+      await b.post('/api/watchlist', { type: 'tv', tmdb_id: 1399, on: false });
+      assert.deepEqual(names(await news(b)), ['Game of Thrones', 'Breaking Bad', 'The Matrix']);
+      const mine = (await b.post('/api/lists', { name: 'Weekend' })).data.list;
+      await b.post(`/api/lists/${mine.id}/items`, { type: 'tv', tmdb_id: 1396, on: true });
+      await b.post(`/api/lists/${mine.id}/items`, { type: 'movie', tmdb_id: 603, on: true });
+      assert.deepEqual(names(await news(b)), ['Game of Thrones'], 'in a list of your own: a film and a series are both gone');
+      await b.post(`/api/lists/${mine.id}/items`, { type: 'tv', tmdb_id: 1396, on: false });
+      assert.deepEqual(names(await news(b)), ['Game of Thrones', 'Breaking Bad']);
+      await b.del(`/api/lists/${mine.id}`);
+      assert.deepEqual(names(await news(b)), ['Game of Thrones', 'Breaking Bad', 'The Matrix'], 'a list that is gone hides nothing');
     } finally {
       mocks.state.providers = null;
       await Promise.all([plain.stop(), b.stop()]);
