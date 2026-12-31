@@ -3,6 +3,7 @@ import { httpError } from './http.js';
 import { tx } from './db.js';
 import { t } from './i18n.js';
 import { parseAvatar } from './avatars.js';
+import { JELLYFIN_IDS } from './jellyfin-ids.js';
 
 const clean = (v) => (typeof v === 'string' ? v.trim() : v);
 
@@ -16,10 +17,50 @@ function hideLangs(u) {
   return { movie: codes(v?.movie), tv: codes(v?.tv) };
 }
 
+// body.jellyfin_links = { jellyfin2: { id, name }, ... }: who this person is on each Jellyfin server. Only known servers, only text. An empty
+// id means "no link on this server". Returns a Map in the order of the servers.
+function jellyfinLinksOf(body) {
+  const out = new Map();
+  const v = body?.jellyfin_links;
+  if (!v || typeof v !== 'object') return out;
+  for (const server of JELLYFIN_IDS) {
+    const x = v[server];
+    if (!x || typeof x !== 'object') continue;
+    const id = typeof x.id === 'string' ? x.id.trim().slice(0, 100) : '';
+    const name = typeof x.name === 'string' ? x.name.trim().slice(0, 100) : '';
+    out.set(server, { id: id || null, name: name || null });
+  }
+  return out;
+}
+
 export function createUsers({ db, cfg }) {
   const byId = db.prepare('SELECT * FROM users WHERE id = ?');
   const byName = db.prepare('SELECT * FROM users WHERE name = ? COLLATE NOCASE');
   const all = () => db.prepare('SELECT * FROM users ORDER BY id').all();
+
+  // Who this person is on each Jellyfin server (3.34.0). The first server keeps its link in the user itself, the others in user_jellyfin.
+  // Returns { jellyfin: { id, name }, jellyfin2: { id, name }, ... }, without the servers where there is no link.
+  const linkRows = db.prepare('SELECT server, jellyfin_user_id, jellyfin_name FROM user_jellyfin WHERE user_id = ?');
+  function jellyfinLinks(u) {
+    const out = {};
+    if (u.jellyfin_user_id || u.jellyfin_name) out.jellyfin = { id: u.jellyfin_user_id || null, name: u.jellyfin_name || null };
+    for (const r of linkRows.all(u.id)) {
+      if (JELLYFIN_IDS.includes(r.server) && (r.jellyfin_user_id || r.jellyfin_name)) out[r.server] = { id: r.jellyfin_user_id || null, name: r.jellyfin_name || null };
+    }
+    return out;
+  }
+  // One link: { id, name } or null.
+  const jellyfinLink = (u, server) => (u ? jellyfinLinks(u)[server] || null : null);
+  // Sets (or, with no id and no name, removes) the link on one server. The first server is in the user itself.
+  function setLink(userId, server, id, name) {
+    if (server === 'jellyfin') {
+      db.prepare('UPDATE users SET jellyfin_user_id = ?, jellyfin_name = ? WHERE id = ?').run(id || null, id || name ? name || null : null, userId);
+    } else if (id || name) {
+      db.prepare('INSERT OR REPLACE INTO user_jellyfin(user_id, server, jellyfin_user_id, jellyfin_name) VALUES(?, ?, ?, ?)').run(userId, server, id || null, name || null);
+    } else {
+      db.prepare('DELETE FROM user_jellyfin WHERE user_id = ? AND server = ?').run(userId, server);
+    }
+  }
 
   // What the interface gets to see. The Plex token never goes outside.
   const pub = (u) => ({
@@ -28,6 +69,7 @@ export function createUsers({ db, cfg }) {
     has_plex: !!u.plex_token,
     jellyfin_user_id: u.jellyfin_user_id || null,
     jellyfin_name: u.jellyfin_name || null,
+    jellyfin_links: jellyfinLinks(u), // per Jellyfin server: { id, name }
     writeback: !!u.writeback,
     kodi: !!u.kodi, // the watch status of Kodi belongs to this person
     role: u.role === 'admin' ? 'admin' : 'user',
@@ -57,8 +99,10 @@ export function createUsers({ db, cfg }) {
     const out = {};
     out.watched = n(db.prepare('INSERT INTO watched(user_id, type, tmdb_id, season, episode, watched_at, source) SELECT ?, type, tmdb_id, season, episode, watched_at, source FROM watched WHERE user_id = ?').run(to, from));
     out.progress = n(db.prepare(
-      `INSERT INTO progress(user_id, type, tmdb_id, season, episode, position_ms, duration_ms, updated_at, plex_ms, jellyfin_ms)
-       SELECT ?, type, tmdb_id, season, episode, position_ms, duration_ms, updated_at, plex_ms, jellyfin_ms FROM progress WHERE user_id = ?`).run(to, from));
+      `INSERT INTO progress(user_id, type, tmdb_id, season, episode, position_ms, duration_ms, updated_at, plex_ms, ${JELLYFIN_IDS.map((id) => `${id}_ms`).join(', ')})
+       SELECT ?, type, tmdb_id, season, episode, position_ms, duration_ms, updated_at, plex_ms, ${JELLYFIN_IDS.map((id) => `${id}_ms`).join(', ')} FROM progress WHERE user_id = ?`).run(to, from));
+    // Who they are on the other Jellyfin servers (the first one is copied with the user itself).
+    db.prepare('INSERT INTO user_jellyfin(user_id, server, jellyfin_user_id, jellyfin_name) SELECT ?, server, jellyfin_user_id, jellyfin_name FROM user_jellyfin WHERE user_id = ?').run(to, from);
     out.watchlist = n(db.prepare('INSERT INTO watchlist(user_id, type, tmdb_id, added_at) SELECT ?, type, tmdb_id, added_at FROM watchlist WHERE user_id = ?').run(to, from));
     out.dismissed = n(db.prepare('INSERT INTO dismissed(user_id, type, tmdb_id, at) SELECT ?, type, tmdb_id, at FROM dismissed WHERE user_id = ?').run(to, from));
     // Lists: each one gets a number of its own; the titles go along. A title that the original added is the new owner's own again.
@@ -128,8 +172,11 @@ export function createUsers({ db, cfg }) {
       if (body.copy_from != null && body.copy_from !== '' && !from) throw httpError(404, t('The user to copy from does not exist.'));
       const role = body.role === 'admin' ? 'admin' : 'user';
       // What is sent along wins; the rest comes from the user that is copied.
-      const jfId = clean(body.jellyfin_user_id) || (from ? from.jellyfin_user_id : null) || null;
-      const jfName = clean(body.jellyfin_user_id) ? clean(body.jellyfin_name) || null : clean(body.jellyfin_name) || (from ? from.jellyfin_name : null) || null;
+      const first = jellyfinLinksOf(body).get('jellyfin'); // the first server, also with the new way of sending it
+      const bodyId = clean(body.jellyfin_user_id) || first?.id || null;
+      const bodyName = clean(body.jellyfin_name) || first?.name || null;
+      const jfId = bodyId || (from ? from.jellyfin_user_id : null) || null;
+      const jfName = bodyId ? bodyName || null : bodyName || (from ? from.jellyfin_name : null) || null;
       let copied = null;
       const r = tx(db, () => {
         const ins = db
@@ -155,6 +202,8 @@ export function createUsers({ db, cfg }) {
         // Kodi has one watch status: it belongs to at most one user.
         if (body.kodi && !from) db.prepare('UPDATE users SET kodi = 0 WHERE id != ?').run(id);
         if (from) copied = copyData(Number(from.id), id);
+        // What is sent along wins over what came with the copy.
+        for (const [server, l] of jellyfinLinksOf(body)) if (server !== 'jellyfin') setLink(id, server, l.id, l.name); // the first is in the user itself
         return ins;
       });
       const out = pub(byId.get(Number(r.lastInsertRowid)));
@@ -203,9 +252,17 @@ export function createUsers({ db, cfg }) {
         next.jellyfin_user_id = clean(body.jellyfin_user_id) || null;
         next.jellyfin_name = next.jellyfin_user_id ? clean(body.jellyfin_name) || u.jellyfin_name : null;
       }
+      const links = jellyfinLinksOf(body);
+      const firstLink = links.get('jellyfin');
+      if (firstLink && body.jellyfin_user_id === undefined) {
+        next.jellyfin_user_id = firstLink.id;
+        next.jellyfin_name = firstLink.id ? firstLink.name || u.jellyfin_name : null;
+      }
+      links.delete('jellyfin');
       if (body.writeback !== undefined) next.writeback = body.writeback ? 1 : 0;
       if (body.kodi !== undefined) next.kodi = body.kodi ? 1 : 0;
       tx(db, () => {
+        for (const [server, l] of links) setLink(id, server, l.id, l.name);
         db.prepare(
           'UPDATE users SET name = ?, plex_token = ?, jellyfin_user_id = ?, jellyfin_name = ?, writeback = ?, kodi = ?, role = ?, can_kodi = ?, can_request = ?, can_tv = ?, can_iptv = ?, iptv_priority = ?, disabled = ? WHERE id = ?',
         ).run(next.name, next.plex_token, next.jellyfin_user_id, next.jellyfin_name, next.writeback, next.kodi, next.role, next.can_kodi, next.can_request, next.can_tv, next.can_iptv, next.iptv_priority, next.disabled, id);
@@ -246,12 +303,16 @@ export function createUsers({ db, cfg }) {
       db.prepare('DELETE FROM users WHERE id = ?').run(id); // watched, watchlist, progress and outbox go with it
     },
 
-    setJellyfinId(id, jellyfinId, name) {
-      db.prepare('UPDATE users SET jellyfin_user_id = ?, jellyfin_name = COALESCE(?, jellyfin_name) WHERE id = ?').run(
-        jellyfinId,
-        name ?? null,
-        id,
-      );
+    // The link of this person on one Jellyfin server (the first by default): { id, name } or null.
+    jellyfinLink,
+
+    setJellyfinId(id, jellyfinId, name, server = 'jellyfin') {
+      if (server === 'jellyfin') {
+        db.prepare('UPDATE users SET jellyfin_user_id = ?, jellyfin_name = COALESCE(?, jellyfin_name) WHERE id = ?').run(jellyfinId, name ?? null, id);
+      } else {
+        db.prepare('INSERT INTO user_jellyfin(user_id, server, jellyfin_user_id, jellyfin_name) VALUES(?, ?, ?, ?) ON CONFLICT(user_id, server) DO UPDATE SET jellyfin_user_id = excluded.jellyfin_user_id, jellyfin_name = COALESCE(excluded.jellyfin_name, user_jellyfin.jellyfin_name)')
+          .run(id, server, jellyfinId, name ?? null);
+      }
     },
   };
 }

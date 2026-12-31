@@ -3,23 +3,23 @@ import { pool } from './http.js';
 import { words, subset } from './match.js';
 import { NO_LOG } from './applog.js';
 import { t, tn, fmtNum } from './i18n.js';
-import { kodiOn, kodiName } from './config.js';
+import { kodiOn, kodiName, jellyfinOn, jellyfinName } from './config.js';
 import { KODI_IDS, isKodi, seenColumn } from './kodi-ids.js';
+import { JELLYFIN_IDS, isJellyfin } from './jellyfin-ids.js';
 import { isOffline } from './usersync.js';
 import { nextSlot } from './schedule.js';
 
-const ORDER = ['plex', 'jellyfin', ...KODI_IDS, 'radarr', 'sonarr', 'iptv', 'watch', 'writeback'];
-const LABELS = { plex: 'Plex', jellyfin: 'Jellyfin', radarr: 'Radarr', sonarr: 'Sonarr', iptv: 'IPTV', watch: t('Watch status'), writeback: t('Write back'), tmdb: 'TMDB' };
-// The name of a source as the person gave it (a Kodi can be called Living room).
-const nameOf = (k) => (isKodi(k) ? kodiName(k) : LABELS[k]);
+const ORDER = ['plex', ...JELLYFIN_IDS, ...KODI_IDS, 'radarr', 'sonarr', 'iptv', 'watch', 'writeback'];
+const LABELS = { plex: 'Plex', radarr: 'Radarr', sonarr: 'Sonarr', iptv: 'IPTV', watch: t('Watch status'), writeback: t('Write back'), tmdb: 'TMDB' };
+// The name of a source as the person gave it (a Kodi can be called Living room, a Jellyfin Parents).
+const nameOf = (k) => (isKodi(k) ? kodiName(k) : isJellyfin(k) ? jellyfinName(k) : LABELS[k]);
 
-export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, unlinked, log = NO_LOG, scheduleTickMs = 60e3 }) {
+export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfins, kodis, users, userSync, writeback, unlinked, log = NO_LOG, scheduleTickMs = 60e3 }) {
   const status = { running: false, progress: '', started_at: null, sources: {}, queue: [], current: null };
   let planned = false; // true while the IPTV update at the set time runs
   // With getters, so that a connection that is switched on or off in Settings counts right away.
   const available = {
     get plex() { return enabled.plex; },
-    get jellyfin() { return enabled.jellyfin; },
     get radarr() { return enabled.radarr; },
     get sonarr() { return enabled.sonarr; },
     get iptv() { return enabled.iptv || iptv.hasSources(); }, // the provider from Settings and/or users' sources
@@ -27,6 +27,7 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
     get writeback() { return enabled.plex || enabled.jellyfin || enabled.kodi; }, // write changes to Plex, Jellyfin and Kodi
   };
   for (const id of KODI_IDS) Object.defineProperty(available, id, { get: () => kodiOn(id), enumerable: true });
+  for (const id of JELLYFIN_IDS) Object.defineProperty(available, id, { get: () => jellyfinOn(id), enumerable: true });
 
   const insLib = db.prepare(
     `INSERT INTO library(type, tmdb_id, source, ext_id, added_at, seen_at) VALUES(?, ?, ?, ?, ?, ?)
@@ -176,7 +177,7 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
           if (db.prepare('SELECT 1 FROM library WHERE type = ? AND tmdb_id = ? AND source = ?').get(type, id, source)) continue;
           db.prepare('DELETE FROM watched WHERE type = ? AND tmdb_id = ? AND source = ?').run(type, id, source);
           // Resume points that only came from this Kodi (no other server has seen this title).
-          const others = ['plex', 'jellyfin', ...KODI_IDS].filter((x) => x !== source).map((x) => `${seenColumn(x)} IS NULL`).join(' AND ');
+          const others = ['plex', ...JELLYFIN_IDS, ...KODI_IDS].filter((x) => x !== source).map((x) => `${seenColumn(x)} IS NULL`).join(' AND ');
           db.prepare(`DELETE FROM progress WHERE type = ? AND tmdb_id = ? AND ${seenColumn(source)} IS NOT NULL AND ${others}`).run(type, id);
         }
       }
@@ -208,15 +209,16 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
       + (skipped.length ? t('. Skipped because the number from Kodi belongs to another title: {v1}', { v1: list(skipped) }) : '');
   }
 
-  // A user who is linked by name to a Jellyfin user (for example from the old .env) now gets their id.
+  // A user who is linked by name to a Jellyfin user (for example from the old .env) now gets their id. Per Jellyfin server.
   async function adoptJellyfinNames() {
-    if (!enabled.jellyfin) return;
-    const todo = users.all().filter((u) => !u.jellyfin_user_id && u.jellyfin_name);
-    if (!todo.length) return;
-    const list = await jellyfin.users();
-    for (const u of todo) {
-      const hit = list.find((x) => x.name.toLowerCase() === u.jellyfin_name.toLowerCase());
-      if (hit) users.setJellyfinId(u.id, hit.id, hit.name);
+    for (const server of JELLYFIN_IDS.filter(jellyfinOn)) {
+      const todo = users.all().map((u) => ({ u, link: users.jellyfinLink(u, server) })).filter((x) => x.link && !x.link.id && x.link.name);
+      if (!todo.length) continue;
+      const list = await jellyfins[server].users();
+      for (const { u, link } of todo) {
+        const hit = list.find((x) => x.name.toLowerCase() === link.name.toLowerCase());
+        if (hit) users.setJellyfinId(u.id, hit.id, hit.name, server);
+      }
     }
   }
 
@@ -232,11 +234,9 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
   };
   const jobs = {
     ...Object.fromEntries(KODI_IDS.map((id) => [id, kodiJob(id)])),
+    ...Object.fromEntries(JELLYFIN_IDS.map((id) => [id, async () => applyLibrary(id, await jellyfins[id].fetchLibrary(progress))])),
     async plex() {
       return applyLibrary('plex', await plex.fetchLibrary(progress));
-    },
-    async jellyfin() {
-      return applyLibrary('jellyfin', await jellyfin.fetchLibrary(progress));
     },
     async radarr() {
       progress(t('Radarr: reading movies'));
@@ -284,7 +284,7 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
       for (const u of users.all()) {
         progress(t('Watch status of {name}', { name: u.name }));
         const user = users.get(u.id);
-        if (!(enabled.plex && user.plex_token) && !(enabled.jellyfin && user.jellyfin_user_id) && !(enabled.kodi && user.kodi)) {
+        if (!(enabled.plex && user.plex_token) && !JELLYFIN_IDS.some((id) => jellyfinOn(id) && users.jellyfinLink(user, id)?.id) && !(enabled.kodi && user.kodi)) {
           notes.push(t('{name}: not linked to Plex, Jellyfin or Kodi', { name: user.name }));
           continue;
         }
@@ -371,6 +371,13 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, 
       // IPTV is only read when it is asked for by name (the update button, the daily time), never as part of "everything".
       const wanted = (n) => (n === 'iptv' ? !!only?.includes('iptv') : !only || only.includes(n) || (n === 'writeback' && only.includes('watch')));
       status.queue = [...ORDER.filter((n) => available[n] && wanted(n)), ...(enabled.tmdb ? ['tmdb'] : [])];
+      // A Jellyfin or Kodi that is no longer set up (the address was removed) takes its titles with it: otherwise they would stay in the
+      // library for good. Set up again, the next sync reads them back.
+      if (!only) {
+        for (const id of [...JELLYFIN_IDS, ...KODI_IDS].filter((x) => !available[x])) {
+          if (db.prepare('DELETE FROM library WHERE source = ?').run(id).changes) unlinked.replace(id, []);
+        }
+      }
       for (const name of status.queue.filter((n) => n !== 'tmdb')) {
         status.current = name;
         status.progress = '';

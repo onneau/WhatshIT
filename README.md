@@ -108,7 +108,7 @@ Pick what you use and leave the rest empty.
 | --- | --- | --- | --- |
 | **TMDB** (needed) | Search, posters, calendar, streaming services | Key | Free account at [themoviedb.org](https://www.themoviedb.org), Settings, API. Both the long and the short key work |
 | **Plex** | Your library, and watched status the same on both sides | `http://IP:32400` and your token | Plex Web: open a movie, ⋯, Get Info, View XML. The token is at the end of the address, after `X-Plex-Token=` |
-| **Jellyfin** | The same as with Plex | `http://IP:8096` and an API key | Jellyfin: Dashboard, API Keys, new key |
+| **Jellyfin** (up to six) | The same as with Plex, each server with a name of its own | `http://IP:8096` and an API key | Jellyfin: Dashboard, API Keys, new key |
 | **Kodi** (up to six) | The same, plus **Play on the TV** | `http://IP:8080`, username and password | Kodi: Settings, Services, Control, **Allow remote control via HTTP** |
 | **Radarr** | Request movies with one tap | `http://IP:7878` and API key | Radarr: Settings, General |
 | **Sonarr** | Request series with one tap | `http://IP:8989` and API key | Sonarr: Settings, General |

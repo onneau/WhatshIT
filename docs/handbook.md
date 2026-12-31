@@ -134,6 +134,16 @@ WhatshIT looks below `/media` itself for a folder such as `movies` or `films` an
 pct set CONTAINER-ID -mp0 /mnt/pve/STORAGE,mp=/media,ro=1 && pct reboot CONTAINER-ID
 ```
 
+### More than one Jellyfin server
+
+Do you have Jellyfin on more than one server (at home and at your parents', for example)? Set up each server as its own Jellyfin. You can connect up to **six**, each with a name of its own.
+
+1. **Set up.** Under Settings, Connections there is a card **Jellyfin 2** below Jellyfin, and as soon as that is filled in, **Jellyfin 3**, and so on. For each server enter the address and the API key and choose **Test connection**. Give each server a **name** (for example *Parents*): you see it in the library, under Watch and under Users. Without a name they are called Jellyfin, Jellyfin 2, and so on. With `.env` you use `JELLYFIN2_URL`, `JELLYFIN2_API_KEY`, `JELLYFIN2_PUBLIC_URL` and `JELLYFIN2_NAME` (and the same names with `JELLYFIN3_` up to `JELLYFIN6_`).
+2. **Who you are on which server.** Every server has its own users. So under Settings, Users, Edit you choose per server who that person is there. If someone is not linked on a server, nothing is read from that server or written to it for that person, and only an admin can play through that server.
+3. **Library per server.** Every server has its own numbers for the same film, so WhatshIT remembers per server what is there. A title gets the **J** badge as soon as it is on at least one Jellyfin. If you remove a server (empty its address), its titles also leave the library at the next sync.
+4. **Keeping them equal.** At every sync WhatshIT reads someone's watch status on all servers where that person is linked, merges it (watched is watched; for a resume point the most recent change wins) and writes the result back to the servers that have that title. A server that does not answer keeps its library and its waiting changes; the other servers carry on as usual.
+5. **Watch.** Under **Watch** every server that has the title gets a row of its own with its name, with its own buttons *Play in Jellyfin* and *Jellyfin Web*. Playing goes to the open Jellyfin app that is connected to *that* server.
+
 ### Settings in `.env`
 
 The full list with explanations is in [`.env.example`](.env.example). You can only set these values there, because a mistake makes the server unreachable or weakens security:

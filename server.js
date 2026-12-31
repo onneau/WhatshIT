@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createUnlinked } from './src/unlinked.js';
 import { createFiles } from './src/files.js';
-import { cfg, enabled, REGIONS, KODI_IDS, isKodi, kodiOn, kodiIds, kodiList, kodiName } from './src/config.js';
+import { cfg, enabled, REGIONS, KODI_IDS, isKodi, kodiOn, kodiIds, kodiList, kodiName, JELLYFIN_IDS, isJellyfin, jellyfinOn, jellyfinIds, jellyfinList, jellyfinName } from './src/config.js';
 import { openDb } from './src/db.js';
 import { httpError } from './src/http.js';
 import { createTmdb } from './src/tmdb.js';
@@ -63,9 +63,10 @@ const log = createLog({
   db,
   secrets: () => {
     const v = [
-      cfg.tmdb.key, cfg.plex.token, cfg.jellyfin.apiKey, cfg.radarr.apiKey, cfg.sonarr.apiKey,
+      cfg.tmdb.key, cfg.plex.token, cfg.radarr.apiKey, cfg.sonarr.apiKey,
       cfg.iptv.user, cfg.iptv.password, cfg.streamlinks.key, cfg.omdb.key,
     ];
+    for (const id of JELLYFIN_IDS) v.push(cfg[id].apiKey);
     for (const id of KODI_IDS) v.push(cfg[id].user, cfg[id].password);
     for (const r of db.prepare('SELECT username, password, url FROM iptv_sources').all()) {
       v.push(r.username, r.password);
@@ -80,7 +81,8 @@ const log = createLog({
 const tmdb = createTmdb({ cfg: cfg.tmdb, db });
 const arr = createArr({ cfg });
 const plex = createPlex(cfg.plex);
-const jellyfin = createJellyfin(cfg.jellyfin);
+// Every Jellyfin has its own connection ('jellyfin', 'jellyfin2', ...); an unused one has no address and is never called.
+const jellyfins = Object.fromEntries(JELLYFIN_IDS.map((id) => [id, createJellyfin(cfg[id])]));
 // Every Kodi has its own connection ('kodi', 'kodi2', ...); an unused one has no address and is never called.
 const kodis = Object.fromEntries(KODI_IDS.map((id) => [id, createKodi(cfg[id])]));
 const iptv = createIptv({ db, conf: cfg.iptv, enabled, log });
@@ -92,7 +94,7 @@ const files = createFiles({
   log,
   servers: () => [
     enabled.plex && { id: 'plex', name: 'Plex', read: () => plex.fetchLibrary() },
-    enabled.jellyfin && { id: 'jellyfin', name: 'Jellyfin', read: () => jellyfin.fetchLibrary() },
+    ...jellyfinIds().map((id) => ({ id, name: jellyfinName(id), read: () => jellyfins[id].fetchLibrary() })),
     ...kodiIds().map((id) => ({ id, name: kodiName(id), read: () => kodis[id].fetchLibrary() })),
   ].filter(Boolean),
   arrs: () => [
@@ -139,8 +141,8 @@ const titleLinks = createTitleLinks({ db });
 const auth = createAuth({ db, cfg });
 const tvLogin = createTvLogin({ db, auth, users, cfg });
 const queries = createQueries(db);
-const writeback = createWriteback({ db, enabled, plex, jellyfin, kodis, users });
-const userSync = createUserSync({ db, enabled, plex, jellyfin, kodis, writeback });
+const writeback = createWriteback({ db, enabled, plex, jellyfins, kodis, users });
+const userSync = createUserSync({ db, enabled, plex, jellyfins, kodis, writeback, users });
 const watch = createWatch({ db, tmdb, queries, writeback });
 const calendar = createCalendar(db);
 const recap = createRecap({ db, tmdb });
@@ -159,13 +161,13 @@ const pullTitle = async (user, type, id) => {
   writeback.flush({ userId: user.id }).catch(() => {});
 };
 const serviceLogos = createServiceLogos({ tmdb, enabled, dir: path.join(path.resolve(cfg.dataDir), 'logos', 'service'), off: process.env.SERVICE_ICONS === '0' }); // (off is only for the tests)
-const sources = createSources({ serviceLogos, db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, files, iptvWatch, users, streamlinks, pull: pullTitle, log, deadlines: process.env.WATCH_DEADLINE_MS ? Object.fromEntries(PARTS.map((n) => [n, Number(process.env.WATCH_DEADLINE_MS)])) : undefined }); // (the variable is only for the tests)
+const sources = createSources({ serviceLogos, db, cfg, enabled, tmdb, queries, plex, jellyfins, kodis, iptv, files, iptvWatch, users, streamlinks, pull: pullTitle, log, deadlines: process.env.WATCH_DEADLINE_MS ? Object.fromEntries(PARTS.map((n) => [n, Number(process.env.WATCH_DEADLINE_MS)])) : undefined }); // (the variable is only for the tests)
 // Opening a title on a TV in the house. (The variables are only for the tests: a fake TV on this machine.)
 const TV_TEST = process.env.TV_TEST_PORTS ? process.env.TV_TEST_PORTS.split(',').map(Number) : null;
 const whatsNew = createWhatsNew({ tmdb, streamlinks, enabled });
 const tvs = createTvs({ db, sources, log, brand, ...(TV_TEST ? { ports: { pair: TV_TEST[0], remote: TV_TEST[1] }, allowAny: true, waitMs: 400 } : {}) });
 const unlinked = createUnlinked({ db, tmdb });
-const sync = createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfin, kodis, users, userSync, writeback, unlinked, log, scheduleTickMs: Number(process.env.IPTV_SCHEDULE_TICK_MS) || 60e3 });
+const sync = createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfins, kodis, users, userSync, writeback, unlinked, log, scheduleTickMs: Number(process.env.IPTV_SCHEDULE_TICK_MS) || 60e3 });
 const kodiAddon = createKodiAddon({ db, auth, users, cfg, brand, tmdb, queries, lists, invites, sources, watch, resolve: (type, item) => sync.resolve(type, item) });
 
 // Kodi has one watch status. If no user is linked to it yet, it becomes the first user.
@@ -181,7 +183,7 @@ const settings = createSettings({
   onChange(changed) {
     // Which groups changed, never what is in them.
     log.add('info', 'settings', t('Connections changed: {names}', { names: [...changed].join(', ') }));
-    jellyfin.reset();
+    for (const id of JELLYFIN_IDS) jellyfins[id].reset();
     sources.reset();
     extras.reset();
     whatsNew.reset();
@@ -254,6 +256,7 @@ route('GET', /^\/health$/, async () => ({ ok: true }), { access: 'public' });
 route('GET', /^\/api\/config$/, async ({ user }) => ({
   ...enabled,
   kodis: kodiList(), // the Kodi's that are set up, with their names ({ id, name })
+  jellyfins: jellyfinList(), // the Jellyfin servers that are set up, with their names ({ id, name })
   images: cfg.tmdb.images,
   language: cfg.tmdb.language,
   regions: REGIONS,
@@ -277,11 +280,13 @@ route('POST', /^\/api\/guide\/done$/, async () => ({ guide: guideOpen(false) }),
 route('GET', /^\/api\/server-settings$/, async () => settings.view(), { access: 'admin' });
 route('PUT', /^\/api\/server-settings$/, async ({ body }) => settings.save(body), { access: 'admin' });
 
-const SERVICE = { tmdb: 'TMDB', plex: 'Plex', jellyfin: 'Jellyfin', radarr: 'Radarr', sonarr: 'Sonarr', iptv: 'IPTV', streamlinks: 'Streaming-links', omdb: 'OMDb' };
+const SERVICE = { tmdb: 'TMDB', plex: 'Plex', radarr: 'Radarr', sonarr: 'Sonarr', iptv: 'IPTV', streamlinks: 'Streaming-links', omdb: 'OMDb' };
 for (const id of KODI_IDS) SERVICE[id] = 'Kodi';
+for (const id of JELLYFIN_IDS) SERVICE[id] = 'Jellyfin';
 // Usual ports, only for a hint when someone forgets the port.
-const DEFAULT_PORT = { plex: 32400, jellyfin: 8096, radarr: 7878, sonarr: 8989, iptv: 8080 };
+const DEFAULT_PORT = { plex: 32400, radarr: 7878, sonarr: 8989, iptv: 8080 };
 for (const id of KODI_IDS) DEFAULT_PORT[id] = 8080;
+for (const id of JELLYFIN_IDS) DEFAULT_PORT[id] = 8096;
 const portTip = (g) => {
   try {
     if (DEFAULT_PORT[g] && !new URL(cfg[g].url).port) {
@@ -296,7 +301,7 @@ route('POST', /^\/api\/server-settings\/test$/, async ({ body }) => {
   const g = body?.group;
   if (!SERVICE[g]) throw httpError(400, t('Unknown connection'));
   const done = (ok, message) => ({ server: g, ok, message });
-  if (isKodi(g) ? !kodiOn(g) : !enabled[g]) {
+  if (isKodi(g) ? !kodiOn(g) : isJellyfin(g) ? !jellyfinOn(g) : !enabled[g]) {
     return done(false, ['tmdb', 'streamlinks', 'omdb'].includes(g)
       ? t('No key entered yet')
       : isKodi(g) ? t('Enter the address of Kodi')
@@ -341,8 +346,8 @@ route('POST', /^\/api\/server-settings\/test$/, async ({ body }) => {
         ? t('Connected. For a test movie {app} got IMDb {v1}. The free plan allows 1000 requests a day; {app} remembers every answer for a week.', { v1: r.imdb?.score != null ? fmtNum(r.imdb.score) : '?' })
         : t('Connected, but the test movie was not found'));
     }
-    if (g === 'jellyfin') {
-      const list = await jellyfin.users();
+    if (isJellyfin(g)) {
+      const list = await jellyfins[g].users();
       return done(true, t('Connected, {n} users found', { n: list.length }));
     }
     const info = await arr.info(g);
@@ -666,9 +671,11 @@ route('GET', /^\/api\/avatar\/(\d+)$/, async ({ params, user, req, res }) => {
   return RAW;
 }, { access: 'public' });
 
-route('GET', /^\/api\/jellyfin\/users$/, async () => {
-  if (!enabled.jellyfin) throw httpError(400, t('Jellyfin has not been set up. Enter the details under Settings, Connections.'));
-  return { users: await jellyfin.users() };
+route('GET', /^\/api\/jellyfin\/users$/, async ({ query }) => {
+  const server = query.get('server') || 'jellyfin';
+  if (!isJellyfin(server)) throw httpError(400, t('Unknown server'));
+  if (!jellyfinOn(server)) throw httpError(400, t('{name} has not been set up. Enter the details under Settings, Connections.', { name: jellyfinName(server) }));
+  return { users: await jellyfins[server].users() };
 }, { access: 'admin' });
 
 // Checks whether one user's connections work, without changing anything.
@@ -687,15 +694,19 @@ route('POST', /^\/api\/users\/(\d+)\/test$/, async ({ params, user: me }) => {
       results.push({ server: 'plex', ok: false, message: reason(e) });
     }
   }
-  if (!enabled.jellyfin) results.push({ server: 'jellyfin', ok: false, message: t('Jellyfin has not been set up (see Connections)') });
-  else if (!user.jellyfin_user_id && !user.jellyfin_name) results.push({ server: 'jellyfin', ok: false, message: t('No Jellyfin user chosen yet') });
-  else {
-    try {
-      const list = await jellyfin.users();
-      const hit = list.find((u) => u.id === user.jellyfin_user_id) || list.find((u) => u.name.toLowerCase() === (user.jellyfin_name || '').toLowerCase());
-      results.push({ server: 'jellyfin', ok: !!hit, message: hit ? t('Works: linked to "{name}"', { name: hit.name }) : t('This Jellyfin user does not exist (any more)') });
-    } catch (e) {
-      results.push({ server: 'jellyfin', ok: false, message: reason(e) });
+  for (const server of JELLYFIN_IDS.filter((id) => id === 'jellyfin' || jellyfinOn(id))) {
+    const name = jellyfinName(server);
+    const link = users.jellyfinLink(user, server);
+    if (!jellyfinOn(server)) results.push({ server, name, ok: false, message: t('{name} has not been set up (see Connections)', { name }) });
+    else if (!link?.id && !link?.name) results.push({ server, name, ok: false, message: t('No {name} user chosen yet', { name }) });
+    else {
+      try {
+        const list = await jellyfins[server].users();
+        const hit = list.find((u) => u.id === link.id) || list.find((u) => u.name.toLowerCase() === (link.name || '').toLowerCase());
+        results.push({ server, name, ok: !!hit, message: hit ? t('Works: linked to "{name}"', { name: hit.name }) : t('This {name} user does not exist (any more)', { name }) });
+      } catch (e) {
+        results.push({ server, name, ok: false, message: reason(e) });
+      }
     }
   }
   return { results };
@@ -703,10 +714,10 @@ route('POST', /^\/api\/users\/(\d+)\/test$/, async ({ params, user: me }) => {
 
 /* ---- titles of the servers that could not be linked to TMDB ---- */
 
-const ownServers = () => [enabled.plex && 'plex', enabled.jellyfin && 'jellyfin', ...KODI_IDS.filter((id) => kodiOn(id))].filter(Boolean);
+const ownServers = () => [enabled.plex && 'plex', ...JELLYFIN_IDS.filter((id) => jellyfinOn(id)), ...KODI_IDS.filter((id) => kodiOn(id))].filter(Boolean);
 const unlinkedView = () => {
   const v = unlinked.list(ownServers());
-  return { ...v, items: v.items.map((i) => ({ ...i, sources: i.sources.map((s) => (isKodi(s) ? kodiName(s) : SERVICE[s])) })) };
+  return { ...v, items: v.items.map((i) => ({ ...i, sources: i.sources.map((s) => (isKodi(s) ? kodiName(s) : isJellyfin(s) ? jellyfinName(s) : SERVICE[s])) })) };
 };
 const unlinkedKey = (b) => {
   if (!['movie', 'tv'].includes(b?.type) || typeof b.name !== 'string' || !b.name || !(b.year == null || Number.isInteger(b.year))) throw httpError(400, t('Invalid request'));
@@ -764,12 +775,18 @@ route('POST', /^\/api\/files\/search$/, async ({ body }) => {
   return { ok: true };
 }, { access: 'admin' });
 route('POST', /^\/api\/files\/jellyfin-scan$/, async () => {
-  if (!enabled.jellyfin) throw httpError(400, t('Jellyfin has not been set up'));
-  try {
-    await jellyfin.scan();
-  } catch (e) {
-    throw httpError(502, t('Jellyfin unreachable ({message})', { message: reason(e) }));
+  const on = JELLYFIN_IDS.filter((id) => jellyfinOn(id));
+  if (!on.length) throw httpError(400, t('Jellyfin has not been set up'));
+  // Every Jellyfin server that is set up reads its folders again; one that does not answer is named, the others still get the command.
+  const failed = [];
+  for (const id of on) {
+    try {
+      await jellyfins[id].scan();
+    } catch (e) {
+      failed.push(t('{name} unreachable ({message})', { name: jellyfinName(id), message: reason(e) }));
+    }
   }
+  if (failed.length) throw httpError(502, failed.join(' · '));
   return { ok: true };
 }, { access: 'admin' });
 
@@ -1063,18 +1080,19 @@ function watchAfterStop(body) {
 // the app what to play. body.device = 'tv' or 'phone' (which app we mean); with body.wait the server waits for the app to show up, because
 // the TV app started Jellyfin just before. Nothing about the title or who watches goes into the log.
 route('POST', /^\/api\/jellyfin\/play$/, async ({ body, user }) => {
-  if (!enabled.jellyfin) throw httpError(400, t('Jellyfin has not been set up.'));
+  const server = body.server ? String(body.server) : 'jellyfin';
+  if (!isJellyfin(server) || !jellyfinOn(server)) throw httpError(400, t('This Jellyfin server does not exist (any more).'));
   const { type, id } = ref(body.type, body.tmdb_id);
   const season = optInt(body.season);
   const episode = optInt(body.episode);
   if (!!season !== !!episode) throw httpError(400, t('Give season and episode together'));
   const device = body.device === 'tv' || body.device === 'phone' ? body.device : '';
   try {
-    const out = await sources.playOnJellyfin(user, type, id, season ? { season, episode } : null, { device, waitMs: body.wait === true ? 45000 : 0 });
-    log.add('info', 'app', t('Jellyfin: started playing in the Jellyfin app'));
+    const out = await sources.playOnJellyfin(user, type, id, season ? { season, episode } : null, { device, waitMs: body.wait === true ? 45000 : 0, server });
+    log.add('info', 'app', t('{name}: started playing in the Jellyfin app', { name: jellyfinName(server) }));
     return out;
   } catch (e) {
-    log.add('warn', 'app', t('Jellyfin: playing in the Jellyfin app failed: {message}', { message: e.message }));
+    log.add('warn', 'app', t('{name}: playing in the Jellyfin app failed: {message}', { name: jellyfinName(server), message: e.message }));
     throw e;
   }
 });

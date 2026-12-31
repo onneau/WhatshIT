@@ -382,7 +382,15 @@
   const kodiList = () => S.cfg?.kodis || [];
   const manyKodis = () => kodiList().length > 1;
   const kodiLabel = (id) => kodiList().find((k) => k.id === id)?.name || (id === 'kodi' ? 'Kodi' : `Kodi ${KODI_IDS.indexOf(id) + 1}`);
-  const srcLabel = (name) => (isKodiId(name) ? kodiLabel(name) : SOURCE_LABEL[name] || name);
+  // Jellyfin too: 'jellyfin', 'jellyfin2', ... each with a name someone gave it (Parents, Holiday house).
+  const JELLYFIN_IDS = ['jellyfin', 'jellyfin2', 'jellyfin3', 'jellyfin4', 'jellyfin5', 'jellyfin6'];
+  const isJellyfinId = (id) => JELLYFIN_IDS.includes(id);
+  const jellyfinList = () => S.cfg?.jellyfins || [];
+  const manyJellyfins = () => jellyfinList().length > 1;
+  const jellyfinLabel = (id) => jellyfinList().find((k) => k.id === id)?.name || (id === 'jellyfin' ? 'Jellyfin' : `Jellyfin ${JELLYFIN_IDS.indexOf(id) + 1}`);
+  const srcLabel = (name) => (isKodiId(name) ? kodiLabel(name) : isJellyfinId(name) ? jellyfinLabel(name) : SOURCE_LABEL[name] || name);
+  // Is this connection set up? (Kodi and Jellyfin have a list of the servers that are.)
+  const serverOn = (id) => (isKodiId(id) ? kodiList().some((k) => k.id === id) : isJellyfinId(id) ? jellyfinList().some((k) => k.id === id) : !!S.cfg?.[id]);
   const REGION_NAME = { NL: t('Netherlands'), GB: t('United Kingdom'), US: t('United States') };
   const REGION_SHORT = i18n.lang === 'nl' ? { NL: 'NL', GB: 'VK', US: 'VS' } : { GB: 'UK' };
   const regionShort = (r) => REGION_SHORT[r] || r;
@@ -2701,6 +2709,29 @@
     };
   }
 
+  // One Jellyfin: a name, an address and a key. Jellyfin 2 and further are the same as the first one; each server has its own users.
+  function jellyfinService(id, i) {
+    const P = id.toUpperCase();
+    const first = i === 0;
+    const plain = first ? 'Jellyfin' : `Jellyfin ${i + 1}`;
+    return {
+      id, name: plain,
+      what: first
+        ? t('library, watch status and resume points')
+        : t('another Jellyfin, for example at your parents or in a holiday house: library, watch status and playing'),
+      fields: [
+        [`${P}_NAME`, { ph: t('For example Parents'), hint: t('The name you see in the library, under Watch and under Users. Empty = {name}.', { name: plain }) }],
+        [`${P}_URL`, { ph: `http://192.168.2.${11 + i}:8096`, hint: t('Every service has its own IP address and port. Use the IP address, not localhost.') }],
+        [`${P}_API_KEY`, { ph: t('API key'), hint: t('{app} uses this key to read and write for every user. Which Jellyfin user belongs to whom is set above, per person.') }],
+        [`${P}_PUBLIC_URL`, { ph: t('Empty = same address'), hint: t('Only fill this in if your phone reaches Jellyfin at a different address than {app} does.') }],
+      ],
+      help: first
+        ? [t('In Jellyfin, open the Dashboard and choose API Keys.'), t('Create a new key, give it a name such as {app} and copy it.'),
+          t('Do you have more than one Jellyfin server? Set up each one as its own Jellyfin: the next one appears below as soon as this one is filled in. Every server has its own users, so under Users you choose per person who they are on each server.')]
+        : [t('Set this Jellyfin up in the same way as the first one: Dashboard, API Keys, create a key for {app}.')],
+    };
+  }
+
   // The connections that are filled in under Settings. The names (TMDB_API_KEY and so on) are those of .env; labels and kind of field come
   // from the server.
   const SERVICES = [
@@ -2724,15 +2755,7 @@
         t('Choose ⋯ and then “Get Info”, then “View XML”.'),
         t('The address bar ends with X-Plex-Token=…. Everything after the = sign is the token.')],
     },
-    {
-      id: 'jellyfin', name: 'Jellyfin', what: t('library, watch status and resume points'),
-      fields: [
-        ['JELLYFIN_URL', { ph: 'http://192.168.2.11:8096', hint: t('Every service has its own IP address and port. Use the IP address, not localhost.') }],
-        ['JELLYFIN_API_KEY', { ph: t('API key'), hint: t('{app} uses this key to read and write for every user. Which Jellyfin user belongs to whom is set above, per person.') }],
-        ['JELLYFIN_PUBLIC_URL', { ph: t('Empty = same address'), hint: t('Only fill this in if your phone reaches Jellyfin at a different address than {app} does.') }],
-      ],
-      help: [t('In Jellyfin, open the Dashboard and choose API Keys.'), t('Create a new key, give it a name such as {app} and copy it.')],
-    },
+    ...JELLYFIN_IDS.map(jellyfinService),
     ...KODI_IDS.map(kodiService),
     {
       id: 'iptv', name: 'IPTV', what: t('movies and series from your provider, to play'),
@@ -2803,22 +2826,28 @@
   // The guide after a fresh installation (#settings/start), in the order that makes sense: first what everything depends on.
   const GUIDE = [
     { id: 'tmdb', services: ['tmdb'], need: () => t('Needed'), title: () => t('Where movies and series come from'), lead: () => t('{app} gets titles, posters, release dates and streaming services from TMDB. The key is free and takes two minutes.') },
-    { id: 'media', services: ['plex', 'jellyfin', ...KODI_IDS], title: () => t('What you have at home'), lead: () => t('Do you use Plex, Jellyfin or Kodi? Then {app} shows what you have, and what you watch stays the same everywhere. Set up what you use and skip the rest.') },
+    { id: 'media', services: ['plex', ...JELLYFIN_IDS, ...KODI_IDS], title: () => t('What you have at home'), lead: () => t('Do you use Plex, Jellyfin or Kodi? Then {app} shows what you have, and what you watch stays the same everywhere. Set up what you use and skip the rest.') },
     { id: 'me', title: () => t('Which one are you?'), lead: () => t('This way {app} knows whose watch status it is.') },
     { id: 'arr', services: ['radarr', 'sonarr'], title: () => t('Requesting movies and series'), lead: () => t('With Radarr and Sonarr you request a title with one tap and see when it has arrived.') },
     { id: 'more', services: ['omdb', 'streamlinks', 'iptv'], title: () => t('Extras'), lead: () => t('Nice to have: ratings from IMDb and Rotten Tomatoes, streaming apps that open right on the title, and your own IPTV subscription.') },
     { id: 'done', title: () => t('{app} is ready'), lead: () => t('From here it works by itself. You can always add more later.') },
   ];
 
+  // The users of every Jellyfin server that is set up: ST.jf = { jellyfin: [...], jellyfin2: [...] }, errors per server in ST.jfError.
   async function ensureJellyfinUsers() {
-    if (!S.cfg.jellyfin || ST.jf || !S.me?.admin) return;
-    try {
-      ST.jf = (await api('/api/jellyfin/users')).users;
-      ST.jfError = null;
-    } catch (e) {
-      ST.jf = [];
-      ST.jfError = e.message;
-    }
+    if (!jellyfinList().length || ST.jf || !S.me?.admin) return;
+    const lists = {};
+    const errors = {};
+    await Promise.all(jellyfinList().map(async ({ id }) => {
+      try {
+        lists[id] = (await api(`/api/jellyfin/users?server=${id}`)).users;
+      } catch (e) {
+        lists[id] = [];
+        errors[id] = e.message;
+      }
+    }));
+    ST.jf = lists;
+    ST.jfError = errors;
   }
 
   /* ---- profile pictures ---- */
@@ -4250,21 +4279,21 @@
       });
       const clear = u?.has_plex ? h('input', { type: 'checkbox', id: 'f-clear' }) : null;
 
-      let jf = null;
-      let jfInitial = '';
-      let jfNote = null;
-      if (S.cfg.jellyfin) {
-        const list = ST.jf || [];
-        const byName = !u?.jellyfin_user_id && u?.jellyfin_name
-          ? list.find((x) => x.name.toLowerCase() === u.jellyfin_name.toLowerCase()) : null;
-        jfInitial = u?.jellyfin_user_id || byName?.id || '';
+      // One list per Jellyfin server: who is this person there?
+      const jfs = jellyfinList().map(({ id: server, name: srvName }) => {
+        const list = ST.jf?.[server] || [];
+        const link = u?.jellyfin_links?.[server] || null;
+        const byName = link && !link.id && link.name ? list.find((x) => x.name.toLowerCase() === link.name.toLowerCase()) : null;
+        const initial = link?.id || byName?.id || '';
         const opts = [['', t('Do not link')]];
-        if (u?.jellyfin_user_id && !list.some((x) => x.id === u.jellyfin_user_id)) opts.push([u.jellyfin_user_id, u.jellyfin_name || u.jellyfin_user_id]);
+        if (link?.id && !list.some((x) => x.id === link.id)) opts.push([link.id, link.name || link.id]);
         for (const x of list) opts.push([x.id, x.name]);
-        jf = h('select', { class: 'field', id: 'f-jf' }, opts.map(([v, tt]) => h('option', { value: v, selected: v === jfInitial }, tt)));
-        if (ST.jfError) jfNote = t('Loading Jellyfin users failed: {error}', { error: ST.jfError });
-        else if (u?.jellyfin_name && !u.jellyfin_user_id && !byName) jfNote = t('Linked by name “{jellyfin_name}”, but that user is not on Jellyfin.', { jellyfin_name: u.jellyfin_name });
-      }
+        const sel = h('select', { class: 'field', id: `f-jf-${server}` }, opts.map(([v, tt]) => h('option', { value: v, selected: v === initial }, tt)));
+        let note = null;
+        if (ST.jfError?.[server]) note = t('Loading the users of {name} failed: {error}', { name: srvName, error: ST.jfError[server] });
+        else if (link?.name && !link.id && !byName) note = t('Linked by name “{jellyfin_name}”, but that user is not on {name}.', { jellyfin_name: link.name, name: srvName });
+        return { server, sel, initial, note, name: srvName };
+      });
       const wb = h('input', { type: 'checkbox', id: 'f-wb', checked: u ? u.writeback : true });
       const kodi = S.cfg.kodi ? h('input', { type: 'checkbox', id: 'f-kodi', checked: !!u?.kodi }) : null;
 
@@ -4339,7 +4368,7 @@
             h('li', {}, t('Log in to Plex Web as this person and open a movie or episode.')),
             h('li', {}, t('Choose ⋯ and then “Get Info”, then “View XML”.')),
             h('li', {}, t('The address bar ends with '), h('code', {}, 'X-Plex-Token=…'), t('. Everything after the = sign is the token.')))),
-        jf ? h('label', { class: 'lbl', for: 'f-jf' }, t('Jellyfin user'), jf, jfNote ? h('span', { class: 'hint' }, jfNote) : null) : null,
+        jfs.map((x) => h('label', { class: 'lbl', for: `f-jf-${x.server}` }, manyJellyfins() ? t('User on {name}', { name: x.name }) : t('Jellyfin user'), x.sel, x.note ? h('span', { class: 'hint' }, x.note) : null)),
         h('span', { class: 'check' }, wb,
           h('label', { for: 'f-wb' }, t('Write watch status and resume points back to Plex, Jellyfin and Kodi'))),
         kodi ? h('span', { class: 'check' }, kodi, h('label', { for: 'f-kodi' }, t("Kodi's watch status belongs to this person"))) : null,
@@ -4375,10 +4404,9 @@
         if (offBox && !isMe) body.disabled = offBox.checked;
         if (token.value.trim()) body.plex_token = token.value.trim();
         else if (clear?.checked) body.plex_token = '';
-        if (jf && jf.value !== jfInitial) {
-          body.jellyfin_user_id = jf.value;
-          body.jellyfin_name = jf.value ? jf.selectedOptions[0].textContent : '';
-        }
+        const links = {};
+        for (const x of jfs) if (x.sel.value !== x.initial) links[x.server] = { id: x.sel.value, name: x.sel.value ? x.sel.selectedOptions[0].textContent : '' };
+        if (Object.keys(links).length) body.jellyfin_links = links;
         submit.disabled = true;
         try {
           const saved = u ? await api(`/api/users/${u.id}`, body, 'PUT') : await api('/api/users', body);
@@ -4434,9 +4462,9 @@
       if (!u.admin && S.cfg.kodi && u.can_kodi) links.push(h('span', { class: 'pill' }, t('May use Kodi')));
       if (!u.admin && (S.cfg.radarr || S.cfg.sonarr) && u.can_request) links.push(h('span', { class: 'pill' }, t('May request')));
       if (u.has_plex) links.push(h('span', { class: 'pill plex' }, 'Plex'));
-      if (u.jellyfin_name || u.jellyfin_user_id) links.push(h('span', { class: 'pill jf' }, t('Jellyfin: {name}', { name: u.jellyfin_name || t('linked') })));
+      for (const [server, link] of Object.entries(u.jellyfin_links || {})) links.push(h('span', { class: 'pill jf' }, `${jellyfinLabel(server)}: ${link.name || t('linked')}`));
       if (u.kodi) links.push(h('span', { class: 'pill kodi' }, 'Kodi'));
-      const linked = u.has_plex || u.jellyfin_user_id || u.jellyfin_name || u.kodi;
+      const linked = u.has_plex || Object.keys(u.jellyfin_links || {}).length || u.kodi;
       if (linked) links.push(h('span', { class: 'pill' }, u.writeback ? t('Write back on') : t('Write back off')));
       const out = h('div', { class: 'tres', 'aria-live': 'polite' });
       outs.set(u.id, out);
@@ -4599,7 +4627,7 @@
 
     function serviceRow(svc) {
       const isSync = svc.id === 'sync';
-      const on = isSync || svc.id === 'files' ? null : isKodiId(svc.id) ? kodiList().some((k) => k.id === svc.id) : !!S.cfg[svc.id];
+      const on = isSync || svc.id === 'files' ? null : serverOn(svc.id);
       const editing = ST.srvEditing === svc.id;
       const out = h('div', { class: 'tres', 'aria-live': 'polite' });
       souts.set(svc.id, out);
@@ -4607,7 +4635,7 @@
       return h('li', { class: 'urow', 'data-svc': svc.id },
         h('div', { class: 'shead' },
           h('div', { class: 'uname' },
-            h('div', {}, h('b', {}, isKodiId(svc.id) && on && kodiLabel(svc.id) !== svc.name ? `${svc.name}: ${kodiLabel(svc.id)}` : svc.name), on === null ? null : ' ', on === null ? null : h('span', { class: `sstate ${on ? 'on' : 'off'}` }, on ? t('On') : t('Not set'))),
+            h('div', {}, h('b', {}, (isKodiId(svc.id) || isJellyfinId(svc.id)) && on && srcLabel(svc.id) !== svc.name ? `${svc.name}: ${srcLabel(svc.id)}` : svc.name), on === null ? null : ' ', on === null ? null : h('span', { class: `sstate ${on ? 'on' : 'off'}` }, on ? t('On') : t('Not set'))),
             h('small', {}, isSync ? syncText() : svc.what)),
           h('div', { class: 'uact' },
             on ? h('button', { class: 'btn', type: 'button', onclick: () => testService(svc.id) }, t('Test connection')) : null,
@@ -4620,7 +4648,7 @@
 
     const guideHead = h('div', { class: 'ghead' });
     const guideFoot = h('div', { class: 'gfoot' });
-    const connected = (ids) => SERVICES.filter((s) => ids.includes(s.id) && (isKodiId(s.id) ? kodiList().some((k) => k.id === s.id) : S.cfg[s.id]));
+    const connected = (ids) => SERVICES.filter((s) => ids.includes(s.id) && serverOn(s.id));
 
     // Everything around the forms: which step this is, what it is for, and the way on. Nothing but TMDB is required.
     function drawGuide() {
@@ -4646,7 +4674,7 @@
         h('small', {}, t('Step {n} of {total}', { n: ST.step + 1, total: GUIDE.length }), step.need ? h('b', {}, step.need()) : null),
         h('h1', { class: 'h', tabindex: '-1' }, step.title()),
         h('p', { class: 'lead' }, step.lead()));
-      const media = connected(['plex', 'jellyfin', ...KODI_IDS]);
+      const media = connected(['plex', ...JELLYFIN_IDS, ...KODI_IDS]);
       const extra = step.id === 'me' ? meForm() : last ? h('div', { class: 'gdone' },
         h('p', {}, h('b', {}, t('Connected: ')), connected(SERVICES.map((s) => s.id)).map((s) => s.name).join(', ') || t('nothing yet')),
         h('div', { class: 'gnext' },
@@ -4680,14 +4708,15 @@
       };
       const drawMe = () => {
         const u = me();
-        const jf = ST.jf || [];
         const kids = [];
         if (S.cfg.plex) kids.push(h('p', {}, h('b', {}, 'Plex: '), u.has_plex ? t('linked to you, with the token of the owner.') : t('not linked yet. Enter your token under Settings, Users.')));
-        if (S.cfg.jellyfin) {
-          const cur = u.jellyfin_user_id || jf.find((x) => x.name.toLowerCase() === (u.jellyfin_name || '').toLowerCase())?.id || '';
-          const sel = h('select', { class: 'field', id: 'g-jf', onchange: () => save({ jellyfin_user_id: sel.value, jellyfin_name: sel.value ? sel.selectedOptions[0].textContent : '' }) },
-            h('option', { value: '' }, t('Choose your name on Jellyfin')), jf.map((x) => h('option', { value: x.id, selected: x.id === cur }, x.name)));
-          kids.push(h('label', { class: 'lbl', for: 'g-jf' }, t('Who are you on Jellyfin?'), sel), ST.jfError ? h('p', { class: 'formerr' }, ST.jfError) : null);
+        for (const { id: server, name: srvName } of jellyfinList()) {
+          const jf = ST.jf?.[server] || [];
+          const link = u.jellyfin_links?.[server] || null;
+          const cur = link?.id || jf.find((x) => x.name.toLowerCase() === (link?.name || '').toLowerCase())?.id || '';
+          const sel = h('select', { class: 'field', id: `g-jf-${server}`, onchange: () => save({ jellyfin_links: { [server]: { id: sel.value, name: sel.value ? sel.selectedOptions[0].textContent : '' } } }) },
+            h('option', { value: '' }, t('Choose your name on {name}', { name: srvName })), jf.map((x) => h('option', { value: x.id, selected: x.id === cur }, x.name)));
+          kids.push(h('label', { class: 'lbl', for: `g-jf-${server}` }, t('Who are you on {name}?', { name: srvName }), sel), ST.jfError?.[server] ? h('p', { class: 'formerr' }, ST.jfError[server]) : null);
         }
         if (S.cfg.kodi) {
           const k = h('input', { type: 'checkbox', id: 'g-kodi', checked: !!u.kodi, onchange: () => save({ kodi: k.checked }) });
@@ -4697,7 +4726,7 @@
         fill(box2, kids);
       };
       drawMe();
-      if (S.cfg.jellyfin && !ST.jf) ensureJellyfinUsers().then(drawMe);
+      if (jellyfinList().length && !ST.jf) ensureJellyfinUsers().then(drawMe);
       return box2;
     }
 
@@ -4709,8 +4738,9 @@
       if (!ST.srv) return void fill(connBox, h('p', { class: 'note' }, t('Loading…')));
       // The next Kodi only appears once the one before it is filled in (or you are busy with it), so that the list does not grow by itself.
       const shown = (svc) => {
-        const i = KODI_IDS.indexOf(svc.id);
-        return i < 1 || ST.srvEditing === svc.id || kodiList().some((k) => k.id === svc.id || k.id === KODI_IDS[i - 1]);
+        const ids = isKodiId(svc.id) ? KODI_IDS : isJellyfinId(svc.id) ? JELLYFIN_IDS : null;
+        const i = ids ? ids.indexOf(svc.id) : -1;
+        return i < 1 || ST.srvEditing === svc.id || serverOn(svc.id) || serverOn(ids[i - 1]);
       };
       fill(connBox, h('ul', { class: 'ulist' }, SERVICES.filter((svc) => shown(svc) && (guide ? (GUIDE[ST.step]?.services || []).includes(svc.id) : tabOf(svc.id) === sub)).map(serviceRow)));
       drawGuide();
@@ -4884,7 +4914,7 @@
       };
       const of = (s) => r.items.filter((x) => x.status === s);
       const names = (x) => t('not in {names}', { names: x.missing.map((m) => m.name).join(', ') });
-      const jf = r?.items.some((x) => x.missing?.some((m) => m.id === 'jellyfin'));
+      const jf = r?.items.some((x) => x.missing?.some((m) => isJellyfinId(m.id)));
       fill(filesBox,
         h('h2', {}, t('Check your folders')),
         h('p', { class: 'lead' }, t('Compares the folders on your file server with Plex, Jellyfin and Kodi. {app} only reads the names and changes nothing.')),
@@ -5583,9 +5613,9 @@
     tv: { name: 'Jellyfin', packages: ['org.jellyfin.androidtv', 'org.jellyfin.mobile'], deep_link: null, fallback_url: null },
     phone: { name: 'Jellyfin', packages: ['org.jellyfin.mobile', 'org.jellyfin.androidtv'], deep_link: null, fallback_url: null },
   };
-  async function playOnJellyfin(x) {
+  async function playOnJellyfin(x, server = 'jellyfin') {
     const device = APP ? (isTvMode() ? 'tv' : 'phone') : '';
-    const body = { type: x.type, tmdb_id: x.tmdb_id, device, ...(x.target ? { season: x.target.season, episode: x.target.episode } : {}) };
+    const body = { type: x.type, tmdb_id: x.tmdb_id, device, server, ...(x.target ? { season: x.target.season, episode: x.target.episode } : {}) };
     if (APP) {
       let res = '';
       try {
@@ -5599,17 +5629,19 @@
     return api('/api/jellyfin/play', body);
   }
 
-  function jellyfinRow(x) {
-    const j = x.jellyfin;
+  // One row per Jellyfin server that has this title (id = 'jellyfin', 'jellyfin2', ...), with the name that someone gave the server.
+  function jellyfinRow(x, id = 'jellyfin') {
+    const j = x[id];
     if (!j) return null;
-    if (j.error) return sourceRow('Jellyfin', j.error);
+    const name = j.name || jellyfinLabel(id);
+    if (j.error) return sourceRow(name, j.error);
     const tv = tvTarget();
     // Jellyfin on the TV: first the app, then the server tells it what to play (it waits until the app has started).
     if (tv) {
-      return sourceRow('Jellyfin', j.exact ? null : t('This episode is not on Jellyfin; this opens the series.'), tvButton(tv, x, 'jellyfin', 'Jellyfin', !j.play ? null : async (r, b) => {
+      return sourceRow(name, j.exact ? null : t('This episode is not on Jellyfin; this opens the series.'), tvButton(tv, x, id, name, !j.play ? null : async (r, b) => {
         b.disabled = true;
         try {
-          const p = await api('/api/jellyfin/play', { type: x.type, tmdb_id: x.tmdb_id, device: 'tv', wait: true, ...(x.target ? { season: x.target.season, episode: x.target.episode } : {}) });
+          const p = await api('/api/jellyfin/play', { type: x.type, tmdb_id: x.tmdb_id, device: 'tv', wait: true, server: id, ...(x.target ? { season: x.target.season, episode: x.target.episode } : {}) });
           toast(t('{label} is playing in Jellyfin on {device}', { label: p.label, device: p.device }));
         } catch (e) {
           toast(e.message, 'error');
@@ -5631,7 +5663,7 @@
       play.addEventListener('click', async () => {
         play.disabled = true;
         try {
-          const r = await playOnJellyfin(x);
+          const r = await playOnJellyfin(x, id);
           toast(r.position_ms > 0
             ? t('{label} is playing in Jellyfin on {device}, resuming at {time}', { label: r.label, device: r.device, time: hms(r.position_ms) })
             : t('{label} is playing in Jellyfin on {device}', { label: r.label, device: r.device }));
@@ -5642,7 +5674,7 @@
         }
       });
     }
-    return sourceRow('Jellyfin', hint || null, play, sourceLink('Jellyfin Web', j.web_url, APP || play ? 'btn' : 'btn primary'), open);
+    return sourceRow(name, hint || null, play, sourceLink(manyJellyfins() ? t('{name} Web', { name }) : 'Jellyfin Web', j.web_url, APP || play ? 'btn' : 'btn primary'), open);
   }
 
   // The logo in the button of a player: the one you chose yourself (Kodi), otherwise the one of its own website, otherwise the first letter.
@@ -6022,7 +6054,8 @@
     const wait = (part, name) => (x.pending?.has(part) ? sourceRow(name, t('One moment…')) : null);
     const kodiRows = KODI_IDS.map((id) => wait(id, kodiLabel(id)) || kodiRow(x, id));
     // The order: the official streaming apps of your own country, then what is at home, then IPTV. Other countries come last, folded.
-    const rows = [...kodiRows, wait('jellyfin', 'Jellyfin') || jellyfinRow(x), wait('plex', 'Plex') || plexRow(x), wait('files', t('File server')) || filesRow(x), wait('iptv', 'IPTV') || iptvRow(x)].flat().filter(Boolean);
+    const jellyfinRows = JELLYFIN_IDS.map((id) => wait(id, jellyfinLabel(id)) || jellyfinRow(x, id));
+    const rows = [...kodiRows, ...jellyfinRows, wait('plex', 'Plex') || plexRow(x), wait('files', t('File server')) || filesRow(x), wait('iptv', 'IPTV') || iptvRow(x)].flat().filter(Boolean);
     const stream = streamingRows(x);
     const mine = x.streaming.findIndex((reg) => reg.region === (S.cfg.regions || [])[0]);
     return h('div', { class: 'wpanel' },

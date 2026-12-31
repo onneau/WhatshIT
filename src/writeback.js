@@ -1,7 +1,8 @@
 import { sleep } from './http.js';
 import { t } from './i18n.js';
-import { kodiOn, kodiName } from './config.js';
+import { kodiOn, kodiName, jellyfinOn, jellyfinName } from './config.js';
 import { KODI_IDS, isKodi, seenColumn } from './kodi-ids.js';
+import { JELLYFIN_IDS, isJellyfin } from './jellyfin-ids.js';
 
 // Writing back to Plex, Jellyfin and Kodi (to every Kodi that is set up).
 //
@@ -11,8 +12,8 @@ import { KODI_IDS, isKodi, seenColumn } from './kodi-ids.js';
 // attempt.
 
 export const POSITION_TOLERANCE_MS = 5000; // we ignore smaller differences in the resume point
-export const SERVERS = ['plex', 'jellyfin', ...KODI_IDS];
-const nameOf = (server) => (server === 'plex' ? 'Plex' : server === 'jellyfin' ? 'Jellyfin' : kodiName(server));
+export const SERVERS = ['plex', ...JELLYFIN_IDS, ...KODI_IDS];
+const nameOf = (server) => (server === 'plex' ? 'Plex' : isJellyfin(server) ? jellyfinName(server) : kodiName(server));
 
 async function each(items, n, fn) {
   let err = null;
@@ -43,7 +44,7 @@ function friendly(server, e) {
 // A Kodi that does not answer at all is usually just off. Its changes stay in the queue until it is on again, and that is not a failure.
 const offline = (server, e) => isKodi(server) && !e.status && !e.rpc;
 
-export function createWriteback({ db, enabled, plex, jellyfin, kodis, users }) {
+export function createWriteback({ db, enabled, plex, jellyfins, kodis, users }) {
   const extOf = db.prepare('SELECT ext_id FROM library WHERE type = ? AND tmdb_id = ? AND source = ?');
   const watchedOne = db.prepare(
     "SELECT watched_at FROM watched WHERE user_id = ? AND type = 'movie' AND tmdb_id = ?",
@@ -63,7 +64,7 @@ export function createWriteback({ db, enabled, plex, jellyfin, kodis, users }) {
   function usable(user, server) {
     if (!user || !user.writeback) return false;
     if (server === 'plex') return !!(enabled.plex && user.plex_token);
-    if (server === 'jellyfin') return !!(enabled.jellyfin && user.jellyfin_user_id);
+    if (isJellyfin(server)) return !!(jellyfinOn(server) && users.jellyfinLink(user, server)?.id);
     if (isKodi(server)) return !!(kodiOn(server) && user.kodi);
     return false;
   }
@@ -92,7 +93,8 @@ export function createWriteback({ db, enabled, plex, jellyfin, kodis, users }) {
         clearOffset: (ref) => kodi.setOffset(ref, 0),
       };
     }
-    const uid = user.jellyfin_user_id;
+    const jellyfin = jellyfins[server];
+    const uid = users.jellyfinLink(user, server)?.id;
     return {
       item: (ref) => jellyfin.item(uid, ref),
       episodes: (ref) => jellyfin.episodes(uid, ref),

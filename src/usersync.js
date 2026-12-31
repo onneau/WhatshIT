@@ -1,10 +1,11 @@
 import { tx } from './db.js';
 import { POSITION_TOLERANCE_MS as TOL } from './writeback.js';
 import { t } from './i18n.js';
-import { kodiOn, kodiName } from './config.js';
+import { kodiOn, kodiName, jellyfinOn, jellyfinName } from './config.js';
 import { KODI_IDS, seenColumn } from './kodi-ids.js';
+import { JELLYFIN_IDS } from './jellyfin-ids.js';
 
-// Synchronises the watch status of one user with Plex, Jellyfin and (for the Kodi user) every Kodi that is set up.
+// Synchronises the watch status of one user with Plex, every Jellyfin and (for the Kodi user) every Kodi that is set up.
 //
 //   1. Per server, read what this user has watched or half watched.
 //   2. Add watched to the app (never remove: a server that reports "unwatched" wipes nothing).
@@ -12,7 +13,8 @@ import { KODI_IDS, seenColumn } from './kodi-ids.js';
 //   4. Put what the other server is still missing in the queue to write back.
 //
 // Every Kodi is a server of its own ('kodi', 'kodi2', ...), with its own library numbers and its own resume points. This is how the Kodi's
-// stay equal to each other: what is watched on one is added to the app, and the next step writes it to the others.
+// stay equal to each other: what is watched on one is added to the app, and the next step writes it to the others. The same goes for the
+// Jellyfin servers ('jellyfin', 'jellyfin2', ...), where this person has a user of their own on each server.
 
 const msg = (e) =>
   e.status === 401 ? t('access refused (401)') : /fetch failed|ECONN|ENOTFOUND/i.test(e.message) ? t('unreachable') : e.message;
@@ -21,10 +23,10 @@ const msg = (e) =>
 // read again at the next sync.
 export const isOffline = (e) => !e.status && !e.rpc;
 
-const SERVERS = ['plex', 'jellyfin', ...KODI_IDS];
+const SERVERS = ['plex', ...JELLYFIN_IDS, ...KODI_IDS];
 const COLUMNS = SERVERS.map(seenColumn);
 
-export function createUserSync({ db, enabled, plex, jellyfin, kodis, writeback }) {
+export function createUserSync({ db, enabled, plex, jellyfins, kodis, writeback, users }) {
   const libraryRows = db.prepare('SELECT type, tmdb_id, ext_id FROM library WHERE source = ? AND ext_id IS NOT NULL');
   const refOf = db.prepare('SELECT ext_id FROM library WHERE type = ? AND tmdb_id = ? AND source = ?');
   const insWatched = db.prepare(
@@ -64,11 +66,13 @@ export function createUserSync({ db, enabled, plex, jellyfin, kodis, writeback }
         errors.push(`Plex: ${msg(e)}`);
       }
     }
-    if (enabled.jellyfin && user.jellyfin_user_id && !only) {
+    for (const id of JELLYFIN_IDS) {
+      const uid = jellyfinOn(id) && !only ? users.jellyfinLink(user, id)?.id : null;
+      if (!uid) continue;
       try {
-        fetched.jellyfin = await jellyfin.fetchUser(user.jellyfin_user_id, say);
+        fetched[id] = await jellyfins[id].fetchUser(uid, say);
       } catch (e) {
-        errors.push(`Jellyfin: ${msg(e)}`);
+        errors.push(`${jellyfinName(id)}: ${msg(e)}`);
       }
     }
     if (user.kodi) {

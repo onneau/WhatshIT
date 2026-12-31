@@ -9,6 +9,7 @@ export const KEYS = {
   plex: 'plextoken', // administrator (Onno)
   plexAnna: 'tok-anna',
   jellyfin: 'jfkey',
+  jellyfin2: 'jfkey2',
   radarr: 'radarrkey',
   sonarr: 'sonarrkey',
   streamlinks: 'rapidkey',
@@ -188,6 +189,8 @@ export async function startMocks() {
     plexCalls: [],
     jfCalls: [],
     jfPlayedDates: {},
+    // The second Jellyfin (its own users, watch status, open apps and counters).
+    jelly2Down: false, jf2Calls: [], jf2Sessions: [], jf2Plays: [], jf2Scans: 0,
     // Kodi: a small library of its own. resume.position and total are seconds, as in Kodi.
     kodi: {
       movies: {
@@ -226,7 +229,7 @@ export async function startMocks() {
     // IPTV (Xtream): what the provider got to see. down = HTTP 503, noCategories = gives no categories, brokenCategory = one category
     // fails, extraCats = this many empty categories extra, catStatus = every request per category gets this HTTP status.
     iptv: { calls: [], wholeCalls: [], streams: [], m3u: [], down: false, noCategories: false, brokenCategory: null, whole: 'ok', streamStatus: 200, expired: false, extraCats: 0, catStatus: 0 },
-    delay: { plex: 0, jellyfin: 0, kodi: 0, kodi2: 0, iptv: 0, streamlinks: 0 }, // vertraging per nepserver, in ms
+    delay: { plex: 0, jellyfin: 0, jellyfin2: 0, kodi: 0, kodi2: 0, iptv: 0, streamlinks: 0 }, // vertraging per nepserver, in ms
     omdbCalls: 0,
     omdbLimit: false,
     tvmazeCalls: [],
@@ -252,6 +255,7 @@ export async function startMocks() {
       u1: { je21: { played: true, last: '2024-01-05T20:00:00.0000000Z' }, jm1: { pos: 18000000000, last: '2024-01-06T20:00:00.0000000Z' } },
       u2: {},
     },
+    jf2: { v1: {}, v2: {} },
   };
 
   /* ---- TMDB ---- */
@@ -478,43 +482,43 @@ export async function startMocks() {
     return json(res, {}, 404);
   }, () => state.delay.plex);
 
-  /* ---- Jellyfin ---- */
-  const JF_USERS = [{ Id: 'u2', Name: 'Anna', Policy: { IsAdministrator: false } }, { Id: 'u1', Name: 'Onno', Policy: { IsAdministrator: true } }];
+  /* ---- Jellyfin (two servers: the second is a small one of its own, with other user numbers) ---- */
   const ticks = (ms) => ms * 10000;
-  const jellyfin = await listen((req, res, url, body) => {
-    if (state.jellyfinDown) return json(res, { error: 'kapot' }, 500);
-    if (url.pathname === '/System/Info/Public') return json(res, { Id: 'jfserver1', ServerName: 'Mock', Version: '10.10.0' });
-    if (req.headers['x-emby-token'] !== KEYS.jellyfin) return json(res, {}, 401);
+  // c: key, serverId, users, jf (per user: itemId -> data), movies, down(), calls, sessions(), plays, counts (scans), delay()
+  const jellyfinHandler = (c) => (req, res, url, body) => {
+    if (c.down()) return json(res, { error: 'kapot' }, 500);
+    if (url.pathname === '/System/Info/Public') return json(res, { Id: c.serverId, ServerName: 'Mock', Version: '10.10.0' });
+    if (req.headers['x-emby-token'] !== c.key) return json(res, {}, 401);
     const p = url.pathname;
     const q = (k) => url.searchParams.get(k);
-    state.jfCalls.push(`${req.method} ${p}${q('userId') ? `?userId=${q('userId')}` : ''}`);
+    c.calls.push(`${req.method} ${p}${q('userId') ? `?userId=${q('userId')}` : ''}`);
 
     const udata = (uid, id) => {
-      const x = state.jf[uid]?.[id] || {};
+      const x = c.jf[uid]?.[id] || {};
       return { Played: !!x.played, PlaybackPositionTicks: x.pos || 0, LastPlayedDate: x.last };
     };
     const movie = (d, uid) => ({ Id: d.id, Name: d.name, Type: 'Movie', ProviderIds: { Tmdb: d.tmdb, ...(d.imdb ? { Imdb: d.imdb } : {}) }, Path: `/srv/films/${d.name} (x)/${d.name}.mkv`, DateCreated: d.created, RunTimeTicks: ticks(MOVIE_MS), UserData: udata(uid, d.id) });
     const series = (uid) => ({ Id: JF_SHOW.id, Name: JF_SHOW.name, Type: 'Series', ProviderIds: { Tmdb: JF_SHOW.tmdb, Tvdb: JF_SHOW.tvdb }, DateCreated: JF_SHOW.created, UserData: {}, ...(state.jfVirtual ? { LocationType: 'Virtual' } : {}) });
     const ep = ([id, s, e], uid) => ({ Id: id, Type: 'Episode', SeriesId: JF_SHOW.id, ParentIndexNumber: s, IndexNumber: e, RunTimeTicks: ticks(EP_MS), UserData: udata(uid, id) });
-    const known = (id) => JF_MOVIES.some((d) => d.id === id) || JF_EPS.some((d) => d[0] === id);
+    const known = (id) => c.movies.some((d) => d.id === id) || JF_EPS.some((d) => d[0] === id);
     const touch = (uid, id) => {
-      if (!state.jf[uid] || !known(id)) return null;
+      if (!c.jf[uid] || !known(id)) return null;
       state.writes++;
-      return (state.jf[uid][id] ||= {});
+      return (c.jf[uid][id] ||= {});
     };
 
-    if (p === '/Users') return json(res, JF_USERS);
+    if (p === '/Users') return json(res, c.users);
 
-    if (p === '/Library/Refresh' && req.method === 'POST') { state.jfScans = (state.jfScans || 0) + 1; res.writeHead(204).end(); return; }
+    if (p === '/Library/Refresh' && req.method === 'POST') { c.counts.scans++; res.writeHead(204).end(); return; }
     if (p === '/Items') {
       const uid = q('userId');
-      if (!state.jf[uid]) return json(res, { Items: [], TotalRecordCount: 0 });
+      if (!c.jf[uid]) return json(res, { Items: [], TotalRecordCount: 0 });
       let items = [];
       if (q('Ids')) {
-        items = [...JF_MOVIES.map((d) => movie(d, uid)), ...JF_EPS.map((d) => ep(d, uid))].filter((x) => q('Ids').split(',').includes(x.Id));
+        items = [...c.movies.map((d) => movie(d, uid)), ...JF_EPS.map((d) => ep(d, uid))].filter((x) => q('Ids').split(',').includes(x.Id));
       } else {
         const type = q('IncludeItemTypes');
-        items = type === 'Movie' ? [...JF_MOVIES.map((d) => movie(d, uid)), ...(state.jfNoIds ? JF_NOIDS.slice(state.jfNoIds === 2 ? 1 : 0) : [])] : type === 'Series' ? [series(uid)] : type === 'Episode' ? JF_EPS.map((d) => ep(d, uid)) : [];
+        items = type === 'Movie' ? [...c.movies.map((d) => movie(d, uid)), ...(state.jfNoIds ? JF_NOIDS.slice(state.jfNoIds === 2 ? 1 : 0) : [])] : type === 'Series' ? [series(uid)] : type === 'Episode' ? JF_EPS.map((d) => ep(d, uid)) : [];
         // A series folder without a single episode as a file (only a tvshow.nfo): the series is there, the real episodes are not.
         if (type === 'Episode' && q('IsVirtualItem') === 'false' && state.jfEmptySeries) items = [];
         const f = q('Filters');
@@ -532,15 +536,15 @@ export async function startMocks() {
 
     // Open Jellyfin apps, and the command to play something in one of them.
     if (p === '/Sessions' && req.method === 'GET') {
-      return json(res, state.jfSessions.map((x) => ({
+      return json(res, c.sessions().map((x) => ({
         Id: x.id, UserId: x.user, Client: x.client, DeviceName: x.device, SupportsRemoteControl: x.remote !== false, IsActive: true,
         LastActivityDate: new Date(x.last || Date.now()).toISOString(),
       })));
     }
     if ((m = p.match(/^\/Sessions\/([^/]+)\/Playing$/)) && req.method === 'POST') {
-      const x = state.jfSessions.find((z) => z.id === m[1]);
+      const x = c.sessions().find((z) => z.id === m[1]);
       if (!x) return json(res, { message: 'no session' }, 404);
-      state.jfPlays.push({ session: x.id, item: q('itemIds'), command: q('playCommand'), ticks: q('startPositionTicks') });
+      c.plays.push({ session: x.id, item: q('itemIds'), command: q('playCommand'), ticks: q('startPositionTicks') });
       res.writeHead(204);
       return res.end();
     }
@@ -560,14 +564,25 @@ export async function startMocks() {
         Object.assign(x, { played: true, last: q('datePlayed') || new Date().toISOString() });
         state.jfPlayedDates[`${uid}:${id}`] = q('datePlayed');
       } else if (kind === 'unplayed') {
-        state.jf[uid][id] = {};
+        c.jf[uid][id] = {};
       } else {
         x.pos = body?.PlaybackPositionTicks || 0; // LastPlayedDate is left alone, as with Jellyfin
       }
       return json(res, kind === 'userdata' ? udata(uid, id) : { Played: kind === 'played' });
     }
     return json(res, {}, 404);
-  }, () => state.delay.jellyfin);
+  };
+  const jfUsers1 = [{ Id: 'u2', Name: 'Anna', Policy: { IsAdministrator: false } }, { Id: 'u1', Name: 'Onno', Policy: { IsAdministrator: true } }];
+  const jellyfin = await listen(jellyfinHandler({
+    key: KEYS.jellyfin, serverId: 'jfserver1', users: jfUsers1, jf: state.jf, movies: JF_MOVIES, down: () => state.jellyfinDown, calls: state.jfCalls,
+    sessions: () => state.jfSessions, plays: state.jfPlays, counts: { get scans() { return state.jfScans || 0; }, set scans(v) { state.jfScans = v; } },
+  }), () => state.delay.jellyfin);
+  // The second Jellyfin: only The Matrix (not Inception), the same series, its own users (v1 = Onno, v2 = Anna) and its own watch status.
+  const jellyfin2 = await listen(jellyfinHandler({
+    key: KEYS.jellyfin2, serverId: 'jfserver2', users: [{ Id: 'v2', Name: 'Anna', Policy: { IsAdministrator: false } }, { Id: 'v1', Name: 'Onno', Policy: { IsAdministrator: true } }],
+    jf: state.jf2, movies: JF_MOVIES.filter((d) => d.id === 'jm2'), down: () => state.jelly2Down, calls: state.jf2Calls,
+    sessions: () => state.jf2Sessions, plays: state.jf2Plays, counts: { get scans() { return state.jf2Scans; }, set scans(v) { state.jf2Scans = v; } },
+  }), () => state.delay.jellyfin2);
 
   /* ---- Radarr and Sonarr ---- */
   const arrAuth = (req, key) => req.headers['x-api-key'] === key;
@@ -987,7 +1002,7 @@ export async function startMocks() {
 
   return {
     state,
-    urls: { tmdb: tmdb.url, plex: plex.url, jellyfin: jellyfin.url, radarr: radarr.url, sonarr: sonarr.url, streamlinks: streamlinks.url, omdb: omdb.url, tvmaze: tvmaze.url, kodi: kodi.url, kodi2: kodi2.url, iptv: iptv.url },
-    close: () => [tmdb, plex, jellyfin, radarr, sonarr, streamlinks, omdb, tvmaze, kodi, kodi2, iptv].forEach((s) => s.server.close()),
+    urls: { tmdb: tmdb.url, plex: plex.url, jellyfin: jellyfin.url, jellyfin2: jellyfin2.url, radarr: radarr.url, sonarr: sonarr.url, streamlinks: streamlinks.url, omdb: omdb.url, tvmaze: tvmaze.url, kodi: kodi.url, kodi2: kodi2.url, iptv: iptv.url },
+    close: () => [tmdb, plex, jellyfin, jellyfin2, radarr, sonarr, streamlinks, omdb, tvmaze, kodi, kodi2, iptv].forEach((s) => s.server.close()),
   };
 }

@@ -1,6 +1,7 @@
-import { REGIONS, kodiOn, kodiIds, kodiList, kodiName } from './config.js';
+import { REGIONS, kodiOn, kodiIds, kodiList, kodiName, jellyfinOn, jellyfinName } from './config.js';
 import { marksOf } from './iptv-name.js';
 import { KODI_IDS, isKodi } from './kodi-ids.js';
+import { JELLYFIN_IDS, isJellyfin } from './jellyfin-ids.js';
 import { httpError } from './http.js';
 import { PROVIDER_KINDS } from './releases.js';
 import { NO_LOG } from './applog.js';
@@ -14,8 +15,8 @@ import { t, fmtNum } from './i18n.js';
 const MIN = 60e3;
 const TOO_SLOW = Symbol(t('too slow'));
 // With a capital: the Kodi user name may be "kodi", and the log hides such words.
-const SHOWN = { get files() { return t('File server'); }, plex: 'Plex', jellyfin: 'Jellyfin', iptv: 'IPTV', links: 'Streaming-links' };
-const shown = (part) => (isKodi(part) ? kodiName(part) : SHOWN[part]);
+const SHOWN = { get files() { return t('File server'); }, plex: 'Plex', iptv: 'IPTV', links: 'Streaming-links' };
+const shown = (part) => (isKodi(part) ? kodiName(part) : isJellyfin(part) ? jellyfinName(part) : SHOWN[part]);
 
 // Known streaming apps. "packages" are Android package names that we try; the app also looks by itself for an installed app with the same
 // name as the service, so a missing or outdated package name here is no disaster. "search" is a search address that the app may open itself
@@ -89,13 +90,13 @@ function memo(ttl) {
 
 // How long Watch waits for a part. A server that does not answer (Kodi on a TV that is off, a slow provider) no longer holds up the rest:
 // after that there is a message, and the request finishes in the background.
-const DEADLINE = { plex: 8000, jellyfin: 8000, ...Object.fromEntries(KODI_IDS.map((id) => [id, 6000])), files: 8000, iptv: 12000, links: 7000 };
-export const PARTS = ['plex', 'jellyfin', ...KODI_IDS, 'files', 'iptv', 'links'];
+const DEADLINE = { plex: 8000, ...Object.fromEntries(JELLYFIN_IDS.map((id) => [id, 8000])), ...Object.fromEntries(KODI_IDS.map((id) => [id, 6000])), files: 8000, iptv: 12000, links: 7000 };
+export const PARTS = ['plex', ...JELLYFIN_IDS, ...KODI_IDS, 'files', 'iptv', 'links'];
 
 // How long we wait for the other Kodi's to tell where they are before playing on one of them.
 const PULL_MS = 4000;
 
-export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enabled, tmdb, queries, plex, jellyfin, kodis, iptv, files, iptvWatch = { start() {}, done() {} }, users, streamlinks, pull = async () => {}, log = NO_LOG, deadlines = DEADLINE }) {
+export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enabled, tmdb, queries, plex, jellyfins, kodis, iptv, files, iptvWatch = { start() {}, done() {} }, users, streamlinks, pull = async () => {}, log = NO_LOG, deadlines = DEADLINE }) {
   const extOf = db.prepare('SELECT ext_id FROM library WHERE type = ? AND tmdb_id = ? AND source = ?');
   const atHome = db.prepare('SELECT 1 FROM library WHERE type = ? AND tmdb_id = ? LIMIT 1');
   const lastSeen = db.prepare(
@@ -219,37 +220,40 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
 
   /* ---- Jellyfin ---- */
 
-  // Which Jellyfin user are we looking through? The linked user; the admin may use the library user as well. Others are not allowed to
-  // control a device of someone else, so they get null for playing.
-  const jellyfinUser = async (user) => user.jellyfin_user_id || (await jellyfin.adminUserId());
-  const canControlJellyfin = (user) => !!user.jellyfin_user_id || user.role === 'admin';
+  // Which Jellyfin user are we looking through, on this server? The linked user; the admin may use the library user as well. Others are not
+  // allowed to control a device of someone else, so they get null for playing.
+  const linkedJellyfin = (user, server) => users.jellyfinLink(user, server)?.id || null;
+  const jellyfinUser = async (user, server) => linkedJellyfin(user, server) || (await jellyfins[server].adminUserId());
+  const canControlJellyfin = (user, server) => !!linkedJellyfin(user, server) || user.role === 'admin';
 
   // The movie, or the episode (when we know which one and Jellyfin has it), or else the series.
-  async function jellyfinItem(user, type, showRef, target) {
+  async function jellyfinItem(user, server, type, showRef, target) {
     if (type === 'movie') return { item: showRef, exact: true };
     if (!target) return { item: showRef, exact: false };
-    const uid = await jellyfinUser(user);
-    const eps = await episodes(`jf:${uid}:${showRef}`, () => jellyfin.episodes(uid, showRef));
+    const uid = await jellyfinUser(user, server);
+    const eps = await episodes(`jf:${server}:${uid}:${showRef}`, () => jellyfins[server].episodes(uid, showRef));
     const hit = eps.find((e) => e.season === target.season && e.episode === target.episode);
     return hit ? { item: hit.ref, exact: true } : { item: showRef, exact: false };
   }
 
-  async function jellyfinSource({ user, type, id, target }) {
-    const showRef = extOf.get(type, id, 'jellyfin')?.ext_id;
-    if (!enabled.jellyfin || !showRef) return null;
+  async function jellyfinSource({ server, user, type, id, target }) {
+    const showRef = extOf.get(type, id, server)?.ext_id;
+    const name = jellyfinName(server);
+    if (!jellyfinOn(server) || !showRef) return null;
     try {
-      const serverId = await ids('jellyfin', () => jellyfin.serverId());
-      const { item, exact } = await jellyfinItem(user, type, showRef, target);
+      const serverId = await ids(server, () => jellyfins[server].serverId());
+      const { item, exact } = await jellyfinItem(user, server, type, showRef, target);
       return {
+        name,
         exact,
         // The Jellyfin app for Android cannot open a title through a link; the web page of the title can. What does work: the server tells
         // the open Jellyfin app to play it (play = this account may do that, see playOnJellyfin).
-        web_url: `${cfg.jellyfin.publicUrl}/web/index.html#/details?id=${encodeURIComponent(item)}&serverId=${encodeURIComponent(serverId)}`,
+        web_url: `${cfg[server].publicUrl}/web/index.html#/details?id=${encodeURIComponent(item)}&serverId=${encodeURIComponent(serverId)}`,
         app: { package: 'org.jellyfin.mobile', uri: null, extras: {} },
-        play: canControlJellyfin(user) && (type === 'movie' || (!!target && exact)),
+        play: canControlJellyfin(user, server) && (type === 'movie' || (!!target && exact)),
       };
     } catch (e) {
-      return { error: t('Jellyfin unreachable ({message})', { message: e.message }) };
+      return { name, error: t('{name} unreachable ({message})', { name, message: e.message }) };
     }
   }
 
@@ -601,11 +605,13 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
     // from the server (the same way a remote does). wanted = { season, episode }, or empty for the next episode. device = 'tv' or 'phone': which
     // kind of app we mean, so that a phone is never started when you press Play on the TV. waitMs: how long we wait for the app to show up
     // (the TV app starts Jellyfin first).
-    async playOnJellyfin(user, type, id, wanted, { device = '', waitMs = 0 } = {}) {
-      const showRef = extOf.get(type, id, 'jellyfin')?.ext_id;
-      if (!enabled.jellyfin || !showRef) throw httpError(404, t('This title is not in your Jellyfin library. Sync if you just added it.'));
-      if (!canControlJellyfin(user)) throw httpError(403, t('Your account is not linked to a Jellyfin user. Do that under Settings, Connections.'));
-      const uid = await jellyfinUser(user);
+    async playOnJellyfin(user, type, id, wanted, { device = '', waitMs = 0, server = 'jellyfin' } = {}) {
+      if (!isJellyfin(server)) throw httpError(400, t('Unknown server'));
+      const jellyfin = jellyfins[server];
+      const showRef = extOf.get(type, id, server)?.ext_id;
+      if (!jellyfinOn(server) || !showRef) throw httpError(404, t('This title is not in your Jellyfin library. Sync if you just added it.'));
+      if (!canControlJellyfin(user, server)) throw httpError(403, t('Your account is not linked to a Jellyfin user. Do that under Settings, Connections.'));
+      const uid = await jellyfinUser(user, server);
       const d = await tmdb.details(type, id);
       const state = queries.getState(user.id, type, id, d.total_episodes);
       let target = null;
@@ -619,7 +625,7 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
       } else {
         positionMs = state.resume?.position_ms || 0;
       }
-      const { item, exact } = await jellyfinItem(user, type, showRef, target);
+      const { item, exact } = await jellyfinItem(user, server, type, showRef, target);
       if (!exact) throw httpError(404, t('Episode {v1} is not on Jellyfin.', { v1: ref(type, target.season, target.episode) }));
 
       const isTvApp = (s) => /android ?tv|androidtv|fire ?tv|apple ?tv|tvos|webos|tizen|roku|\btv\b/i.test(s.client);
@@ -742,7 +748,7 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
     //
     // part: 'all' gives everything in one response. The website asks for it in parts, so that the options appear as soon as they are there
     // and a slow server does not hold up the rest: 'base' (title, episode, streaming services and which parts are still to come), then each
-    // of 'plex', 'jellyfin', every Kodi ('kodi', 'kodi2', ...), 'iptv' and 'links' separately. Each part has its own time limit (DEADLINE).
+    // of 'plex', every Jellyfin ('jellyfin', 'jellyfin2', ...), every Kodi ('kodi', 'kodi2', ...), 'iptv' and 'links' separately. Each part has its own time limit (DEADLINE).
     async forTitle(user, type, id, wanted, part = 'all') {
       const d = await tmdb.details(type, id);
       const state = queries.getState(user.id, type, id, d.total_episodes);
@@ -820,10 +826,10 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
       };
       const tooSlow = {
         plex: () => ({ error: t('Plex is not responding. Try again in a moment.') }),
-        jellyfin: () => ({ error: t('Jellyfin is not responding. Try again in a moment.') }),
         iptv: () => ({ error: t('The IPTV provider is not responding. Try again in a moment.') }),
       };
       tooSlow.files = () => ({ error: t('The file server is not responding. Try again in a moment.') });
+      const jellyfinTooSlow = (server) => () => ({ name: jellyfinName(server), error: t('{name} is not responding. Try again in a moment.', { name: jellyfinName(server) }) });
       const kodiTooSlow = (kodiId) => () => {
         const error = t('{name} is not responding', { name: kodiName(kodiId) });
         noteKodiDown(kodiId, error);
@@ -831,7 +837,7 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
       };
       const jobs = {
         plex: async () => ({ plex: await run('plex', () => plexSource({ user, type, id, target, resumeMs }), tooSlow.plex) }),
-        jellyfin: async () => ({ jellyfin: await run('jellyfin', () => jellyfinSource({ user, type, id, target }), tooSlow.jellyfin) }),
+        ...Object.fromEntries(JELLYFIN_IDS.map((server) => [server, async () => ({ [server]: await run(server, () => jellyfinSource({ server, user, type, id, target }), jellyfinTooSlow(server)) })])),
         ...Object.fromEntries(KODI_IDS.map((kodiId) => [kodiId, async () => {
           const k = await run(kodiId, () => kodiSource({ kodiId, user, type, id, target }), kodiTooSlow(kodiId));
           return { [kodiId]: k && { ...k, position_ms: k.resumes ? resumeMs : 0 } };
@@ -852,7 +858,7 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
       const showRef = (src) => extOf.get(type, id, src)?.ext_id;
       const relevant = {
         plex: enabled.plex && !!showRef('plex'),
-        jellyfin: enabled.jellyfin && !!showRef('jellyfin'),
+        ...Object.fromEntries(JELLYFIN_IDS.map((server) => [server, jellyfinOn(server) && !!showRef(server)])),
         ...Object.fromEntries(KODI_IDS.map((kodiId) => [kodiId, kodiOn(kodiId) && !!showRef(kodiId) && (user.role === 'admin' || !!user.can_kodi)])),
         files: files.hasTitle(type, id),
         iptv: (() => { // a lookup in the provider's list, not a request to the provider itself
@@ -871,7 +877,7 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
         return relevant[part] || part === 'links' ? jobs[part]() : { [part]: null };
       }
       const got = await Promise.all(PARTS.map((n) => jobs[n]()));
-      return { ...head, plex: null, jellyfin: null, ...Object.fromEntries(KODI_IDS.map((k) => [k, null])), files: null, iptv: null, streaming: rows, links: { enabled: !!enabled.streamlinks, note: null }, ...Object.assign({}, ...got) };
+      return { ...head, plex: null, ...Object.fromEntries(JELLYFIN_IDS.map((k) => [k, null])), ...Object.fromEntries(KODI_IDS.map((k) => [k, null])), files: null, iptv: null, streaming: rows, links: { enabled: !!enabled.streamlinks, note: null }, ...Object.assign({}, ...got) };
     },
   };
 }

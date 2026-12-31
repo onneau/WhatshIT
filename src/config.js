@@ -1,8 +1,10 @@
 import { t } from './i18n.js';
 import brand from './brand.js';
 import { KODI_IDS, kodiEnvPrefix } from './kodi-ids.js';
+import { JELLYFIN_IDS, jellyfinEnvPrefix } from './jellyfin-ids.js';
 import { DEFAULT, normalizeSchedule } from './schedule.js';
 export { KODI_IDS, isKodi } from './kodi-ids.js';
+export { JELLYFIN_IDS, isJellyfin } from './jellyfin-ids.js';
 // Settings come from environment variables (see .env.example). What someone fills in in the app, under Settings, Connections, is stored in
 // the database and takes precedence over the environment variable. Leaving it empty means: use .env.
 const env = process.env;
@@ -47,9 +49,16 @@ export const FIELDS = [
   { name: 'PLEX_URL', group: 'plex', label: t('Plex address'), kind: 'url' },
   { name: 'PLEX_TOKEN', group: 'plex', label: t('Plex token of the server owner'), secret: true },
   { name: 'PLEX_PUBLIC_URL', group: 'plex', label: t('Plex address for your phone'), kind: 'url' },
-  { name: 'JELLYFIN_URL', group: 'jellyfin', label: t('Jellyfin address'), kind: 'url' },
-  { name: 'JELLYFIN_API_KEY', group: 'jellyfin', label: t('Jellyfin API key'), secret: true },
-  { name: 'JELLYFIN_PUBLIC_URL', group: 'jellyfin', label: t('Jellyfin address for your phone'), kind: 'url' },
+  // Jellyfin can be set up several times as well: JELLYFIN_*, JELLYFIN2_*, and so on up to JELLYFIN6_* (see src/jellyfin-ids.js).
+  ...JELLYFIN_IDS.flatMap((id) => {
+    const p = jellyfinEnvPrefix(id);
+    return [
+      { name: `${p}_NAME`, group: id, label: t('Jellyfin name'), kind: 'name' },
+      { name: `${p}_URL`, group: id, label: t('Jellyfin address'), kind: 'url' },
+      { name: `${p}_API_KEY`, group: id, label: t('Jellyfin API key'), secret: true },
+      { name: `${p}_PUBLIC_URL`, group: id, label: t('Jellyfin address for your phone'), kind: 'url' },
+    ];
+  }),
   // Kodi can be set up several times: KODI_*, KODI2_*, and so on up to KODI6_* (see src/kodi-ids.js).
   ...KODI_IDS.flatMap((id) => {
     const p = kodiEnvPrefix(id);
@@ -103,13 +112,17 @@ function derive() {
     },
     // The *_PUBLIC_URL is the address with which your phone or browser reaches the server (for "Watch"). Empty = same as the normal URL.
     plex: { url: url(get('PLEX_URL')), publicUrl: url(get('PLEX_PUBLIC_URL')) || url(get('PLEX_URL')), token: get('PLEX_TOKEN') },
-    jellyfin: {
-      url: url(get('JELLYFIN_URL')),
-      publicUrl: url(get('JELLYFIN_PUBLIC_URL')) || url(get('JELLYFIN_URL')),
-      apiKey: get('JELLYFIN_API_KEY'),
-      user: trim(env.JELLYFIN_USER),
-      userId: trim(env.JELLYFIN_USER_ID),
-    },
+    // Jellyfin, one entry per server: jellyfin, jellyfin2, ... (the first also has the user of the first account, only from .env).
+    ...Object.fromEntries(JELLYFIN_IDS.map((id) => {
+      const p = jellyfinEnvPrefix(id);
+      return [id, {
+        name: get(`${p}_NAME`),
+        url: url(get(`${p}_URL`)),
+        publicUrl: url(get(`${p}_PUBLIC_URL`)) || url(get(`${p}_URL`)),
+        apiKey: get(`${p}_API_KEY`),
+        ...(id === 'jellyfin' ? { user: trim(env.JELLYFIN_USER), userId: trim(env.JELLYFIN_USER_ID) } : {}),
+      }];
+    })),
     // Kodi through JSON-RPC (one entry per Kodi: kodi, kodi2, ...). Without a password in Kodi the app sends no login details.
     ...Object.fromEntries(KODI_IDS.map((id) => {
       const p = kodiEnvPrefix(id);
@@ -187,10 +200,16 @@ export const kodiIds = () => KODI_IDS.filter(kodiOn);
 export const kodiName = (id) => cfg[id]?.name || (id === 'kodi' ? 'Kodi' : `Kodi ${KODI_IDS.indexOf(id) + 1}`);
 export const kodiList = () => kodiIds().map((id) => ({ id, name: kodiName(id) }));
 
+// The same for the Jellyfin servers. One without a name is called Jellyfin (the first) or Jellyfin 2, Jellyfin 3, ...
+export const jellyfinOn = (id) => !!(cfg[id]?.url && cfg[id]?.apiKey);
+export const jellyfinIds = () => JELLYFIN_IDS.filter(jellyfinOn);
+export const jellyfinName = (id) => cfg[id]?.name || (id === 'jellyfin' ? 'Jellyfin' : `Jellyfin ${JELLYFIN_IDS.indexOf(id) + 1}`);
+export const jellyfinList = () => jellyfinIds().map((id) => ({ id, name: jellyfinName(id) }));
+
 function setFlags() {
   enabled.tmdb = !!cfg.tmdb.key;
   enabled.plex = !!(cfg.plex.url && cfg.plex.token);
-  enabled.jellyfin = !!(cfg.jellyfin.url && cfg.jellyfin.apiKey);
+  enabled.jellyfin = JELLYFIN_IDS.some(jellyfinOn); // at least one Jellyfin (use jellyfinOn(id) for one particular server)
   enabled.kodi = KODI_IDS.some(kodiOn); // at least one Kodi (use kodiOn(id) for one particular Kodi)
   enabled.radarr = !!(cfg.radarr.url && cfg.radarr.apiKey);
   enabled.sonarr = !!(cfg.sonarr.url && cfg.sonarr.apiKey);
@@ -206,6 +225,6 @@ export function applyOverrides(next) {
   overrides = { ...next };
   const d = derive();
   cfg.syncMinutes = d.syncMinutes;
-  for (const k of ['tmdb', 'plex', 'jellyfin', ...KODI_IDS, 'radarr', 'sonarr', 'iptv', 'streamlinks', 'omdb', 'files']) Object.assign(cfg[k], d[k]);
+  for (const k of ['tmdb', 'plex', ...JELLYFIN_IDS, ...KODI_IDS, 'radarr', 'sonarr', 'iptv', 'streamlinks', 'omdb', 'files']) Object.assign(cfg[k], d[k]);
   setFlags();
 }

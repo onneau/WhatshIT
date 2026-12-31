@@ -91,7 +91,7 @@ export function createTvs({ db, sources, log, brand, ports = PORTS, allowAny = f
   async function linksFor(user, { what, name, type, id, target }) {
     const app = (...ids) => ids.map((x) => ({ uri: `market://launch?id=${x}`, apps: ids }));
     if (what === 'kodi') return { links: app('org.xbmc.kodi'), name: 'Kodi', direct: false };
-    if (what === 'jellyfin') return { links: app('org.jellyfin.androidtv'), name: 'Jellyfin', direct: false };
+    if (what === 'jellyfin' || /^jellyfin[2-6]$/.test(what)) return { links: app('org.jellyfin.androidtv'), name: 'Jellyfin', direct: false };
     if (what === 'plex') {
       const { plex } = await sources.forTitle(user, type, id, target, 'plex');
       if (!plex || plex.error) throw httpError(404, plex?.error || t('Not in your Plex library'));

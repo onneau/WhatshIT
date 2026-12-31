@@ -2695,6 +2695,191 @@ try {
     }
   });
 
+  await step('Jellyfin: a second server has its own name, library, users and watch status, and what you watch stays equal on both', async () => {
+    const S = mocks.state;
+    const snap = structuredClone({ jf: S.jf, jf2: S.jf2 });
+    const scans = [S.jfScans || 0, S.jf2Scans];
+    const stamp = () => new Date().toISOString().replace('Z', '0000Z');
+    // Known start: Onno has seen The Matrix and S2E1 on the first server and stands at 10 minutes in S1E2. The second server has seen nothing.
+    S.jf.u1 = {
+      je21: { played: true, last: '2024-01-05T20:00:00.0000000Z' }, jm1: { pos: 18000000000, last: '2024-01-06T20:00:00.0000000Z' },
+      jm2: { played: true, last: '2024-01-07T20:00:00.0000000Z' }, je12: { pos: 6000000000, last: '2024-01-08T20:00:00.0000000Z' },
+    };
+    S.jf.u2 = {};
+    S.jf2.v1 = {}; S.jf2.v2 = {};
+    S.jfSessions.length = 0; S.jfPlays.length = 0; S.jf2Sessions.length = 0; S.jf2Plays.length = 0;
+    const ENV = {
+      TMDB_API_KEY: KEYS.tmdb, JELLYFIN_URL: mocks.urls.jellyfin, JELLYFIN_API_KEY: KEYS.jellyfin, JELLYFIN_USER: 'onno',
+      JELLYFIN2_URL: mocks.urls.jellyfin2, JELLYFIN2_API_KEY: KEYS.jellyfin2, JELLYFIN2_NAME: 'Parents',
+    };
+    const syncOf = async (a) => {
+      await a.post('/api/sync', {});
+      let r;
+      for (let i = 0; i < 300; i++) {
+        r = (await a.get('/api/sync')).data;
+        if (!r.running) return r;
+        await new Promise((res) => setTimeout(res, 100));
+      }
+      throw new Error('Sync did not finish');
+    };
+    const b = await startApp(ENV);
+    const peek = (sql, ...args) => {
+      const d = new DatabaseSync(path.join(b.dir, DB_FILE));
+      try { return d.prepare(sql).all(...args); } finally { d.close(); }
+    };
+    try {
+      // Settings: two servers with their own name, the key never goes outside, a server that is not set up cannot be tested or asked for users.
+      const c = (await b.get('/api/config')).data;
+      assert.equal(c.jellyfin, true);
+      assert.deepEqual(c.jellyfins, [{ id: 'jellyfin', name: 'Jellyfin' }, { id: 'jellyfin2', name: 'Parents' }]);
+      const view = (await b.get('/api/server-settings')).data;
+      assert.equal(field(view, 'JELLYFIN2_NAME').value, 'Parents');
+      assert.equal(field(view, 'JELLYFIN2_API_KEY').set, true);
+      assert.equal(JSON.stringify(view).includes(KEYS.jellyfin2), false);
+      const t2 = (await b.post('/api/server-settings/test', { group: 'jellyfin2' })).data;
+      assert.equal(t2.ok, true, t2.message);
+      assert.match(t2.message, /2 users found/);
+      assert.equal((await b.post('/api/server-settings/test', { group: 'jellyfin3' })).data.ok, false, 'a server that is not set up');
+      assert.equal((await b.get('/api/jellyfin/users?server=jellyfin2')).data.users.map((x) => x.id).sort().join(), 'v1,v2');
+      assert.equal((await b.get('/api/jellyfin/users?server=jellyfin3')).status, 400);
+      assert.equal((await b.get('/api/jellyfin/users?server=kodi')).status, 400);
+      const tooLong = await put(b, { JELLYFIN2_NAME: 'x'.repeat(41) });
+      assert.equal(tooLong.status, 400);
+
+      // Who is Onno on each server? The first from the .env name, the second chosen by the administrator. Anna only on the first.
+      const me = b.as(1);
+      let r = await b.put('/api/users/1', { jellyfin_links: { jellyfin2: { id: 'v1', name: 'Onno' } } });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      r = await b.post('/api/users', { name: 'Anna', jellyfin_links: { jellyfin: { id: 'u2', name: 'Anna' } } });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      const anna2 = b.as(r.data.id);
+      const list = (await b.get('/api/users')).data.users;
+      const onno = list.find((x) => x.id === 1);
+      assert.deepEqual(Object.keys(onno.jellyfin_links).sort(), ['jellyfin', 'jellyfin2']);
+      assert.equal(onno.jellyfin_links.jellyfin2.id, 'v1');
+      assert.deepEqual(Object.keys(list.find((x) => x.name === 'Anna').jellyfin_links), ['jellyfin']);
+      const test = (await b.post('/api/users/1/test', {})).data.results.filter((x) => x.server.startsWith('jellyfin'));
+      assert.deepEqual(test.map((x) => [x.server, x.name, x.ok]), [['jellyfin', 'Jellyfin', true], ['jellyfin2', 'Parents', true]], JSON.stringify(test));
+      r = await b.put('/api/users/1', { jellyfin_links: { jellyfin9: { id: 'zz', name: 'Nobody' } } });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.deepEqual(Object.keys(r.data.jellyfin_links).sort(), ['jellyfin', 'jellyfin2'], 'an unknown server is ignored');
+
+      // Each server has its own library, with its own numbers: The Matrix is on both, Inception only on the first.
+      const s = await syncOf(b);
+      assert.equal(s.sources.jellyfin.ok, true, JSON.stringify(s.sources.jellyfin));
+      assert.equal(s.sources.jellyfin2.ok, true, JSON.stringify(s.sources.jellyfin2));
+      assert.ok(s.configured.includes('jellyfin') && s.configured.includes('jellyfin2'));
+      assert.deepEqual(peek("SELECT source FROM library WHERE type = 'movie' AND tmdb_id = 603 AND source LIKE 'jellyfin%' ORDER BY source").map((x) => x.source), ['jellyfin', 'jellyfin2']);
+      assert.deepEqual(peek("SELECT source FROM library WHERE type = 'movie' AND tmdb_id = 27205 AND source LIKE 'jellyfin%'").map((x) => x.source), ['jellyfin']);
+      assert.equal((await me.get('/api/title/movie/27205')).data.state.in_jellyfin, true, 'in at least one Jellyfin');
+
+      // What Onno watched on the first goes to the second (one round is enough), and what no server has stays as it was.
+      assert.equal((await me.get('/api/title/movie/603')).data.state.status, 'seen');
+      assert.equal(S.jf2.v1.jm2?.played, true, 'The Matrix watched on the first server: watched on the second too');
+      assert.equal(S.jf2.v1.je21?.played, true, 'an episode as well');
+      assert.equal(S.jf2.v1.je12?.pos, 6000000000, 'the resume point goes along');
+      assert.equal(S.jf2.v1.je13?.played, undefined, 'what nobody watched stays unwatched');
+      assert.deepEqual(S.jf2.v2, {}, 'another person of the second server is left alone');
+      const seen = peek("SELECT jellyfin_ms, jellyfin2_ms FROM progress WHERE type = 'tv' AND tmdb_id = 1399 AND season = 1 AND episode = 2")[0];
+      assert.deepEqual([seen.jellyfin_ms, seen.jellyfin2_ms], [600000, 600000], 'for each server we remember where it stood');
+
+      // Watched and moved on the second: the next sync brings it to the first and to the app.
+      S.jf2.v1.je13 = { played: true, last: stamp() };
+      S.jf2.v1.je12 = { pos: 15000000000, last: stamp() };
+      await syncOf(b);
+      assert.equal(S.jf.u1.je13?.played, true, 'an episode watched on the second server is watched on the first too');
+      assert.equal(S.jf.u1.je12?.pos, 15000000000, 'the first server follows the position');
+      const got = (await me.get('/api/title/tv/1399')).data.state;
+      assert.equal(got.watched_count, 2, 'the app knows both: S2E1 (first server) and S1E3 (second server)');
+      assert.equal(got.resume.position_ms, 1500000, 'and where the second server stands in S1E2');
+
+      // Each server has its own row under Watch, with its name and its own address.
+      const base = (await me.get('/api/sources/movie/603?part=base')).data;
+      assert.ok(base.parts.includes('jellyfin') && base.parts.includes('jellyfin2'));
+      assert.equal(base.parts.includes('jellyfin3'), false, 'a server that is not set up has no part');
+      let src = (await me.get('/api/sources/movie/603')).data;
+      assert.deepEqual([src.jellyfin.name, src.jellyfin.exact], ['Jellyfin', true]);
+      assert.deepEqual([src.jellyfin2.name, src.jellyfin2.exact], ['Parents', true]);
+      assert.equal(src.jellyfin2.web_url, `${mocks.urls.jellyfin2}/web/index.html#/details?id=jm2&serverId=jfserver2`);
+      assert.equal(src.jellyfin.web_url, `${mocks.urls.jellyfin}/web/index.html#/details?id=jm2&serverId=jfserver1`);
+      assert.ok(!src.jellyfin3, 'a server that is not set up has no row');
+      src = (await me.get('/api/sources/movie/27205')).data;
+      assert.equal(src.jellyfin.name, 'Jellyfin');
+      assert.equal(src.jellyfin2, null, 'a title that is not on the second server has no row there');
+      const part = (await me.get('/api/sources/movie/603?part=jellyfin2')).data;
+      assert.equal(part.jellyfin2.name, 'Parents');
+      assert.ok(!part.jellyfin && !part.plex, 'a part only gives its own source');
+      assert.equal(JSON.stringify(src).includes(KEYS.jellyfin2), false, 'no key in the answer');
+
+      // Playing: in the app that is open on the server you choose. The admin may do that with any server, Anna only where she is linked.
+      S.jf2Sessions.push({ id: 's2', user: 'v1', client: 'Jellyfin Android', device: 'Phone' });
+      let p = await me.post('/api/jellyfin/play', { type: 'movie', tmdb_id: 603, server: 'jellyfin2' });
+      assert.equal(p.status, 200, JSON.stringify(p.data));
+      assert.deepEqual(S.jf2Plays.map((x) => [x.session, x.item]), [['s2', 'jm2']]);
+      assert.deepEqual(S.jfPlays, [], 'the other server does not start');
+      for (const bad of ['jellyfin3', 'jellyfin9', 'kodi', 7]) {
+        const x = await me.post('/api/jellyfin/play', { type: 'movie', tmdb_id: 603, server: bad });
+        assert.equal(x.status, 400, `${JSON.stringify(bad)}: ${x.status} ${JSON.stringify(x.data)}`);
+      }
+      p = await me.post('/api/jellyfin/play', { type: 'movie', tmdb_id: 603 });
+      assert.equal(p.status, 409, 'without a choice it is the first server, where no app is open');
+      assert.match(p.data.error, /not open/);
+      // Anna is a normal user; her link is on the first server only.
+      const as = await anna2.get('/api/sources/movie/603');
+      assert.equal(as.data.jellyfin.play, true);
+      assert.equal(as.data.jellyfin2.play, false, 'not linked on the second server: no remote control');
+      p = await anna2.post('/api/jellyfin/play', { type: 'movie', tmdb_id: 603, server: 'jellyfin2' });
+      assert.equal(p.status, 403, JSON.stringify(p.data));
+
+      // The administrator has the folders read again on every server.
+      r = await b.post('/api/files/jellyfin-scan', {});
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.deepEqual([S.jfScans - scans[0], S.jf2Scans - scans[1]], [1, 1]);
+
+      // A server that does not answer: its library and watch status stay as they were, the other one is read as usual.
+      S.jelly2Down = true;
+      const down = await syncOf(b);
+      assert.equal(down.sources.jellyfin2.ok, false);
+      assert.match(down.sources.jellyfin2.message, /500/);
+      assert.equal(down.sources.jellyfin.ok, true);
+      assert.deepEqual(peek("SELECT source FROM library WHERE type = 'movie' AND tmdb_id = 603 AND source LIKE 'jellyfin%' ORDER BY source").map((x) => x.source), ['jellyfin', 'jellyfin2'], 'the library is not wiped on an error');
+      src = (await me.get('/api/sources/tv/1399?season=1&episode=3&part=jellyfin2')).data; // a movie needs nothing from the server, an episode does
+      assert.equal(src.jellyfin2.name, 'Parents');
+      assert.match(src.jellyfin2.error, /^Parents unreachable/);
+      S.jelly2Down = false;
+
+    } finally {
+      await b.stop();
+      for (const k of ['jf', 'jf2']) { // in place: the mock servers hold on to these objects
+        for (const u of Object.keys(S[k])) delete S[k][u];
+        Object.assign(S[k], snap[k]);
+      }
+      S.jelly2Down = false;
+    }
+
+    // A second server that is added later under Settings (without a restart), and taken out again: its library goes away, the first stays.
+    const b2 = await startApp({ TMDB_API_KEY: KEYS.tmdb, JELLYFIN_URL: mocks.urls.jellyfin, JELLYFIN_API_KEY: KEYS.jellyfin, JELLYFIN_USER: 'onno' });
+    const peek2 = (sql, ...args) => {
+      const d = new DatabaseSync(path.join(b2.dir, DB_FILE));
+      try { return d.prepare(sql).all(...args); } finally { d.close(); }
+    };
+    try {
+      assert.deepEqual((await b2.get('/api/config')).data.jellyfins, [{ id: 'jellyfin', name: 'Jellyfin' }], 'with one server nothing changes');
+      assert.ok(!(await b2.as(1).get('/api/sources/movie/603')).data.jellyfin2, 'one server: no extra rows');
+      const added = await put(b2, { JELLYFIN2_URL: mocks.urls.jellyfin2, JELLYFIN2_API_KEY: KEYS.jellyfin2 });
+      assert.equal(added.status, 200, JSON.stringify(added.data));
+      assert.deepEqual((await b2.get('/api/config')).data.jellyfins.map((x) => x.name), ['Jellyfin', 'Jellyfin 2'], 'without a name: Jellyfin and Jellyfin 2');
+      await syncOf(b2);
+      assert.deepEqual(peek2("SELECT source FROM library WHERE type = 'movie' AND tmdb_id = 603 AND source LIKE 'jellyfin%' ORDER BY source").map((x) => x.source), ['jellyfin', 'jellyfin2']);
+      await b2.put('/api/server-settings', { values: {}, clear: ['JELLYFIN2_URL'] });
+      assert.equal((await b2.get('/api/config')).data.jellyfins.length, 1);
+      await syncOf(b2);
+      assert.deepEqual(peek2("SELECT source FROM library WHERE type = 'movie' AND tmdb_id = 603 AND source LIKE 'jellyfin%'").map((x) => x.source), ['jellyfin']);
+    } finally {
+      await b2.stop();
+    }
+  });
+
   await step('Android TV: launcher icon, banner, TV recognition in the app and TV mode on the website', async () => {
     const manifest = fs.readFileSync(path.join(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
     assert.match(manifest, /android\.intent\.category\.LEANBACK_LAUNCHER/, 'home screen of Android TV');
@@ -6487,7 +6672,7 @@ try {
       const onno = b.as((await b.get('/api/users')).data.users[0].id);
       const dropParts = ({ parts, pending, ...rest }) => rest;
       // The stream links are signed with an expiry time in whole seconds; two requests shortly after each other may differ in it.
-      const norm = (o) => JSON.parse(JSON.stringify({ plex: null, jellyfin: null, kodi: null, kodi2: null, kodi3: null, kodi4: null, kodi5: null, kodi6: null, files: null, iptv: null, ...o }).replace(/([?&])e=\d+&t=[0-9a-f]+/g, '$1e=_&t=_'));
+      const norm = (o) => JSON.parse(JSON.stringify({ plex: null, jellyfin: null, jellyfin2: null, jellyfin3: null, jellyfin4: null, jellyfin5: null, jellyfin6: null, kodi: null, kodi2: null, kodi3: null, kodi4: null, kodi5: null, kodi6: null, files: null, iptv: null, ...o }).replace(/([?&])e=\d+&t=[0-9a-f]+/g, '$1e=_&t=_'));
 
       // The parts together are exactly the whole answer, for a movie, the next episode and a chosen episode.
       for (const q of ['movie/603', 'tv/1399', 'tv/1399?season=1&episode=3', 'movie/155']) {

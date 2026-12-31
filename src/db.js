@@ -5,6 +5,7 @@ import path from 'node:path';
 import brand from './brand.js';
 import { t } from './i18n.js';
 import { KODI_IDS, seenColumn } from './kodi-ids.js';
+import { JELLYFIN_IDS } from './jellyfin-ids.js';
 
 // The IPTV tables are separate, because an update from version 3.1 and older has to rebuild the table iptv_items (see rebuildIptvItems).
 const IPTV_SCHEMA = `
@@ -355,6 +356,11 @@ CREATE TABLE IF NOT EXISTS progress (
   updated_at INTEGER NOT NULL,
   plex_ms INTEGER,
   jellyfin_ms INTEGER,
+  jellyfin2_ms INTEGER,
+  jellyfin3_ms INTEGER,
+  jellyfin4_ms INTEGER,
+  jellyfin5_ms INTEGER,
+  jellyfin6_ms INTEGER,
   kodi_ms INTEGER,
   kodi2_ms INTEGER,
   kodi3_ms INTEGER,
@@ -362,6 +368,16 @@ CREATE TABLE IF NOT EXISTS progress (
   kodi5_ms INTEGER,
   kodi6_ms INTEGER,
   PRIMARY KEY (user_id, type, tmdb_id, season, episode)
+);
+
+-- Which user of a Jellyfin server is this person, for the servers after the first one (3.34.0). The first Jellyfin keeps its link in
+-- users.jellyfin_user_id and users.jellyfin_name. Every Jellyfin has users of its own, so this is kept per server.
+CREATE TABLE IF NOT EXISTS user_jellyfin (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  server TEXT NOT NULL,
+  jellyfin_user_id TEXT,
+  jellyfin_name TEXT,
+  PRIMARY KEY (user_id, server)
 );
 
 -- Queue of changes that still have to go to Plex or Jellyfin. season/episode -1 = whole title / whole season.
@@ -542,6 +558,10 @@ function ensureColumns(db) {
   // More than one Kodi (3.10.0): the resume point last seen at each Kodi, in kodi2_ms to kodi6_ms.
   for (const id of KODI_IDS.slice(1)) {
     if (!hasColumn(db, 'progress', seenColumn(id))) db.exec(`ALTER TABLE progress ADD COLUMN ${seenColumn(id)} INTEGER`);
+  }
+  // More than one Jellyfin (3.34.0): the resume point last seen at each server, in jellyfin2_ms to jellyfin6_ms.
+  for (const id of JELLYFIN_IDS.slice(1)) {
+    if (!hasColumn(db, 'progress', `${id}_ms`)) db.exec(`ALTER TABLE progress ADD COLUMN ${id}_ms INTEGER`);
   }
   // Sharing lists (3.1.0): who added a title to a shared list (empty = the owner, also for older titles).
   if (!hasColumn(db, 'list_items', 'added_by')) db.exec('ALTER TABLE list_items ADD COLUMN added_by INTEGER');
