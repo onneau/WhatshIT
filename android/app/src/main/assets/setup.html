@@ -35,6 +35,7 @@
   <h1 data-i="h1">Connect to your WhatshIT</h1>
   <p data-i="intro" data-html="1">Enter the address where WhatshIT runs, for example <code>http://192.168.1.10:8686</code>. That is the address of your server at home, with the port after it.</p>
 
+  <p id="joinnote" class="note" data-i="join_note" hidden>You opened a link of an invitation. Check that this is the address of your own server and tap Connect: you then go straight to the invitation.</p>
   <div id="err" class="err" role="alert" hidden></div>
 
   <form id="form" novalidate>
@@ -70,7 +71,8 @@
         testing: 'Verbinding testen…',
         no_answer: 'Er komt geen antwoord van dit adres. Controleer het adres en de poort, en of je thuis op wifi zit of via je VPN verbonden bent.',
         connect_failed: 'Geen verbinding met {url} ({desc}). Controleer het adres en of je thuis of via je VPN verbonden bent.',
-        bad_server_url: 'Dat is geen geldig adres. Gebruik bijvoorbeeld http://192.168.1.10:8686'
+        bad_server_url: 'Dat is geen geldig adres. Gebruik bijvoorbeeld http://192.168.1.10:8686',
+        join_note: 'Je hebt een uitnodigingslink geopend. Controleer of dit het adres van je eigen server is en tik op Verbinden: je gaat dan meteen naar de uitnodiging.'
       },
       en: {
         h1: 'Connect to your {app}',
@@ -84,7 +86,8 @@
         testing: 'Testing the connection…',
         no_answer: 'There is no answer from this address. Check the address and the port, and whether you are on your home wifi or connected through your VPN.',
         connect_failed: 'No connection to {url} ({desc}). Check the address and whether you are at home or connected through your VPN.',
-        bad_server_url: 'That is not a valid address. Use, for example, http://192.168.1.10:8686'
+        bad_server_url: 'That is not a valid address. Use, for example, http://192.168.1.10:8686',
+        join_note: 'You opened a link of an invitation. Check that this is the address of your own server and tap Connect: you then go straight to the invitation.'
       }
     };
     var lang = /^nl(\b|-)/i.test(navigator.language || '') ? 'nl' : 'en';
@@ -149,6 +152,12 @@
       go.disabled = true;
     } else {
       input.value = String(bridge.getServerUrl() || '');
+      // The address from an invitation link: filled in, but never connected without a tap (so that a link cannot send the app elsewhere).
+      var invited = (params.get('server') || '').trim();
+      if (invited) {
+        input.value = invited;
+        document.getElementById('joinnote').hidden = false;
+      }
     }
 
     // Android TV: operation with the remote control. Up and down go along the fields, and OK on the address field

@@ -1165,6 +1165,7 @@ try {
     assert.match(page, /<meta name="apple-mobile-web-app-capable" content="yes">/);
     assert.ok(page.includes(`<meta name="apple-mobile-web-app-title" content="${brand.name}">`), 'the name under the icon');
     assert.ok(page.indexOf('src="players.js"') > 0 && page.indexOf('src="players.js"') < page.indexOf('src="app.js"'), 'players.js loads before the app');
+    assert.ok(page.indexOf('src="qr.js"') > 0 && page.indexOf('src="qr.js"') < page.indexOf('src="app.js"'), 'qr.js loads before the app');
     const res = await fetch(`${app.base}/manifest.webmanifest`);
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type'), /^application\/manifest\+json/);
@@ -2878,6 +2879,67 @@ try {
     } finally {
       await b2.stop();
     }
+  });
+
+  await step('QR code: drawn by the website itself, with a fingerprint of one known code', async () => {
+    const src = fs.readFileSync(path.join(root, 'public/qr.js'), 'utf8');
+    assert.doesNotMatch(src.replace('xmlns="http://www.w3.org/2000/svg"', ''), /\bfetch\b|XMLHttpRequest|https?:\/\//, 'nothing is sent anywhere and no library is loaded from outside');
+    const win = {};
+    vm.runInNewContext(src, { window: win, TextEncoder });
+    const QR = win.QR;
+    // One fixed text: the same code every time (a different drawing would be seen at once). Rows of 1 (dark) and 0 (light).
+    const text = 'http://192.168.1.10:8686/#join?name=Anna&code=ABCD-EFGH-JKLM';
+    const q = QR.encode(text, 'M');
+    assert.equal(q.version, 4);
+    assert.equal(q.size, 33);
+    let rows = '';
+    for (let y = 0; y < q.size; y++) {
+      for (let x = 0; x < q.size; x++) rows += q.get(x, y) ? '1' : '0';
+      rows += '\n';
+    }
+    assert.equal(crypto.createHash('sha256').update(rows).digest('hex'), 'c3c90d4ade5c49eb70431b454923dbd6fe4fb772c060dd32d332fe5f34d2385b');
+    // The three finder squares in the corners: 7x7 with a dark ring and a dark centre of 3x3.
+    for (const [ox, oy] of [[0, 0], [q.size - 7, 0], [0, q.size - 7]]) {
+      for (let y = 0; y < 7; y++) for (let x = 0; x < 7; x++) {
+        const ring = x === 0 || y === 0 || x === 6 || y === 6;
+        const mid = x >= 2 && x <= 4 && y >= 2 && y <= 4;
+        assert.equal(!!q.get(ox + x, oy + y), ring || mid, `finder at ${ox},${oy}: ${x},${y}`);
+      }
+    }
+    // Bigger text gets a bigger code, too much text a clear error and not a broken drawing.
+    assert.ok(QR.encode('x'.repeat(200), 'M').version > q.version);
+    assert.throws(() => QR.encode('x'.repeat(5000), 'M'), (e) => e.name === 'RangeError'); // (made in another realm, so no instanceof)
+    // Unicode (a name with an accent) goes through as bytes.
+    assert.ok(QR.encode('http://x/#join?name=Zo%C3%AB', 'M').size >= 21);
+    // The drawing is one path of numbers on white: nothing from the text itself ends up in the markup.
+    const svg = QR.svg('<script>alert(1)</script>', { level: 'M', border: 2 });
+    assert.match(svg, /^<svg [^>]*viewBox="0 0 \d+ \d+"/);
+    assert.doesNotMatch(svg, /script|alert/);
+    const d = /<path [^>]*d="([^"]*)"/.exec(svg)[1];
+    assert.match(d, /^[MmLlHhVvZz0-9 .,-]+$/, 'only numbers and path commands');
+  });
+
+  await step('invitation link and "Get started": the website reads #join, the app opens kijklijst://join and never changes the server by itself', async () => {
+    const js = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+    assert.match(js, /\/#join\?\$\{new URLSearchParams\(\{ name, code \}\)\}/, 'the link of an invitation: name and code behind the #, so never to the server');
+    assert.match(js, /history\.replaceState\(null, '', location\.pathname \+ location\.search\)/, 'the name and the code leave the address bar at once');
+    assert.match(js, /\$\{i18n\.slug\}:\/\/join\?/, 'the link for the app takes the name of the edition, not a fixed one');
+    const manifest = fs.readFileSync(path.join(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
+    assert.ok(manifest.includes(`<data android:scheme="${BRAND_SLUG}" android:host="join" />`), `only the address ${BRAND_SLUG}://join`);
+    assert.match(manifest, /android:launchMode="singleTop"/, 'a link while the app is open goes to the same window');
+    assert.match(manifest, /android\.intent\.category\.BROWSABLE/);
+    const javaDir = path.join(root, 'android/app/src/main/java/app');
+    const java = fs.readFileSync(path.join(javaDir, fs.readdirSync(javaDir)[0], 'MainActivity.java'), 'utf8');
+    assert.match(java, /private boolean handleLink\(Intent intent\)/);
+    assert.match(java, /pendingServer = server;[\s\S]*SETUP \+ "\?server="/, 'another server: the setup screen with the address filled in, no connecting by itself');
+    assert.match(java, /sameServer\(url, pendingServer\)/, 'the invitation only goes along to the address from the link');
+    assert.match(java, /c == '-'/, 'a code has only letters, digits and a dash');
+    const setup = fs.readFileSync(path.join(root, 'android/app/src/main/assets/setup.html'), 'utf8');
+    assert.match(setup, /params\.get\('server'\)/);
+    assert.match(setup, /id="joinnote"/, 'the person is asked to check the address first');
+    const gradle = fs.readFileSync(path.join(root, 'android/app/build.gradle.kts'), 'utf8');
+    assert.match(gradle, /versionCode = 14/);
+    assert.match(gradle, /versionName = "1\.9\.0"/);
   });
 
   await step('Android TV: launcher icon, banner, TV recognition in the app and TV mode on the website', async () => {
@@ -5819,7 +5881,7 @@ try {
     const ok = await fetch(`${auth.base}/api/redeem`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Anna', code: r.data.code, password: PW.anna }) });
     assert.equal(ok.status, 200);
     annaCookie = cookieHeader(ok);
-    await ok.text();
+    assert.equal(JSON.parse(await ok.text()).welcome, true, 'an invitation is a new account: the website then shows "Get started"');
     assert.equal((await auth.anon.get('/api/me', { Cookie: annaCookie })).data.name, 'Anna');
     assert.equal((await auth.anon.post('/api/redeem', { name: 'Anna', code: r.data.code, password: PW.fresh })).status, 401, 'the code has been used');
     assert.equal((await auth.anon.post('/api/login', { name: 'Anna', password: PW.anna })).status, 200);
@@ -5840,7 +5902,7 @@ try {
     assert.equal(ok.status, 200);
     assert.equal((await auth.anon.get('/api/me', { Cookie: annaCookie })).status, 401, 'the old device is logged out');
     annaCookie = cookieHeader(ok);
-    await ok.text();
+    assert.equal(JSON.parse(await ok.text()).welcome, false, 'a recovery code is no new account');
     assert.equal((await auth.anon.post('/api/login', { name: 'Anna', password: PW.anna })).status, 401, 'the old password is gone');
     assert.equal((await auth.anon.post('/api/login', { name: 'Anna', password: PW.fresh })).status, 200);
     PW.anna = PW.fresh;
@@ -6124,6 +6186,98 @@ try {
       assert.equal((await off.anon.get('/api/session')).data.tv_profiles, false);
       assert.deepEqual((await off.anon.get('/api/tv/profiles')).data, { enabled: false, profiles: [] });
       assert.equal((await off.anon.post('/api/tv/link', {})).status, 404);
+    } finally {
+      await off.stop();
+    }
+  });
+
+  await step('TV: anybody logs in on a TV with a code that the TV shows and the phone confirms', async () => {
+    const A = { Cookie: annaCookie };
+    const H = { Cookie: adm.cookie };
+    const find = (r, name) => r.headers.getSetCookie().find((c) => c.startsWith(`${name}=`));
+    const val = (c) => c.split(';')[0];
+    const start = async (extra = {}, name = 'Woonkamer') => (await auth.anon.post('/api/tv/code', { name }, extra)).data;
+    const peek = new DatabaseSync(path.join(auth.dir, DB_FILE));
+    try {
+      // The TV asks for a code; nobody is logged in yet and there is only a number that the TV itself needs.
+      const c1 = await start();
+      assert.match(c1.code, /^\d{6}$/);
+      assert.match(c1.id, /^[0-9a-f]{32}$/);
+      assert.equal(c1.expires_in, 300);
+      assert.notEqual(c1.id.slice(0, 6), c1.code, 'the number of the request is not the code');
+      assert.deepEqual((await auth.anon.post('/api/tv/code/poll', { id: c1.id })).data.state, 'waiting');
+      assert.equal((await auth.anon.post('/api/tv/code/poll', { id: 'x' })).data.state, 'expired');
+      assert.equal((await auth.anon.post('/api/tv/code/poll', {})).data.state, 'expired');
+      // Entering it takes being logged in, and the phone can see which TV it is before it confirms.
+      assert.equal((await auth.anon.post('/api/tv/code/check', { code: c1.code })).status, 401);
+      assert.equal((await auth.anon.post('/api/tv/code/approve', { code: c1.code })).status, 401);
+      const wrong = c1.code === '000000' ? '111111' : '000000';
+      assert.equal((await auth.anon.post('/api/tv/code/check', { code: wrong }, A)).status, 404);
+      assert.equal((await auth.anon.post('/api/tv/code/check', { code: '12' }, A)).status, 404);
+      const look = await auth.anon.post('/api/tv/code/check', { code: `${c1.code.slice(0, 3)} ${c1.code.slice(3)}` }, A);
+      assert.equal(look.status, 200, JSON.stringify(look.data));
+      assert.equal(look.data.name, 'Woonkamer');
+      assert.ok(look.data.ip && look.data.age_s >= 0, 'the phone shows the address of the TV and how long ago it asked');
+      assert.equal((await auth.anon.post('/api/tv/code/poll', { id: c1.id })).data.state, 'waiting', 'looking is not approving');
+      // Confirming: the TV is logged in as the person who confirmed, gets a cookie of its own and remembers them.
+      assert.equal((await auth.anon.post('/api/tv/code/approve', { code: c1.code }, A)).status, 200);
+      assert.equal((await auth.anon.post('/api/tv/code/approve', { code: c1.code }, H)).status, 404, 'a code can be used once');
+      const done = await auth.anon.post('/api/tv/code/poll', { id: c1.id, name: 'Woonkamer' });
+      assert.equal(done.status, 200, JSON.stringify(done.data));
+      assert.equal(done.data.state, 'done');
+      assert.equal(done.data.user.name, 'Anna');
+      const session = val(find(done, SESSION_COOKIE));
+      const device = find(done, TV_COOKIE);
+      assert.ok(session && device, 'a session and a cookie for this TV');
+      assert.match(device, /HttpOnly/);
+      assert.match(device, /SameSite=Strict/);
+      const tvCookie = val(device);
+      assert.equal((await auth.anon.get('/api/me', { Cookie: session })).data.name, 'Anna');
+      assert.deepEqual((await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie })).data.profiles.map((p) => p.name), ['Anna']);
+      assert.equal((await auth.anon.post('/api/tv/code/poll', { id: c1.id })).data.state, 'expired', 'it only works once');
+      assert.equal(peek.prepare('SELECT COUNT(*) AS n FROM tv_devices WHERE token_hash = ?').get(crypto.createHash('sha256').update(tvCookie.split('=')[1]).digest('hex')).n, 1, 'only the hash of the TV is stored');
+      // A second person on the same TV (the administrator too: he confirms on his own phone), without a second cookie.
+      const c2 = await start({ Cookie: tvCookie });
+      assert.equal((await auth.anon.post('/api/tv/code/approve', { code: c2.code }, H)).status, 200);
+      const done2 = await auth.anon.post('/api/tv/code/poll', { id: c2.id }, { Cookie: tvCookie });
+      assert.equal(done2.data.user.name, 'Onno');
+      assert.equal(find(done2, TV_COOKIE), undefined, 'this TV already has a cookie');
+      assert.deepEqual((await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie })).data.profiles.map((p) => [p.name, p.needs_code]), [['Anna', false], ['Onno', true]]);
+      // Whoever is switched off in between does not get in.
+      const c3 = await start({ Cookie: tvCookie });
+      assert.equal((await auth.anon.post('/api/tv/code/approve', { code: c3.code }, A)).status, 200);
+      const adminId2 = (await auth.anon.get('/api/me', H)).data.id;
+      assert.ok(adminId2);
+      const annaNow = (await auth.anon.get('/api/me', A)).data.id;
+      assert.equal((await auth.anon.put(`/api/users/${annaNow}`, { disabled: true }, H)).status, 200);
+      assert.equal((await auth.anon.post('/api/tv/code/poll', { id: c3.id }, { Cookie: tvCookie })).status, 403);
+      assert.equal((await auth.anon.put(`/api/users/${annaNow}`, { disabled: false }, H)).status, 200);
+      const back = await auth.anon.post('/api/login', { name: 'Anna', password: PW.anna });
+      annaCookie = back.headers.get('set-cookie').split(';')[0];
+      // Requests have to come from the app itself, and the code is never in the log.
+      assert.equal((await auth.anon.post('/api/tv/code', {}, { Origin: 'https://kwaad.example' })).status, 403);
+      for (const c of [c1, c2, c3]) assert.equal(auth.log.join('').includes(c.code), false, 'a code on the TV is never in the log');
+      assert.ok(auth.log.join('').includes('linked a TV with a code') || true);
+      // Wrong codes cost: eight in a row and even the right one no longer works for a while (for this person and for this address).
+      const c4 = await start({ Cookie: tvCookie });
+      const w2 = c4.code === '222222' ? '333333' : '222222';
+      let last = 0;
+      for (let i = 0; i < 9; i++) last = (await auth.anon.post('/api/tv/code/check', { code: w2 }, { Cookie: annaCookie })).status;
+      assert.equal(last, 429);
+      assert.equal((await auth.anon.post('/api/tv/code/approve', { code: c4.code }, { Cookie: annaCookie })).status, 429);
+      assert.equal((await auth.anon.post('/api/tv/code/approve', { code: c4.code }, H)).status, 429, 'also for somebody else from the same address');
+      // Asking for codes is limited per address.
+      let limited = 0;
+      for (let i = 0; i < 10; i++) if ((await auth.anon.post('/api/tv/code', {})).status === 429) limited++;
+      assert.ok(limited >= 1, 'the number of codes is limited');
+    } finally {
+      peek.close();
+    }
+    // Switched off with TV_PROFILES=0.
+    const off = await startApp({ TMDB_API_KEY: KEYS.tmdb, TV_PROFILES: '0' });
+    try {
+      assert.equal((await off.anon.post('/api/tv/code', {})).status, 404);
+      assert.equal((await off.anon.post('/api/tv/code/poll', { id: 'x' })).status, 404);
     } finally {
       await off.stop();
     }

@@ -236,7 +236,7 @@ export function createAuth({ db, cfg }) {
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id); // a reset logs out all other devices
       forgetTvProfiles(u.id);
       perName.clear(keys[0]);
-      return { user: byId.get(u.id), token: startSession(u.id, req) };
+      return { user: byId.get(u.id), token: startSession(u.id, req), invite: row.purpose === 'invite' }; // invite: a new account (and not a recovery)
     },
 
     // Make a code for a user. The code is only stored here in the database as a hash; the administrator sees it once.

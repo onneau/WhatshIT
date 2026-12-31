@@ -813,6 +813,32 @@ a.who:hover { border-color: var(--coral); }
 .codebox .hint { color: var(--muted); font-size: 13px; }
 .thecode { font: 800 28px/1.2 var(--display); letter-spacing: 0.08em; color: var(--mint); overflow-wrap: anywhere; user-select: all; }
 
+/* ---------- invitation, QR code, getting started ---------- */
+.qrbox { width: 188px; max-width: 100%; padding: 8px; border-radius: 12px; background: #fff; flex: none; }
+.qrbox svg { display: block; width: 100%; height: auto; }
+.qrline { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.qrline .hint { flex: 1 1 180px; margin: 0; }
+.qrline code { overflow-wrap: anywhere; }
+a.btn { text-decoration: none; }
+.qrhold { display: grid; justify-items: center; flex: none; }
+.qrhold .qrbox { width: 200px; }
+.phonegrid { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 18px 40px; margin: 10px 0; }
+.phoneleft { display: grid; justify-items: center; gap: 12px; }
+.tvbig { margin: 6px 0; text-align: center; font: 800 52px/1.1 var(--display); letter-spacing: 0.14em; color: var(--mint); user-select: all; }
+.welcome { display: grid; gap: 14px; }
+.wstep { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 12px; padding: 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel-2); }
+.wstep.done { border-color: var(--mint); }
+.wtick { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--line); color: var(--ink); }
+.wstep.done .wtick { background: var(--mint); border-color: var(--mint); }
+.wbody h2 { margin: 0 0 4px; font: 700 18px/1.25 var(--display); }
+.wlist { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 10px; }
+.wlist li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.wapps li > div { flex: 1 1 220px; }
+.wlist li.ok b::before { content: '\2713  '; color: var(--mint); }
+.wlist small { color: var(--muted); }
+.wfoot { align-items: center; }
+.wfoot .hint { flex: 1 1 200px; color: var(--muted); font-size: 0.85em; }
+
 /* ---------- TV: who is watching, code from the phone ---------- */
 .pickgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; }
 .ptile { align-self: stretch; display: grid; justify-items: center; align-content: start; gap: 8px; padding: 18px 10px 16px; border-radius: 16px; border: 2px solid var(--line); background: var(--panel-2); color: var(--text); font: 700 17px/1.2 var(--body); cursor: pointer; }
@@ -830,9 +856,17 @@ a.who:hover { border-color: var(--coral); }
 .cbox.on { border-color: var(--coral); }
 .keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .logincard .keypad .btn { min-height: 56px; font-size: 20px; padding: 0 8px; }
-html.tv .login { padding: 12px 16px; }
+html.tv .login { padding: 12px 16px; min-height: calc(100dvh / 1.25); } /* the zoom of the TV also enlarges the height of the screen, so divide it again */
 html.tv .logincard { max-width: 760px; gap: 10px; padding: 20px 24px; }
 html.tv .pickgrid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; }
+html.tv .logincard.phonecard { max-width: 840px; gap: 6px; padding: 14px 24px; }
+html.tv .phonecard .qrhold .qrbox { width: 132px; padding: 5px; }
+html.tv .phonecard .loginbrand { font-size: 26px; }
+html.tv .phonecard .loginbrand .logo { width: 20px; height: 25px; }
+html.tv .phonecard h1 { font-size: 20px; }
+html.tv .phonecard .tvbig { font-size: 42px; margin: 0; }
+html.tv .phonecard .phonegrid { margin: 2px 0; gap: 10px 36px; }
+html.tv .phonecard .btn { padding-top: 8px; padding-bottom: 8px; }
 html.tv .ptile { padding: 12px 8px; }
 html.tv .pavatar { width: 60px; height: 60px; font-size: 28px; }
 html.tv .logincard.codecard { max-width: 900px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 28px; align-content: start; }

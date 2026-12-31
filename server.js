@@ -436,9 +436,9 @@ route('POST', /^\/api\/login$/, async ({ body, req, setCookie }) => {
 // Redeem an invitation or recovery code for a password of your own.
 route('POST', /^\/api\/redeem$/, async ({ body, req, setCookie }) => {
   needAccounts();
-  const { user, token } = await tracked(t('Use code and choose password'), req, () => auth.redeem(body, req));
+  const { user, token, invite } = await tracked(t('Use code and choose password'), req, () => auth.redeem(body, req));
   setCookie(auth.cookieFor(token, req));
-  return { user: users.pub(user) };
+  return { user: users.pub(user), welcome: invite }; // welcome: it was a new account, so the app walks them through getting started
 }, { access: 'public' });
 
 // The very first time: the owner chooses a password with the setup code from the server log.
@@ -511,6 +511,40 @@ route('POST', /^\/api\/tv\/link\/confirm$/, async ({ body, req, setCookie }) => 
   setCookie(deviceCookie ? [auth.cookieFor(token, req), deviceCookie] : auth.cookieFor(token, req));
   return { user: users.pub(user) };
 }, { access: 'public' });
+
+// Anybody: the TV shows a code, you enter it on your own phone (where you are logged in) and the TV is then logged in as you.
+route('POST', /^\/api\/tv\/code$/, async ({ body, req }) => {
+  needAccounts();
+  const out = tvLogin.startCode(body, req);
+  log.add('info', 'login', t('A TV shows a code to log in with the phone (from {v1})', { v1: auth.clientIp(req) })); // the code itself is never included
+  return out;
+}, { access: 'public' });
+
+route('POST', /^\/api\/tv\/code\/poll$/, async ({ body, req, setCookie }) => {
+  needAccounts();
+  const r = tvLogin.pollCode(body, req);
+  if (r.state !== 'done') return r;
+  auth.logout(req);
+  log.add('info', 'login', t('Logged in on a TV with the code: {name} (from {v2})', { name: r.user.name, v2: auth.clientIp(req) }));
+  setCookie(r.deviceCookie ? [auth.cookieFor(r.token, req), r.deviceCookie] : auth.cookieFor(r.token, req));
+  return { state: 'done', user: users.pub(r.user) };
+}, { access: 'public' });
+
+route('POST', /^\/api\/tv\/code\/check$/, async ({ body, user, req }) => {
+  needAccounts();
+  try {
+    return tvLogin.enterCode(user, body, req, false);
+  } catch (e) {
+    log.add('warn', 'login', t("Entering the TV's code failed (from {v1}): {message}", { v1: auth.clientIp(req), message: e.message })); // the code itself is never included
+    throw e;
+  }
+});
+route('POST', /^\/api\/tv\/code\/approve$/, async ({ body, user, req }) => {
+  needAccounts();
+  const out = tvLogin.enterCode(user, body, req, true);
+  log.add('info', 'login', t('{name} linked a TV with a code (from {v1})', { name: user.name, v1: auth.clientIp(req) }));
+  return out;
+});
 
 route('GET', /^\/api\/tv\/requests$/, async () => ({ requests: tvLogin.pending() }), { access: 'admin' });
 route('POST', /^\/api\/tv\/requests\/([0-9a-f]{32})\/approve$/, async ({ params, user }) => {

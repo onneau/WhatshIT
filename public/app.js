@@ -21,7 +21,7 @@
     settings: { weergave: 'display', gebruikers: 'users', koppelingen: 'connections', logboek: 'log', over: 'about' },
   };
   // The submenus of Settings (the address is #settings/<name>).
-  const SETTINGS_SUBS = ['account', 'display', 'iptv', 'kodi', 'app', 'users', 'connections', 'log', 'about', 'start'];
+  const SETTINGS_SUBS = ['account', 'display', 'iptv', 'kodi', 'app', 'users', 'connections', 'log', 'about', 'start', 'welcome'];
   const $ = (sel, el = document) => el.querySelector(sel);
 
   /* ------------------------------- hulpjes ------------------------------- */
@@ -3127,6 +3127,148 @@
     return box;
   }
 
+  /* ------------------ invitations, QR codes, linking a TV and getting started ------------------ */
+
+  // A QR code of a text, drawn right here (public/qr.js): nothing is sent anywhere. null if it cannot be drawn.
+  function qrEl(text, label) {
+    try {
+      const box = h('div', { class: 'qrbox', role: 'img', 'aria-label': label });
+      box.innerHTML = window.QR.svg(text, { level: 'M', border: 2 }); // one path of numbers, made by qr.js
+      return box;
+    } catch {
+      return null;
+    }
+  }
+  // The link of an invitation. Name and code are behind the #, which never goes to the server and never ends up in a log.
+  const joinLink = (name, code) => `${location.origin}/#join?${new URLSearchParams({ name, code })}`;
+  // The same for the Android app: it takes over the address of this server and shows the login screen with the name filled in.
+  const appLink = (name) => `${i18n.slug}://join?${new URLSearchParams({ server: location.origin, name })}`;
+  // The arguments behind "#word?" in the address, or null.
+  function hashArgs(word) {
+    const m = new RegExp(`^#${word}\\?(.*)$`).exec(location.hash);
+    return m ? new URLSearchParams(m[1]) : null;
+  }
+  const WELCOME_KEY = `${i18n.slug}.welcome`; // set after choosing a password from an invitation: then "Get started" opens by itself, once
+
+  // Somebody who is logged in has typed the code that a TV shows: first show which TV it is, then ask, and only then link it.
+  async function confirmTv(raw) {
+    const code = String(raw || '').replace(/\D/g, '');
+    const tv = await api('/api/tv/code/check', { code });
+    const when = tv.age_s < 45 ? t('just now') : t('{n} min ago', { n: Math.round(tv.age_s / 60) });
+    const yes = await askYesNo({
+      title: t('Log in on this TV?'),
+      text: t('“{tv}” at {ip} asked {when}. If you say yes, the TV logs in as {name}. Only do this if you are looking at that TV and it shows the code that you entered.', { tv: tv.name, ip: tv.ip, when, name: S.me.name }),
+      yes: t('Yes, log in on the TV'),
+      no: t('No'),
+    });
+    if (!yes) return false;
+    await api('/api/tv/code/approve', { code });
+    toast(t('The TV is logged in as {name}.', { name: S.me.name }));
+    return true;
+  }
+
+  // The field for that code (in the account and in "Get started").
+  function tvCodeBox() {
+    const code = inputRow('tv-code', t('Code on the TV'), { auto: 'off', max: '7', ph: '123 456' });
+    code.input.inputMode = 'numeric';
+    const form = actionForm([code], t('Link the TV'), async () => {
+      try {
+        if (await confirmTv(code.input.value)) code.input.value = '';
+      } finally {
+        form.querySelector('button[type=submit]').disabled = false;
+      }
+    });
+    return form;
+  }
+
+  // Apps that are good to have next to this one. A phone says which ones it has; elsewhere there is a link to where you get them.
+  function basicApps() {
+    return [
+      { id: 'vlc', name: 'VLC', why: t('Plays almost any video or stream, and tells {app} where you stopped.'), pkgs: ['org.videolan.vlc'], web: 'https://www.videolan.org/vlc/' },
+      S.cfg.plex ? { id: 'plex', name: 'Plex', why: t('To play what is on the Plex server.'), pkgs: ['com.plexapp.android'], web: 'https://www.plex.tv/media-server-downloads/#plex-app' } : null,
+      jellyfinList().length ? { id: 'jellyfin', name: 'Jellyfin', why: t('To play what is on the Jellyfin server.'), pkgs: [onTv() ? 'org.jellyfin.androidtv' : 'org.jellyfin.mobile'], web: 'https://jellyfin.org/downloads/clients/' } : null,
+      S.cfg.kodi ? { id: 'kodi', name: 'Kodi', why: t('For the films and series that Kodi plays.'), pkgs: ['org.xbmc.kodi'], web: 'https://kodi.tv/download/' } : null,
+    ].filter(Boolean);
+  }
+
+  // "Get started": the things that make it work on the phone and the TV, one by one. Everything can be skipped and the page can be opened
+  // again at any time (Settings, Account).
+  function welcomeBox() {
+    const me = S.me;
+    const box = h('div', { class: 'welcome' });
+    const android = /Android/.test(navigator.userAgent);
+    const ios = !!(window.Players && window.Players.isIos());
+    const step = (done, title, lead, ...kids) => h('section', { class: `wstep${done ? ' done' : ''}` },
+      h('div', { class: 'wtick', 'aria-hidden': 'true' }, done ? icon('check', 16) : null),
+      h('div', { class: 'wbody' }, h('h2', {}, title), lead ? h('p', { class: 'lead' }, lead) : null, ...kids));
+
+    function draw() {
+      const info = appInfo.data;
+      const steps = [];
+
+      // 1. The phone
+      if (APP) {
+        steps.push(step(true, t('{app} on your phone'), t('You are using the app. That is all there is to do here.')));
+      } else if (android && info?.available) {
+        steps.push(step(false, t('{app} on your phone'),
+          t('Download the app, install it (Android asks once for permission) and then tap Open the app. It connects to this server by itself; you only have to log in.'),
+          h('div', { class: 'fbtn' },
+            h('a', { class: 'btn primary', href: '/api/app/download', download: `${i18n.app}.apk` }, t('Download the Android app')),
+            h('a', { class: 'btn', href: appLink(me.name) }, t('Open the app')))));
+      } else if (ios) {
+        steps.push(step(false, t('{app} on your phone'), t('Tap the Share button of Safari and choose Add to Home Screen. {app} then opens like an app.')));
+      } else {
+        const qr = qrEl(location.origin, t('QR code with the address of {app}'));
+        steps.push(step(false, t('{app} on your phone'), t('Open this address on your phone and add it to the home screen (in the browser menu). Scanning this code does that for you:'),
+          qr ? h('div', { class: 'qrline' }, qr, h('code', {}, location.origin)) : h('p', {}, h('code', {}, location.origin))));
+      }
+
+      // 2. Who you are in Plex and Jellyfin
+      const rows = [];
+      if (S.cfg.plex) rows.push([me.has_plex, 'Plex', me.has_plex ? t('linked') : t('not linked yet')]);
+      for (const { id, name } of jellyfinList()) rows.push([!!me.jellyfin_links?.[id], name, me.jellyfin_links?.[id] ? t('linked as {name}', { name: me.jellyfin_links[id].name || '?' }) : t('not linked yet')]);
+      if (rows.length) {
+        const all = rows.every((r) => r[0]);
+        steps.push(step(all, t('Who you are in Plex and Jellyfin'),
+          t('So that {app} knows what you have watched, it has to know who you are there. The admin can fill this in for you; for Plex you can also enter your token yourself.'),
+          h('ul', { class: 'wlist' }, rows.map(([ok, name, text]) => h('li', { class: ok ? 'ok' : '' }, h('b', {}, name), ' ', text))),
+          all ? null : h('div', { class: 'fbtn' }, h('a', { class: 'btn', href: '#settings/account' }, t('Open my account')))));
+      }
+
+      // 3. Apps
+      const apps = basicApps();
+      const listing = apps.map((a) => {
+        const found = APP ? String(APP.installed(JSON.stringify({ name: a.name, packages: a.pkgs })) || '') : '';
+        const url = android || APP ? `https://play.google.com/store/apps/details?id=${a.pkgs[0]}` : a.web;
+        const open = () => { if (APP) APP.open(JSON.stringify({ url })); };
+        return h('li', { class: found ? 'ok' : '' },
+          h('div', {}, h('b', {}, a.name), ' ', h('small', {}, a.why)),
+          found ? h('span', { class: 'pill' }, t('installed'))
+            : APP ? h('button', { class: 'btn small', type: 'button', onclick: open }, t('Install'))
+              : h('a', { class: 'btn small', href: url, target: '_blank', rel: 'noopener' }, t('Get')));
+      });
+      steps.push(step(APP ? apps.every((a) => String(APP.installed(JSON.stringify({ name: a.name, packages: a.pkgs })) || '')) : false,
+        t('Apps that are good to have'),
+        t('{app} opens these for you and picks up where you stopped. Install what you want to use; you can skip the rest.'),
+        h('ul', { class: 'wlist wapps' }, listing)));
+
+      // 4. The TV
+      if (S.session?.tv_profiles) {
+        steps.push(step(false, t('Your TV'),
+          t('Install the app on the TV once (Settings, App, shows how). Then choose Log in with your phone on the TV: it shows a code, and you enter it here.'),
+          tvCodeBox()));
+      }
+
+      fill(box, steps,
+        h('div', { class: 'fbtn wfoot' },
+          h('a', { class: 'btn primary', href: '#discover' }, t('Go to Discover')),
+          h('span', { class: 'hint' }, t('You can open this page again under Settings, Account.'))));
+    }
+    draw();
+    if (!APP && !appInfo.data) loadAppInfo().then(() => { if (box.isConnected) draw(); });
+    return box;
+  }
+
   /* ----------------------------------- logging in and own account ----------------------------------- */
 
   // An input field with a label. For passwords: autocomplete 'current-password' or 'new-password', so that a password manager helps.
@@ -3175,6 +3317,14 @@
     // there is nobody yet.
     const tvp = { on: !!ses?.tv_profiles && ses?.mode === 'accounts' && !ses?.setup_required && (onTv() || !!go.screen), list: [], err: '', code: null, person: go.person || null };
     if (tvp.on) screen = go.screen || 'pick';
+    // Somebody who opened an invitation link: straight to choosing a password, with the name and the code filled in.
+    if (go.join && ses?.mode === 'accounts' && !ses?.setup_required) {
+      tvp.on = false;
+      screen = 'redeem';
+    } else if (go.name && ses?.mode === 'accounts' && !ses?.setup_required && !onTv()) {
+      tvp.on = false; // from the app (#login?name=…): the login screen with the name filled in
+      screen = 'login';
+    }
 
     const card = (title, lead, ...kids) => fill(root, h('div', { class: 'logincard' },
       logoBrand('loginbrand'), h('h1', {}, title), lead ? h('p', { class: 'lead' }, lead) : null, kids));
@@ -3194,6 +3344,10 @@
     const stopCodeKeys = () => {
       if (codeKeys) document.removeEventListener('keydown', codeKeys);
       codeKeys = null;
+    };
+    const stopPhone = () => {
+      if (tvp.phone?.timer) clearInterval(tvp.phone.timer);
+      tvp.phone = null;
     };
 
     async function choose(p) {
@@ -3223,7 +3377,8 @@
       card(t("Who's watching?"), tvp.list.length ? null : t('Log in once with your name and password. After that you only choose your profile here.'),
         h('div', { class: 'pickgrid' },
           tvp.list.map((p) => tile(p.name, needsText(p), p.name.trim().charAt(0).toUpperCase(), () => choose(p), '', p)),
-          tile(t('Other user'), null, '+', () => { screen = 'login'; draw(); }, 'more')),
+          tile(t('Other user'), null, '+', () => { screen = 'login'; draw(); }, 'more'),
+          onTv() && ses?.tv_profiles ? tile(t('Use your phone'), null, icon('phone', 38), () => { screen = 'phone'; draw(); }, 'more') : null),
         h('p', { class: 'formerr', role: 'alert' }, tvp.err));
     }
 
@@ -3298,6 +3453,57 @@
       if (!st.id) fresh();
     }
 
+    // Log in with the phone: the TV shows a code (and a QR code that opens the right page), whoever enters it on their phone logs the TV in as
+    // themselves. The TV looks every two seconds whether that has happened.
+    function drawPhone() {
+      const st = (tvp.phone = { id: null, code: '', msg: '', timer: null });
+      const codeEl = h('div', { class: 'tvbig', 'aria-live': 'polite' });
+      const qrHold = h('div', { class: 'qrhold' });
+      const msg = h('p', { class: 'formerr', role: 'alert' });
+      const paint = () => {
+        codeEl.textContent = st.code ? `${st.code.slice(0, 3)} ${st.code.slice(3)}` : '…';
+        fill(qrHold, st.code ? qrEl(`${location.origin}/#tv?code=${st.code}`, t('QR code to link this TV')) : null);
+        msg.textContent = st.msg;
+      };
+      const fresh = async () => {
+        st.id = null;
+        st.code = '';
+        st.msg = '';
+        paint();
+        try {
+          const r = await api('/api/tv/code', { name: deviceName() });
+          st.id = r.id;
+          st.code = r.code;
+        } catch (e) {
+          st.msg = e.message;
+        }
+        paint();
+      };
+      const poll = async () => {
+        if (!st.id) return;
+        try {
+          const r = await api('/api/tv/code/poll', { id: st.id, name: deviceName() });
+          if (r.state === 'done') {
+            stopPhone();
+            done();
+          } else if (r.state === 'expired') fresh();
+        } catch (e) {
+          st.id = null;
+          st.msg = e.message;
+          paint();
+        }
+      };
+      card(t('Log in with your phone'), t('Open {app} on your phone and log in there. Choose Settings, Account, Link a TV and enter this code. Or scan the QR code with the camera of your phone.'),
+        h('div', { class: 'phonegrid' },
+          h('div', { class: 'phoneleft' }, codeEl, msg, h('div', { class: 'fbtn' }, h('button', { class: 'btn', type: 'button', onclick: () => fresh() }, t('New code')))),
+          qrHold),
+        backLink());
+      root.firstElementChild?.classList.add('phonecard');
+      st.timer = setInterval(poll, 2000);
+      paint();
+      fresh();
+    }
+
     // Whoever set a PIN chooses themselves with it.
     function drawPin() {
       const p = tvp.person;
@@ -3311,6 +3517,7 @@
 
     function draw() {
       stopCodeKeys();
+      stopPhone();
       if (ses?.mode === 'header') {
         card(t('You were not recognised'),
           ses.error || t('Your reverse proxy did not pass you on as a user of {app}.'),
@@ -3322,6 +3529,8 @@
         drawPin();
       } else if (screen === 'code') {
         drawCode();
+      } else if (screen === 'phone') {
+        drawPhone();
       } else if (screen === 'setup') {
         const name = inputRow('l-name', t('Your name'), { auto: 'username', max: '40', value: /^(Ik|Me)$/.test(ses.setup_user || '') ? '' : ses.setup_user || '', ph: t('For example Anna') });
         const code = inputRow('l-code', t('Setup code'), { auto: 'off', caps: 'characters', ph: 'XXXX-XXXX-XXXX', max: '20' });
@@ -3336,21 +3545,24 @@
             done();
           }));
       } else if (screen === 'redeem') {
-        const name = inputRow('l-name', t('Your name'), { auto: 'username', max: '40', value: store.get(`${i18n.slug}.name`) || '' });
-        const code = inputRow('l-code', t('Code from the admin'), { caps: 'characters', ph: 'XXXX-XXXX-XXXX', max: '20' });
+        const j = go.join;
+        const name = inputRow('l-name', t('Your name'), { auto: 'username', max: '40', value: j?.name || store.get(`${i18n.slug}.name`) || '' });
+        const code = inputRow('l-code', t('Code from the admin'), { caps: 'characters', ph: 'XXXX-XXXX-XXXX', max: '20', value: j?.code || '' });
         const pw = inputRow('l-pw', t('Choose a password'), { type: 'password', auto: 'new-password', hint: PW_HINT, max: '200' });
         const pw2 = inputRow('l-pw2', t('Once more'), { type: 'password', auto: 'new-password', max: '200' });
-        card(t('I received a code'), t('The admin gave you a code for a new account, or because you forgot your password. Choose your own password here.'),
+        card(j?.name ? t('Welcome, {name}!', { name: j.name }) : t('I received a code'),
+          j?.name ? t('Your name and code are filled in already. Choose a password and you are in.') : t('The admin gave you a code for a new account, or because you forgot your password. Choose your own password here.'),
           actionForm([name, code, pw, pw2], t('Choose a password and log in'), async () => {
             checkSame(pw, pw2);
-            await api('/api/redeem', { name: name.input.value, code: code.input.value, password: pw.input.value });
+            const r = await api('/api/redeem', { name: name.input.value, code: code.input.value, password: pw.input.value });
             store.set(`${i18n.slug}.name`, name.input.value.trim());
+            if (r?.welcome && !onTv()) store.set(WELCOME_KEY, '1'); // a new account: "Get started" opens after logging in
             await remember();
             done();
           }),
           link(t('Back to log in'), 'login'));
       } else {
-        const name = inputRow('l-name', t('Name'), { auto: 'username', max: '40', value: tvp.person ? tvp.person.name : go.screen ? '' : store.get(`${i18n.slug}.name`) || '' });
+        const name = inputRow('l-name', t('Name'), { auto: 'username', max: '40', value: tvp.person ? tvp.person.name : go.name || (go.screen ? '' : store.get(`${i18n.slug}.name`) || '') });
         const pw = inputRow('l-pw', t('Password'), { type: 'password', auto: 'current-password', max: '200' });
         card(t('Log in'), ses?.setup_required ? null : t('Log in to open your watchlist.'),
           actionForm([name, pw], t('Log in'), async () => {
@@ -3360,12 +3572,13 @@
             done();
           }),
           link(t('I received a code'), 'redeem'),
+          tvp.on && onTv() && ses?.tv_profiles ? link(t('Log in with your phone'), 'phone') : null,
           tvp.on && onTv() ? link(t('Admin: log in with a code from my phone'), 'code') : null,
           tvp.on ? backLink() : null);
       }
       const inputs = [...root.querySelectorAll('input')];
       // On a TV the focus first chooses a button (a field only opens the keyboard after OK), otherwise the first empty field.
-      const target = tvp.on && !inputs.length ? root.querySelector('.ptile, .keypad .btn') : (inputs.find((i) => !i.value) || inputs[0]);
+      const target = tvp.on && !inputs.length ? root.querySelector('.ptile, .keypad .btn, .phonecard .btn') : (inputs.find((i) => !i.value) || inputs[0]);
       target?.focus({ preventScroll: true });
     }
 
@@ -3568,6 +3781,10 @@
     part(t('My details'), me.name, () => profile);
     if (accounts) part(t('Password'), t('Set'), () => change);
     if (accounts && S.session?.tv_profiles) {
+      part(t('Link a TV'), t('Log in on a TV with your phone'), () => h('div', {},
+        h('p', { class: 'note' }, t('Choose Log in with your phone on the TV. It shows a code: enter it here.')), tvCodeBox()));
+    }
+    if (accounts && S.session?.tv_profiles) {
       part(t('PIN to switch users'), me.has_pin ? t('Set') : t('Not set'), () => h('div', {},
         h('p', { class: 'note' }, me.has_pin ? t('You have a PIN. On a device that knows you, you choose yourself with it.') : t('With a PIN you choose yourself on a TV or a shared device, without a password or a code. Without one, everybody who uses that device can choose you there (except an admin).')), pinForm));
     }
@@ -3575,6 +3792,7 @@
     append(box, [
       rights.length ? h('div', { class: 'pills' }, rights) : null,
       rows,
+      h('p', {}, h('a', { class: 'btn small', href: '#settings/welcome' }, t('Get started: app, apps and TV'))),
       accounts ? h('div', { class: 'fbtn' },
         h('button', {
           class: 'btn', type: 'button',
@@ -4232,7 +4450,8 @@
     const admin = !!S.me?.admin;
     const subs = settingsSubs(admin);
     const guide = admin && S.sub === 'start'; // the step-by-step guide: the same forms, a few at a time
-    const sub = guide ? 'connections' : subs.some((x) => x.id === S.sub) ? S.sub : subs[0].id;
+    const welcome = S.sub === 'welcome'; // "Get started" for everybody (a new account lands here)
+    const sub = guide ? 'connections' : welcome ? 'account' : subs.some((x) => x.id === S.sub) ? S.sub : subs[0].id;
     ST.jf = undefined;
     ST.editing = null;
     if (sub === 'users') ensureJellyfinUsers();
@@ -4428,11 +4647,14 @@
       const c = ST.codes.get(u.id);
       if (!c) return null;
       const until = new Date(c.expires_at).toLocaleString(i18n.locale, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
-      const text = t('{app}: {origin}\nName: {name}\nCode: {code}\nAfter opening it, choose “I received a code” and choose your own password. The code is valid until {until}.', { origin: location.origin, name: u.name, code: c.code, until });
+      const link = joinLink(u.name, c.code);
+      const text = t('{app}: open this link and choose a password:\n{link}\n\nName: {name}\nCode: {code}\nThe code is valid until {until}. If the link does not open: open {origin}, choose “I received a code” and enter the name and the code.', { link, origin: location.origin, name: u.name, code: c.code, until });
+      const qr = qrEl(link, t('QR code of the invitation for {name}', { name: u.name }));
       return h('div', { class: 'codebox', role: 'status' },
         h('p', {}, t('Pass this code on to {name}. You see it only once and it works only once.', { name: u.name })),
         h('div', { class: 'thecode' }, c.code),
-        h('p', { class: 'hint' }, t('Valid until {until}. {name} chooses “I received a code” when logging in and then a password of their own.', { until, name: u.name })),
+        qr ? h('div', { class: 'qrline' }, qr, h('p', { class: 'hint' }, t('{name} can scan this with the camera of their phone. The link then opens with the name and the code filled in: only a password still has to be chosen.', { name: u.name }))) : null,
+        h('p', { class: 'hint' }, t('Valid until {until}. {name} chooses a password of their own; you never see it.', { until, name: u.name })),
         h('div', { class: 'fbtn' },
           h('button', { class: 'btn', type: 'button', onclick: async () => toast((await copyText(text)) ? t('Copied, with instructions') : t("Copying doesn't work here. Select the code and copy it yourself."), null) }, t('Copy with instructions')),
           h('button', { class: 'btn', type: 'button', onclick: () => { ST.codes.delete(u.id); draw(); } }, t('Done, hide the code'))));
@@ -5050,8 +5272,10 @@
     // append (and not root.append): empty parts are skipped instead of being shown as the text "null".
     root.subnav = nav; // is the second row of tabs under the main tabs (renderView)
     const section = Object.hasOwn(sections, sub) ? sections[sub] : sections.display;
-    if (guide) root.subnav = null;
-    append(root, [guide ? h('div', { class: 'guide' }, guideHead, connBox, guideFoot) : section()]);
+    if (guide || welcome) root.subnav = null;
+    append(root, [guide ? h('div', { class: 'guide' }, guideHead, connBox, guideFoot)
+      : welcome ? h('div', { class: 'guide' }, h('div', { class: 'ghead' }, h('h1', { class: 'h' }, t('Welcome, {name}!', { name: S.me.name })), h('p', { class: 'lead' }, t('A few things so that everything works on your phone and on the TV. You can skip any of them.'))), welcomeBox())
+        : section()]);
     return root;
   }
 
@@ -7350,7 +7574,15 @@
       S.session = { ...S.session, authenticated: false };
       delete S.session.user;
     }
-    if (!S.session.authenticated) return showLogin(S.session);
+    // An invitation link (#join?name=…&code=…): take the name and code out of the address, so that they do not stay in the history.
+    const join = hashArgs('join');
+    const asked = hashArgs('login'); // the app opens this: only the name is filled in
+    if (join || asked) history.replaceState(null, '', location.pathname + location.search);
+    if (!S.session.authenticated) {
+      return showLogin(S.session, join ? { join: { name: (join.get('name') || '').slice(0, 40), code: (join.get('code') || '').slice(0, 20) } }
+        : asked ? { name: (asked.get('name') || '').slice(0, 40) } : {});
+    }
+    if (join) toast(t('You are already logged in as {name}. Log out first if you want to use this invitation.', { name: S.session.user?.name || '' }));
     try {
       S.cfg = await api('/api/config');
     } catch (e) {
@@ -7393,7 +7625,14 @@
     } catch { /* sync status is not critical */ }
     renderSync();
     if (S.cfg.guide && S.me?.admin && !onTv() && /^#?(discover)?$/.test(location.hash)) location.replace('#settings/start');
+    // A new account that has just chosen its password: first "Get started". And a QR code of a TV (#tv?code=…): link that TV.
+    const tvArgs = hashArgs('tv');
+    if (store.get(WELCOME_KEY)) {
+      store.del(WELCOME_KEY);
+      if (!onTv()) history.replaceState(null, '', '#settings/welcome');
+    } else if (tvArgs) history.replaceState(null, '', '#settings/account');
     onRoute();
+    if (tvArgs) confirmTv(tvArgs.get('code')).catch((e) => toast(e.message, 'error'));
     if (S.me?.admin && S.session.tv_profiles && !onTv()) startTvRequests();
     vlcResultCheck(); // VLC that was closed while the page was gone
     IW.back = Date.now() + 45e3; // starting the app is coming back to this device too

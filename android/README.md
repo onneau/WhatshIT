@@ -4,6 +4,7 @@ A thin app (only the Android framework, no extra libraries) around your own What
 
 - `app/src/main/java/app/whatshit/MainActivity.java`: the WebView, remembering your server address and the bridge `window.WhatshITApp` through which the website opens Plex, Jellyfin and streaming apps.
 - `app/src/main/assets/setup.html`: the screen where you enter the server address (also works with a TV's remote control).
+- Link `whatshit://join?server=…&name=…[&code=…]` (from app version 1.9.0, `handleLink` in `MainActivity.java`): opens the app on the invitation or the login screen. The app has `launchMode="singleTop"` and the manifest an `intent-filter` for only this address. The name (40 characters) and the code (letters, digits and a dash, 20 characters) are cleaned up. The server address from the link is never taken over without a tap: if it is not the address that the app is connected to already, `setup.html?server=…` shows the address with a question to check it, and `saveServerUrl` only attaches the invitation if the address stayed the same.
 - `app/src/main/res/drawable-*/banner.png`: the banner on the Android TV home screen (own design, 320x180 px and larger), next to the ordinary icon. The manifest registers the app with `LEANBACK_LAUNCHER` and does not require a touch screen.
 - `app/build.gradle.kts`: signs the release build with a fixed key, so a new version can be installed over the old one. The key itself is never in the repository (see Signing below).
 

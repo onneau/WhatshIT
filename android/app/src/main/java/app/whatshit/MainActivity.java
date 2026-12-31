@@ -85,6 +85,9 @@ public class MainActivity extends Activity {
     // List of apps that have a launcher icon, kept for a moment so that the interface can ask for it quickly.
     private List<String[]> launcherCache = null; // { pakketnaam, genormaliseerde naam }
     private long launcherCacheAt = 0;
+    // Invitation of a link for a server that the app is not connected to yet: the address and the page that follows after Connect.
+    private String pendingServer = null;
+    private String pendingPage = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -127,6 +130,7 @@ public class MainActivity extends Activity {
         if (savedInstanceState != null && url != null && web.restoreState(savedInstanceState) != null) return;
         String back = pageBack;
         pageBack = null;
+        if (savedInstanceState == null && handleLink(getIntent())) return;
         if (url == null) loadSetup(null);
         else if (back != null && isOwn(Uri.parse(back))) web.loadUrl(back);
         else web.loadUrl(savedInstanceState == null ? url + Notifier.page(getIntent()) : url);
@@ -136,8 +140,83 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (handleLink(intent)) return;
         String page = Notifier.page(intent); // only "/#lists/<number>" or nothing, so it can safely be put in the script
         if (web != null && !page.isEmpty()) web.evaluateJavascript("location.hash='" + page.substring(2) + "'", null);
+    }
+
+    /* ------------------------------ invitation link ------------------------------ */
+
+    // What goes behind the "#" of the website for a link whatshit://join?server=...&name=...&code=...: the invitation
+    // (#join) if there is a code, otherwise the login screen with the name filled in (#login). Only plain text of a limited length and
+    // only the characters of a code, so that nothing from a link ends up in the page as a command.
+    static String joinHash(Uri link) {
+        String name = cleanName(link.getQueryParameter("name"));
+        String code = cleanCode(link.getQueryParameter("code"));
+        if (!code.isEmpty()) return "#join?name=" + Uri.encode(name) + "&code=" + code;
+        if (!name.isEmpty()) return "#login?name=" + Uri.encode(name);
+        return "";
+    }
+
+    static String cleanName(String raw) {
+        if (raw == null) return "";
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < raw.length() && b.length() < 40; i++) {
+            char c = raw.charAt(i);
+            if (c >= 32 && c != 127) b.append(c);
+        }
+        return b.toString().trim();
+    }
+
+    static String cleanCode(String raw) {
+        if (raw == null) return "";
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < raw.length() && b.length() < 20; i++) {
+            char c = raw.charAt(i);
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') b.append(c);
+        }
+        return b.toString();
+    }
+
+    // The same server? Compares the kind of address, the name, the port and the path.
+    static boolean sameServer(String a, String b) {
+        if (a == null || b == null) return false;
+        Uri x = Uri.parse(a);
+        Uri y = Uri.parse(b);
+        String px = x.getPath() == null ? "" : x.getPath().replaceAll("/+$", "");
+        String py = y.getPath() == null ? "" : y.getPath().replaceAll("/+$", "");
+        return x.getScheme() != null && x.getScheme().equalsIgnoreCase(y.getScheme())
+                && x.getHost() != null && x.getHost().equalsIgnoreCase(y.getHost())
+                && portOf(x) == portOf(y) && px.equals(py);
+    }
+
+    /**
+     * A link whatshit://join?server=http://192.168.1.10:8686&name=Anna[&code=...] opens the app on the invitation. A link never changes
+     * the server that the app is connected to by itself: if the app has no server yet, or another one, the setup screen opens with the
+     * address filled in and the invitation follows only after a tap on Connect. Returns true if the intent was such a link.
+     */
+    private boolean handleLink(Intent intent) {
+        if (intent == null || web == null) return false;
+        Uri link = intent.getData();
+        if (link == null || !"whatshit".equals(link.getScheme()) || !"join".equals(link.getHost())) return false;
+        // Opened again from the recent apps: Android then gives the old intent once more, but nobody tapped the link.
+        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return false;
+        String hash = joinHash(link);
+        String page = hash.isEmpty() ? "" : "/" + hash;
+        String server = normalise(link.getQueryParameter("server"));
+        String saved = serverUrl();
+        pendingServer = null;
+        pendingPage = null;
+        if (saved != null && (server == null || sameServer(server, saved))) {
+            web.loadUrl(saved + page);
+        } else if (server == null) {
+            loadSetup(null);
+        } else {
+            pendingServer = server;
+            pendingPage = page;
+            web.loadUrl(SETUP + "?server=" + Uri.encode(server));
+        }
+        return true;
     }
 
     // The answer to Android's question whether the app may show notifications: the settings page shows it.
@@ -679,12 +758,18 @@ public class MainActivity extends Activity {
             if (url == null) return "error:@bad_server_url";
             prefs.edit().putString(KEY_URL, url).remove(Notifier.KEY_MARKS).apply(); // another server counts anew
             wipeHistory = true;
-            runOnUiThread(() -> web.loadUrl(url));
+            // The invitation of a link goes along only if it is the address from that link (and not one typed in over it).
+            final String page = pendingPage != null && sameServer(url, pendingServer) ? pendingPage : "";
+            pendingServer = null;
+            pendingPage = null;
+            runOnUiThread(() -> web.loadUrl(url + page));
             return "ok";
         }
 
         @JavascriptInterface
         public void changeServer() {
+            pendingServer = null;
+            pendingPage = null;
             runOnUiThread(() -> loadSetup(null));
         }
 

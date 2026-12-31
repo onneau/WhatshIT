@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { httpError } from './http.js';
 import brand from './brand.js';
-import { cookieValue, sha256 } from './auth.js';
+import { cookieValue, createLimiter, sha256, tsEqual } from './auth.js';
 import { createPairing } from './pairing.js';
 import { t } from './i18n.js';
 
@@ -13,8 +13,10 @@ import { t } from './i18n.js';
 //  - whoever has a PIN chooses themselves with that. Five wrong ones and the device no longer knows them: then with the password again;
 //  - the administrator without a PIN never just chooses themselves: on a phone or computer it takes the password, and a TV asks for a code, the administrator approves the request on their phone
 //    (the app is open there) and a 6-digit code appears there that you enter on the TV;
-//  - the list of profiles is only known to whoever has the cookie of this device: an unknown visitor is not shown a single name.
-// How the code works is in pairing.js.
+//  - the list of profiles is only known to whoever has the cookie of this device: an unknown visitor is not shown a single name;
+//  - anybody can also log in on a TV with their phone, the way it works with a streaming service: the TV shows a code of 6 digits, you type it
+//    in on your phone (where you are logged in already) and confirm, and the TV is then logged in as you ("a code on the TV", below).
+// How the code of the administrator works is in pairing.js.
 
 export const TV_COOKIE = `${brand.cookiePrefix}_tv`;
 const DAY = 86400e3;
@@ -22,6 +24,8 @@ const DEVICE_TTL = 365 * DAY;
 const MAX_DEVICES = 50;
 const MAX_PROFILES = 12;
 const MAX_PIN_TRIES = 5;
+const CODE_TTL = 5 * 60e3; // a code on the TV is valid for five minutes
+const MAX_CODES = 8; // codes on TVs that nobody has entered yet, at the same time
 
 export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) {
   const enabled = () => !!cfg.tvProfiles && !cfg.trustedUserHeader;
@@ -29,6 +33,15 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
     if (!enabled()) throw httpError(404, t('Logging in with profiles on the TV is turned off on this server.'));
   };
   const pairing = createPairing({ auth, now, taken: () => t('This request has already been approved by another admin.') });
+  // A code on the TV. It is only kept in memory (never in the database or the log), belongs to one TV, can be used once and is gone after five
+  // minutes. Asking for codes is limited per address; wrong codes count against the person who enters them and against their address.
+  const codeStarts = createLimiter({ max: 8, windowMs: 10 * 60e3, lockMs: 10 * 60e3 });
+  const codeMisses = createLimiter({ max: 8, windowMs: 15 * 60e3, lockMs: 15 * 60e3 });
+  const codes = new Map(); // id -> { id, code, ip, name, at, expires, by }
+  const purgeCodes = () => {
+    const tt = now();
+    for (const [k, v] of codes) if (v.expires < tt) codes.delete(k);
+  };
 
   const cookieFor = (token, req) => `${TV_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(DEVICE_TTL / 1000)}${auth.isHttps(req) ? '; Secure' : ''}`;
 
@@ -158,6 +171,74 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
       }
       db.prepare('INSERT OR IGNORE INTO tv_profiles(device_id, user_id, added_at) VALUES(?, ?, ?)').run(d.id, admin.id, now());
       return { user: admin, token, deviceCookie: deviceToken ? cookieFor(deviceToken, req) : null };
+    },
+
+    /* ---- anybody with a code on the TV, entered on their own phone ---- */
+
+    // The TV asks for a code and shows it. Nobody is logged in yet: the TV only gets to know the number of this request, and that number is
+    // not the code.
+    startCode(body, req) {
+      needOn();
+      const ip = auth.clientIp(req);
+      if (codeStarts.wait(ip)) throw httpError(429, t('Too many requests from this address. Try again in a few minutes.'));
+      codeStarts.fail(ip); // every request counts towards the limit
+      purgeCodes();
+      while (codes.size >= MAX_CODES) codes.delete(codes.keys().next().value);
+      let code;
+      do code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+      while ([...codes.values()].some((c) => c.code === code));
+      const id = crypto.randomBytes(16).toString('hex');
+      const tt = now();
+      codes.set(id, { id, code, ip, name: cleanName(body?.name), at: tt, expires: tt + CODE_TTL, by: null });
+      return { id, code, expires_in: Math.round(CODE_TTL / 1000) };
+    },
+
+    // The TV looks whether the code has been entered. Once it has: logged in as that person, and this TV remembers them.
+    pollCode(body, req) {
+      needOn();
+      purgeCodes();
+      const r = typeof body?.id === 'string' ? codes.get(body.id) : null;
+      if (!r) return { state: 'expired' };
+      if (!r.by) return { state: 'waiting', expires_in: Math.max(0, Math.round((r.expires - now()) / 1000)) };
+      codes.delete(r.id);
+      const u = users.get(r.by);
+      if (!u || u.disabled || !u.password_hash) throw httpError(403, t('This person can no longer log in.'));
+      let d = device(req);
+      let deviceToken = null;
+      if (!d) {
+        const n = newDevice(body?.name);
+        deviceToken = n.token;
+        d = { id: n.id };
+      }
+      const known = db.prepare('SELECT 1 FROM tv_profiles WHERE device_id = ? AND user_id = ?').get(d.id, u.id);
+      if (!known) {
+        if (db.prepare('SELECT COUNT(*) AS n FROM tv_profiles WHERE device_id = ?').get(d.id).n >= MAX_PROFILES) {
+          throw httpError(409, t('There are already too many profiles on this TV. The admin can remove a few under Settings.'));
+        }
+        db.prepare('INSERT INTO tv_profiles(device_id, user_id, added_at) VALUES(?, ?, ?)').run(d.id, u.id, now());
+      }
+      return { state: 'done', user: u, token: auth.startSession(u.id, req), deviceCookie: deviceToken ? cookieFor(deviceToken, req) : null };
+    },
+
+    // Somebody who is logged in enters the code that the TV shows. check = only look which TV it is (so that they can see where they are
+    // about to log in); otherwise: approve it, and the TV logs in as this person.
+    enterCode(user, body, req, approve) {
+      needOn();
+      const ip = auth.clientIp(req);
+      const keys = [`u${user.id}`, `i${ip}`];
+      if (keys.some((k) => codeMisses.wait(k))) throw httpError(429, t('Too many attempts. Try again in a few minutes.'));
+      purgeCodes();
+      const code = String(body?.code || '').replace(/\D/g, '');
+      const r = code.length === 6 ? [...codes.values()].find((c) => !c.by && tsEqual(c.code, code)) : null;
+      if (!r) {
+        for (const k of keys) codeMisses.fail(k);
+        throw httpError(404, t('That code is wrong or has expired. Look at the TV for a new code.'));
+      }
+      if (!approve) return { name: r.name, ip: r.ip, age_s: Math.round((now() - r.at) / 1000) };
+      r.by = Number(user.id);
+      r.expires = now() + CODE_TTL;
+      for (const k of keys) codeMisses.clear(k);
+      return { ok: true };
     },
 
     /* ---- beheer ---- */
