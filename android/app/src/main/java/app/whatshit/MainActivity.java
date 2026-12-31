@@ -20,6 +20,7 @@ import android.view.View;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -71,6 +72,8 @@ public class MainActivity extends Activity {
     private boolean coldStart = false;
     private SharedPreferences prefs;
     private volatile boolean wipeHistory = false;
+    /* The page to go back to when Android stopped the part that draws it (onRenderProcessGone). */
+    private static String pageBack = null;
 
     // VLC for Android tells, when it is closed, how far it got. The website fetches that (vlcResult) when it is back; until then it is kept here.
     private static final String VLC = "org.videolan.vlc";
@@ -122,7 +125,10 @@ public class MainActivity extends Activity {
         String url = serverUrl();
         if (!tv) Notifier.schedule(this);
         if (savedInstanceState != null && url != null && web.restoreState(savedInstanceState) != null) return;
+        String back = pageBack;
+        pageBack = null;
         if (url == null) loadSetup(null);
+        else if (back != null && isOwn(Uri.parse(back))) web.loadUrl(back);
         else web.loadUrl(savedInstanceState == null ? url + Notifier.page(getIntent()) : url);
     }
 
@@ -315,6 +321,19 @@ public class MainActivity extends Activity {
     }
 
     private class Client extends WebViewClient {
+        // Android can stop the part that draws the page while a player needs the memory. Without this the app closes or stays black; now it
+        // starts again on the page where it was.
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            if (view != web) return true;
+            pageBack = view.getUrl();
+            web.removeJavascriptInterface("WhatshITApp");
+            web.destroy();
+            web = null;
+            recreate();
+            return true;
+        }
+
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri u = request.getUrl();
@@ -408,9 +427,14 @@ public class MainActivity extends Activity {
         else i.putExtra("from_start", true);
         // On a TV the player has to start on its own. Started from within this app (which is what it takes to get an answer), newer versions of
         // VLC there open a second player screen and close the first: a black screen, and you are back here at once.
-        if (tv) return start(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) ? "ok" : "error:@no_player";
+        // And it is the player screen itself that is started: the ordinary way goes through a transparent screen of VLC that stays under the
+        // player. If that stays behind after the player has closed, all you see is black.
         Intent player = new Intent(i);
         player.setClassName(VLC, VLC_PLAYER);
+        if (tv) {
+            player.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            return start(player) || start(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) ? "ok" : "error:@no_player";
+        }
         return startForResult(player) || startForResult(i) ? "ok" : "error:@no_player";
     }
 

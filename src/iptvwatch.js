@@ -12,10 +12,11 @@ const MIN = 60e3;
 // How far (in whole minutes) somebody probably got, from how much of the file the player was sent: that part of the running time. It is
 // a guess: a player reads ahead (so it is a little less) and a film is not the same size everywhere (so it can be some minutes off). If the
 // player started at the beginning and did not seek, it cannot be further than the time the stream was open.
-export function guess(pos, runtime) {
+export function guess(pos, runtime, unit = MIN) {
   if (!pos || !(pos.total > 0) || !(runtime > 0)) return null;
   let m = (pos.offset / pos.total) * runtime;
-  if (pos.plain) m = Math.min(m, pos.wall / MIN + 1);
+  // Since it started reading at this place it cannot have played more than the time that has passed: the rest is in the player's memory.
+  if (pos.wall >= 0) m = Math.min(m, ((pos.start || 0) / pos.total) * runtime + pos.wall / unit + 1);
   m = Math.round(Math.min(m, runtime));
   return m >= 1 ? m : null;
 }
@@ -125,7 +126,7 @@ export function createIptvWatch({
         continue;
       }
       keep.push(s);
-      ask.push({ id: s.id, type: s.type, tmdb_id: s.tmdb_id, season: s.season, episode: s.episode, label: s.label, minutes: Math.max(1, Math.round(ms / MIN)), estimate: guess(a.pos, s.runtime) });
+      ask.push({ id: s.id, type: s.type, tmdb_id: s.tmdb_id, season: s.season, episode: s.episode, label: s.label, minutes: Math.max(1, Math.round(ms / MIN)), estimate: guess(a.pos, s.runtime, unit) });
     }
     if (keep.length) byUser.set(userId, keep);
     else byUser.delete(userId);

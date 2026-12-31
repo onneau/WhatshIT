@@ -21,7 +21,7 @@
     settings: { weergave: 'display', gebruikers: 'users', koppelingen: 'connections', logboek: 'log', over: 'about' },
   };
   // The submenus of Settings (the address is #settings/<name>).
-  const SETTINGS_SUBS = ['display', 'account', 'iptv', 'kodi', 'app', 'users', 'connections', 'log', 'about', 'start'];
+  const SETTINGS_SUBS = ['account', 'display', 'iptv', 'kodi', 'app', 'users', 'connections', 'log', 'about', 'start'];
   const $ = (sel, el = document) => el.querySelector(sel);
 
   /* ------------------------------- hulpjes ------------------------------- */
@@ -73,6 +73,9 @@
     home: '<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>',
     compass: '<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>',
     calendar: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
+    tv: '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/>',
+    phone: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>',
+    folder: '<path d="M3 6h6l2 2h10v11H3z"/>',
     power: '<path d="M12 3v8"/><path d="M6.6 6.6a8 8 0 1 0 10.8 0"/>',
   };
   // The logo: a bookmark with a play button as a cut-out (the same as in the header, the tab icon and the app).
@@ -253,11 +256,37 @@
   }
 
   // action = { label, run }: a button in the message, for example "Undo".
+  // Every message (added, removed, failed) looks and behaves the same: one at a time, the same text only once, and as long as you need to read
+  // it. 4 seconds for a short one, up to 8 for a long one; an error stays at least 6 and one with a button (Undo) 8. If the next message is
+  // already waiting, 2 seconds is enough. While the page is out of sight the time stands still.
+  const TOAST = { now: null, queue: [], timer: null };
   function toast(msg, kind, action) {
-    const tt = h('div', { class: `toast${kind === 'error' ? ' err' : ''}`, role: kind === 'error' ? 'alert' : null }, msg);
-    if (action) tt.append(' ', h('button', { class: 'toastbtn', type: 'button', onclick: () => { tt.remove(); action.run(); } }, action.label));
-    $('#toasts').append(tt);
-    setTimeout(() => tt.remove(), action ? 7500 : kind === 'error' ? 6500 : 3200);
+    const text = String(msg);
+    const same = (x) => x && x.text === text && x.kind === kind;
+    if (same(TOAST.now)) { // it is there already: read it again from the start, with the newest button
+      Object.assign(TOAST.now, { seen: 0, action });
+      return;
+    }
+    if (TOAST.queue.some(same)) return;
+    TOAST.queue = [...TOAST.queue, { text, kind, action }].slice(-4);
+    if (!TOAST.now) nextToast();
+  }
+  function nextToast() {
+    clearInterval(TOAST.timer);
+    TOAST.now?.el.remove();
+    const x = TOAST.now = TOAST.queue.shift() || null;
+    if (!x) return;
+    const error = x.kind === 'error';
+    x.el = h('div', { class: `toast${error ? ' err' : ''}`, role: error ? 'alert' : null }, icon(error ? 'close' : 'check', 16), h('span', {}, x.text),
+      x.action ? h('button', { class: 'toastbtn', type: 'button', onclick: () => { const { run } = x.action; nextToast(); run(); } }, x.action.label) : null);
+    $('#toasts').append(x.el);
+    const long = Math.max(4000, Math.min(8000, 1500 + x.text.length * 60), error ? 6000 : 0, x.action ? 8000 : 0);
+    x.seen = 0; // how long it has been in sight
+    TOAST.timer = setInterval(() => {
+      if (document.hidden || x.el.matches(':focus-within')) return;
+      x.seen += 250;
+      if (x.seen >= (TOAST.queue.length ? 2000 : long)) nextToast();
+    }, 250);
   }
 
   // In the Android app heavy things (refreshing data, playing a stream, updating the app) go over wifi only by default. Returns true if it
@@ -560,7 +589,7 @@
 
   /* ------------------------- choosing several titles in Discover ------------------------- */
 
-  // With "Choose" a tap on a card puts a tick on it instead of opening it, and a bar at the bottom does the same thing with everything you
+  // Holding a card and choosing Select: a tap on a card puts a tick on it instead of opening it, and a bar at the bottom does the same thing with everything you
   // chose. On a TV: OK puts the tick, Back jumps to the bar, and Back once more stops.
   const SEL = { bar: null, picked: new Map(), last: null };
   const SEL_MAX = 100; // the same limit as on the server
@@ -585,8 +614,7 @@
     SEL.picked.clear();
     document.body.classList.remove('selecting');
     for (const c of document.querySelectorAll('button.card[aria-pressed]')) c.removeAttribute('aria-pressed');
-    $('#selstart')?.setAttribute('aria-pressed', 'false');
-    if (inBar) (SEL.last?.isConnected && !SEL.last.closest('[hidden]') ? SEL.last : $('#selstart'))?.focus({ preventScroll: true });
+    if (inBar) (SEL.last?.isConnected && !SEL.last.closest('[hidden]') ? SEL.last : $('#content .fbtn-open'))?.focus({ preventScroll: true });
   }
 
   function pickCard(btn) {
@@ -629,7 +657,7 @@
     stopSelecting();
     // Everything on the page handled: fetch the next titles by itself.
     if (!$('#content .cwrap:not([hidden])')) $('#content .btn.more:not([hidden])')?.click();
-    if (isTvMode()) ($('#content .cwrap:not([hidden]) button.card') || $('#selstart'))?.focus();
+    if (isTvMode()) ($('#content .cwrap:not([hidden]) button.card') || $('#content .fbtn-open'))?.focus();
     send(chosen, true).then((r) => {
       noteWriteback(r.writeback);
       const failed = chosen.filter(same(r.failed));
@@ -974,7 +1002,7 @@
       out.push({
         key: 'select',
         icon: 'check',
-        label: t('Choose several titles'),
+        label: t('Select'),
         run: () => {
           closeQuick();
           startSelecting(Array.from(document.querySelectorAll('#content button.card')).find((c) => CARD_ITEMS.get(c) === item));
@@ -1281,8 +1309,8 @@
   // the number of titles.
   // groups() = [{ label, options: [[value, text]], value, standard, set, pill }]. pill: a choice that always applies (the order), shown as text
   // instead of as a filter. note = an explanation at the bottom of the sheet. q = { value, set, text, label }: looking for a title or text.
-  // more = () => something else that belongs in the sheet. extra = a button at the end of the row that is not a filter.
-  function filterBar({ groups, note, q, extra, more, onClose }) {
+  // more = () => something else that belongs in the sheet.
+  function filterBar({ groups, note, q, more, onClose }) {
     const el = h('div', { class: 'toolbar' });
     const row = h('div', { class: 'fbar' });
     const chosen = h('div', { class: 'fchosen' });
@@ -1354,7 +1382,7 @@
         query ? off(`“${query}”`, () => search('')) : null);
     }
     draw();
-    fill(row, button, chosen, count, extra);
+    fill(row, button, chosen, count);
     fill(el, row);
     return {
       el,
@@ -1496,19 +1524,10 @@
     }
     const kinds = [['trending', t('Trending this week')], ['movies', t('Popular movies')], ['tv', t('Popular series')], ['new', t('New on streaming')]];
     if (!kinds.some(([k]) => k === S.kind)) S.kind = 'trending';
-    const choose = h('button', {
-      id: 'selstart', class: 'btn small', type: 'button', 'aria-pressed': 'false', title: t('Choose several titles'),
-      onclick: () => {
-        if (SEL.bar) return stopSelecting();
-        startSelecting();
-        choose.setAttribute('aria-pressed', 'true');
-      },
-    }, icon('check', 14), t('Choose'));
     const hint = h('p', { class: 'note' });
     const pick = (key) => (v) => { S[key] = v; saveFilters(); renderView(); };
     let langs = null; // languages were changed: save them and look again when the sheet closes
     const bar = filterBar({
-      extra: choose,
       more: () => {
         const cur = hiddenLangs();
         const head = h('summary', {});
@@ -4124,7 +4143,7 @@
   // Settings is divided into submenus. What you see depends on who you are (administrator or not) and on where you open the app (the
   // Android app, or a browser where the app can be downloaded).
   function settingsSubs(admin) {
-    const subs = [{ id: 'display', label: t('View') }, { id: 'account', label: t('Account') }, { id: 'iptv', label: 'IPTV' }];
+    const subs = [{ id: 'account', label: t('Account') }, { id: 'display', label: t('View') }, { id: 'iptv', label: 'IPTV' }];
     if (S.session.mode === 'accounts' || admin) subs.push({ id: 'kodi', label: t('Kodi and TV') });
     if (APP || appInfo.data?.available) subs.push({ id: 'app', label: isTvMode() ? 'App' : t('Android app') }); // on the TV it does not fit on one row otherwise
     if (admin) subs.push({ id: 'users', label: t('Users') }, { id: 'connections', label: t('Connections') }, { id: 'log', label: t('Log') });
@@ -5269,17 +5288,30 @@
     if (!r) return null;
     const pct = r.duration_ms ? Math.min(100, Math.round((r.position_ms / r.duration_ms) * 100)) : 0;
     const where = d.type === 'tv' && r.season ? `${epCode(r.season, r.episode)} ` : '';
-    const clear = { type: d.type, tmdb_id: d.tmdb_id, position_ms: 0 };
-    if (d.type === 'tv') Object.assign(clear, { season: r.season, episode: r.episode });
     return h('div', { class: 'resume' },
       h('div', {},
         h('b', {}, t('Keep watching')),
         h('span', {}, `${where}${r.duration_ms ? t('at {time} of {total}', { time: hms(r.position_ms), total: hms(r.duration_ms) }) : t('at {time}', { time: hms(r.position_ms) })}`)),
       pct ? h('div', { class: 'smeter', 'aria-hidden': 'true' }, h('i', { style: `width:${pct}%` })) : null,
-      h('button', {
-        class: 'btn', type: 'button', disabled: T.busy,
-        onclick: () => act(() => api('/api/progress', clear), { reload: d.type === 'tv' }),
-      }, t('Clear resume point')));
+      // Clearing the resume point is under More: here you only want to go on.
+      h('button', { class: 'btn primary', type: 'button', onclick: () => (d.type === 'tv' && r.season ? loadSources(r.season, r.episode) : loadSources(null, null)) },
+        icon('play', 14), h('span', {}, t('Watch from {time}', { time: hms(r.position_ms) }))));
+  }
+  async function clearResume(d) {
+    const r = d.state.resume;
+    if (!r || !await askYesNo({ title: t('Clear resume point?'), text: t('{title} then starts at the beginning again, also in Plex, Jellyfin and Kodi.', { title: d.type === 'tv' && r.season ? `${d.title} ${epCode(r.season, r.episode)}` : d.title }), yes: t('Clear'), no: t('Cancel') })) return;
+    act(() => api('/api/progress', { type: d.type, tmdb_id: d.tmdb_id, position_ms: 0, ...(d.type === 'tv' ? { season: r.season, episode: r.episode } : {}) }), { reload: d.type === 'tv' });
+  }
+  // More, Episodes: to the season you are in, opened.
+  function goToEpisodes(d) {
+    const s = d.seasons.find((x) => x.number === d.state.resume?.season) || d.seasons.find((x) => x.watched < x.episode_count) || d.seasons[0];
+    if (!T.open.has(s.number)) toggleSeason(s.number);
+    // After the menu has given the focus back.
+    setTimeout(() => {
+      const head = document.querySelectorAll('#drawer .seasons .shead')[d.seasons.indexOf(s)];
+      head?.focus({ preventScroll: true });
+      (head?.closest('.season') || head)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }, 80);
   }
 
   /* ----------------------------- Watch: opening sources ----------------------------- */
@@ -5389,7 +5421,7 @@
     if (!isTvMode()) return play();
     const first = await askYesNo({
       title: t('Which YouTube profile?'),
-      text: t('YouTube plays this with the profile that was used last. To use another one: choose it in YouTube first and come back here with Back. The video is then ready for you.'),
+      text: t('YouTube plays this with the profile that was used last. To use another one: choose an account in YouTube first and come back here with Back. The video is then ready for you. As a guest YouTube asks you to log in.'),
       yes: t('Choose a profile first'),
       no: t('Play right away'),
       later: true,
@@ -5418,26 +5450,17 @@
     }
   }
 
-  // Kodi (and an IPTV stream) can be started in two ways, and they are not the same. That is why they are separate in the Watch list, each
-  // with its own heading:
-  //  - On the TV (where = 'tv'): Kodi centrally. The server sends the play command through the web connection of Kodi (Settings,
-  //    Connections, Kodi)
-  //    to the Kodi that is set up there. It plays on that Kodi, with your watch position, and it goes through your server at home.
-  //  - On this device (where = 'here'): the video opens in a player on the device itself, such as Kodi or VLC on this phone or TV.
-  //  - Both next to each other (where = 'both'): a Kodi, and VLC on the device itself. For IPTV VLC comes first (where = 'vlc').
-  function playGroup(where, kodiId, ...buttons) {
+  // Where it plays is what counts, so every way to play stands under one of two headings, each with its own colour and picture:
+  //  - here: on the device you are holding or looking at (a phone, or the TV itself), in VLC, Kodi or another player.
+  //  - away: on a TV that you are not using now. The server sends the play command through the web connection of the Kodi there (Settings,
+  //    Kodi and TV). A Kodi on this TV itself is "here", although it is started in the same way.
+  function playGroup(where, ...buttons) {
     const list = buttons.flat().filter(Boolean);
     if (!list.length) return null;
-    const caption = where === 'vlc' ? (kodiOnThisTv(kodiId) ? t('On this TV, in VLC or Kodi') : t('In VLC on this device, or on a Kodi'))
-      : where === 'both'
-      ? (kodiOnThisTv(kodiId) ? t('On this TV, in Kodi or VLC') : manyKodis() ? t('On a Kodi, or in VLC on this device') : t('On the TV with Kodi, or in VLC on this device'))
-      : where === 'tv'
-      ? (kodiOnThisTv(kodiId) ? t('On this TV (Kodi via the web connection)')
-        : manyKodis() ? (kodiId ? t('On {name} (Kodi, via the web connection)', { name: kodiLabel(kodiId) }) : t('On a Kodi (via the web connection)'))
-          : t('On the TV (Kodi central, via the web connection)'))
-      : t('On this device (in Kodi, VLC or another player)');
-    return h('div', { class: `kgroup ${where === 'both' || where === 'vlc' ? 'tv' : where}`, role: 'group', 'aria-label': caption },
-      h('span', { class: 'kgl' }, caption),
+    const here = where === 'here';
+    const caption = isTvMode() ? (here ? t('On this TV') : t('On another TV')) : here ? t('On this device') : t('On the TV');
+    return h('div', { class: `kgroup ${here ? 'here' : 'away'}`, role: 'group', 'aria-label': caption },
+      h('span', { class: 'kgl' }, icon(here && !isTvMode() ? 'phone' : 'tv', 15), caption),
       h('div', { class: 'kgb' }, list));
   }
 
@@ -5597,7 +5620,7 @@
     const logo = playerLogo('Kodi');
     const play = h('button', { class: `svc svcbtn has${bare(logo)}`, type: 'button', title: here ? t('Play on Kodi on this TV, via the web connection') : multi ? t('Play on {name}, via the web connection of that Kodi', { name }) : t('Play on the TV, in the Kodi that is set up centrally (via the web connection)') },
       logo,
-      h('span', {}, k.error ? t('Start Kodi and play') : multi ? t('Play on {name}', { name }) : t('Play on the TV')),
+      h('span', {}, k.error ? t('Start Kodi and play') : here ? t('Play in Kodi') : multi ? t('Play on {name}', { name }) : t('Play on the TV')),
       !k.error && k.resumes && k.position_ms > 0 ? h('small', {}, t('resume at {v1}', { v1: hms(k.position_ms) })) : null);
     play.addEventListener('click', async () => {
       play.disabled = true;
@@ -5624,7 +5647,7 @@
     const app = onPhone && (!multi || kodiHere() === id)
       ? h('button', { class: 'btn', type: 'button', title: t('Opens the Kodi app on this device itself (it has its own library)'), onclick: () => { try { APP.open(JSON.stringify(spec)); } catch { /* nothing to open */ } } }, t('Open Kodi here'))
       : null;
-    return sourceRow(name, k.error ? t('Kodi is not running. {app} starts it for you.') : hint, playGroup('tv', id, play), k.error ? null : playGroup('here', id, app));
+    return sourceRow(name, k.error ? t('Kodi is not running. {app} starts it for you.') : hint, here ? playGroup('here', play, k.error ? null : app) : [playGroup('here', k.error ? null : app), playGroup('away', play)]);
   }
 
   // IPTV: the title is at your provider. Playing goes through the app, so that your provider's login stays on the server.
@@ -5694,13 +5717,14 @@
         // The browser may refuse a new tab after the waiting: then it opens in this one.
         askThen(() => { if (a.target !== '_blank' || !window.open(a.href, '_blank')) location.href = a.href; });
       };
-      const buttons = [];
+      const here = [];
+      const away = [];
       // One button per Kodi (with one Kodi it is just "Play on the TV").
       for (const kd of p.kodis || []) {
         const multi = manyKodis();
         const logo = playerLogo('Kodi');
         const play = h('button', { class: `svc svcbtn has${bare(logo)}`, type: 'button', title: kodiOnThisTv(kd.id) ? t('Play on Kodi on this TV, via the web connection') : multi ? t('Play on {name}, via the web connection of that Kodi', { name: kd.name }) : t('Play on the TV, in the Kodi that is set up centrally (via the web connection)') },
-          logo, h('span', {}, multi ? t('Play on {name}', { name: kd.name }) : t('Play on the TV')));
+          logo, h('span', {}, kodiOnThisTv(kd.id) ? t('Play in Kodi') : multi ? t('Play on {name}', { name: kd.name }) : t('Play on the TV')));
         play.addEventListener('click', async () => {
           play.disabled = true;
           try {
@@ -5714,9 +5738,8 @@
             play.disabled = false;
           }
         });
-        buttons.push(play);
+        (kodiOnThisTv(kd.id) ? here : away).push(play);
       }
-      const here = [];
       if (APP) here.push(h('button', { class: 'btn', type: 'button', title: t('Choose a player on this device (Kodi, VLC, ...); the stream comes from {app}'), onclick: async () => {
         if (!dataOk(t('the stream'))) return;
         if (it.guarded) return askThen(() => openNative({ video_url: absolute, chooser_title: t('Play with') }, ''));
@@ -5725,15 +5748,13 @@
         // On the TV Kodi can be chosen from the list: then too we pay attention to Stop (see playOnKodi).
         const mine = kodiHere();
         if (res === 'ok' && mine && kodiOnThisTv(mine)) api('/api/kodi/watch', { kodi: mine }).catch(() => {});
-      } }, t('Play on this device')));
+      } }, t('Choose a player…')));
       else here.push(h('a', { class: 'btn', href: absolute, target: '_blank', rel: 'noopener noreferrer', onclick: linkClick, title: t('Open the stream on this device or in a player you have there') }, t('Open stream here')));
       // VLC tells the app where it stopped, so afterwards nothing needs to be asked. It also starts where you left off.
-      // With a Kodi it is next to "Play on the TV": those are the two that start at once, without choosing a player first.
-      const beside = vlcOk() && buttons.length > 0;
       if (vlcOk()) {
-        const logo = beside ? playerLogo('VLC') : null;
-        (beside ? buttons : here)[o.vlcFirst ? 'unshift' : 'push'](h('button', {
-          class: logo ? `svc svcbtn${o.vlcFirst ? ' has' : ''}${bare(logo)}` : 'btn', type: 'button', title: t('Play in VLC on this device. {app} then knows where you stopped.'),
+        const logo = playerLogo('VLC');
+        here[o.vlcFirst ? 'unshift' : 'push'](h('button', {
+          class: `svc svcbtn has${bare(logo)}`, type: 'button', title: t('Play in VLC on this device. {app} then knows where you stopped.'),
           onclick: () => playInVlc(x, absolute, watchBody, p.resume_ms, o.watch, it.guarded),
         }, logo, h('span', {}, t('Play in VLC'))));
       }
@@ -5742,7 +5763,7 @@
         const links = window.Players.links(absolute).map((p) => h('a', { class: 'btn', href: p.href, onclick: linkClick, title: t('Opens the stream in {name}. You need that app on your iPhone or iPad.', { name: p.name }) }, t('Open in {name}', { name: p.name })));
         here[o.vlcFirst ? 'unshift' : 'push'](...links);
       }
-      return sourceRow(o.name, hint, playGroup(!beside ? 'tv' : o.vlcFirst ? 'vlc' : 'both', manyKodis() ? null : (p.kodis || [])[0]?.id, ...buttons), playGroup('here', null, ...here));
+      return sourceRow(o.name, hint, playGroup('here', here), playGroup('away', away));
     });
   }
 
@@ -5986,8 +6007,10 @@
     const found = [...(p.flatrate || []), ...(p.free || []), ...(p.ads || []),
       ...((T.extras?.streaming || []).find((r) => r.region === home)?.items || []).filter((i) => i.kinds.some((k) => ['flatrate', 'free', 'ads'].includes(k)))];
     const out = [];
-    // "Netflix Standard with Ads" is Netflix as well: the shortest name stays.
-    for (const s of found.sort((a, b) => a.name.length - b.name.length)) if (!out.some((o) => s.name.toLowerCase().startsWith(o.name.toLowerCase()))) out.push(s);
+    // "Netflix Standard with Ads" is Netflix as well: the shortest name stays. A channel inside another service ("Sky Showtime Amazon Channel")
+    // is only worth telling when the service itself is not there.
+    const plain = (n) => n.toLowerCase().replace(/ (amazon|apple tv) channel$/, '').replace(/[^a-z0-9]/g, '');
+    for (const s of found.sort((a, b) => a.name.length - b.name.length)) if (!out.some((o) => plain(s.name) === plain(o.name)) && !out.some((o) => s.name.toLowerCase().startsWith(o.name.toLowerCase()))) out.push(s);
     return found.filter((s) => out.includes(s)).slice(0, 5);
   }
 
@@ -6363,11 +6386,12 @@
       return;
     }
     // In the panel first the first real choice (a source to play), and only then "Close". If more sources are still coming in (Watch loads
-    // per source), we wait for the first real source instead of for a streaming service.
+    // per source), we wait for the first one.
     const filling = !!T.src?.data?.pending?.size;
     // Not something in a collapsed part (that cannot get the focus), and "All options" only when there is no service to choose.
     const pick = (sel) => Array.from(dr.querySelectorAll(sel)).find((el) => !el.closest('details:not([open])')) || null;
-    const panel = pick('.wpanel .wrow button:not([disabled]), .wpanel .wrow a[href]')
+    // From top to bottom: the streaming services of your own country come first, then what is at home, then IPTV.
+    const panel = pick('.wpanel .region:not(.fold) .svc:is(button, a), .wpanel .wrow button:not([disabled]), .wpanel .wrow a[href]')
       || (filling ? null : pick('.wpanel button.svc, .wpanel a.svc')
       || pick('.wpanel input:not([disabled]), .wpanel select, .wpanel textarea')
       || pick('.wpanel button:not(.small):not([disabled]), .wpanel a[href]')
@@ -6436,21 +6460,23 @@
 
     // Where it is, in the order in which Watch offers it: the streaming services of your own country, your own servers, IPTV.
     const pills = servicesHere(d).map((s) => h('span', { class: 'pill serv' }, serviceLogo(s), t('On {name}', { name: s.name })));
-    if (st.in_kodi) pills.push(h('span', { class: 'pill kodi' }, t('In Kodi')));
-    if (st.in_jellyfin) pills.push(h('span', { class: 'pill jf' }, t('In Jellyfin')));
-    if (st.in_plex) pills.push(h('span', { class: 'pill plex' }, t('In Plex')));
-    if (st.in_files) pills.push(h('span', { class: 'pill files' }, t('On your file server')));
-    if (d.in_iptv) pills.push(h('span', { class: 'pill iptv' }, t('In IPTV')));
+    // Each with its own logo; what has none (your file server, IPTV, watched) gets a small picture of the same size.
+    const pill = (kind, logo, text) => pills.push(h('span', { class: `pill serv ${kind}` }, typeof logo === 'string' ? h('span', { class: 'svcph', 'aria-hidden': 'true' }, icon(logo, 12)) : logo, text));
+    if (st.in_kodi) pill('kodi', playerLogo('Kodi'), t('In Kodi'));
+    if (st.in_jellyfin) pill('jf', playerLogo('Jellyfin'), t('In Jellyfin'));
+    if (st.in_plex) pill('plex', playerLogo('Plex'), t('In Plex'));
+    if (st.in_files) pill('files', 'folder', t('On your file server'));
+    if (d.in_iptv) pill('iptv', 'tv', t('In IPTV'));
     if (st.arr) {
       const got = st.arr.has_file || st.arr.file_count > 0;
-      pills.push(h('span', { class: `pill ${got ? 'arr' : 'wanted'}` }, got ? t('In {name}', { name: arrName }) : t('Requested in {name}', { name: arrName })));
+      pill(got ? 'arr' : 'wanted', playerLogo(arrName), got ? t('In {name}', { name: arrName }) : t('Requested in {name}', { name: arrName }));
     }
     if (!pills.length) pills.push(h('span', { class: 'note' }, t('Not in your library yet')));
 
     const seen = st.status === 'seen';
     const partial = isTv && !seen && st.watched_count > 0;
-    if (seen) pills.push(h('span', { class: 'pill seen' }, isTv ? t('All watched') : t('Watched')));
-    else if (partial) pills.push(h('span', { class: 'pill seen' }, t('Watched: {done} of {total}', { done: st.watched_count, total: st.total_episodes ?? '?' })));
+    if (seen) pill('seen', 'check', isTv ? t('All watched') : t('Watched'));
+    else if (partial) pill('seen', 'eye', t('Watched: {done} of {total}', { done: st.watched_count, total: st.total_episodes ?? '?' }));
     const watchTitle = isTv ? (seen ? t('Mark all as unwatched') : t('Mark all as watched')) : (seen ? t('Mark as unwatched') : t('Mark as watched'));
     const rs = st.resume;
     const resumeHint = rs ? (isTv && rs.season ? `${epCode(rs.season, rs.episode)} · ${hms(rs.position_ms)}` : hms(rs.position_ms)) : null;
@@ -6470,9 +6496,11 @@
 
     // What you do less often is behind More: the trailer, a recap (only for a series of which you watched something), requesting, and so on.
     const rest = [
+      isTv && d.seasons?.length > 0 && { label: t('Episodes'), icon: 'list', note: tn(d.seasons.length, '{n} season', '{n} seasons'), run: () => goToEpisodes(d) },
       d.trailer && { label: 'Trailer', icon: 'play', run: () => togglePanel('trailer') },
       isTv && st.watched_count > 0 && { label: 'Recap', icon: 'rewind', note: t('What happened in the episodes you watched'), run: openRecap },
       arrOn && !st.arr && { label: t('Request in {name}', { name: arrName }), icon: 'plus', disabled: T.busy, run: () => act(() => api('/api/add', { type: d.type, tmdb_id: d.tmdb_id })) },
+      rs && { label: t('Clear resume point'), icon: 'rewind', note: resumeHint, disabled: T.busy, run: () => clearResume(d) },
       d.shared_lists?.length > 0 && { label: t('Watched together'), icon: 'eye', run: () => togglePanel('together') },
       (st.dismissed || (!st.watchlist && st.status === 'unseen')) && {
         label: st.dismissed ? t('Put this title back in Discover') : t('Not interested'), icon: st.dismissed ? 'plus' : 'close', note: st.dismissed ? null : t('Hide this title from Discover'), disabled: T.busy,
@@ -6753,7 +6781,7 @@
   }
 
   // A window with one number to enter (minutes). Gives the number, or null for Skip, Escape or an empty field.
-  function askMinutes({ title, text, label, placeholder, value, note, ok, skip }) {
+  function askMinutes({ title, text, label, value, note, ok, skip }) {
     return new Promise((resolve) => {
       if ($('#dlg')) return resolve(null);
       const opener = document.activeElement;
@@ -6772,7 +6800,7 @@
         resolve(answer);
       }
       const err = h('p', { class: 'formerr', role: 'alert' });
-      const input = h('input', { class: 'field', id: 'dlgn', type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: placeholder || '', 'aria-label': label, value: value ? String(value) : '' });
+      const input = h('input', { class: 'field', id: 'dlgn', type: 'text', inputmode: 'numeric', autocomplete: 'off', 'aria-label': label, value: value ? String(value) : '' });
       const submit = () => {
         const v = input.value.trim();
         if (!v) return close(null);
@@ -6802,8 +6830,8 @@
       document.body.append(wrap);
       $('#shell').inert = true;
       document.addEventListener('keydown', onKey, true);
-      input.focus({ preventScroll: true });
-      if (value) input.select();
+      // A time that is known only has to be confirmed.
+      (value ? wrap.querySelector('.btn.primary') : input).focus({ preventScroll: true });
     });
   }
 
@@ -6917,10 +6945,13 @@
   async function askWatched(it) {
     let aside = false;
     const body = { type: it.type, tmdb_id: it.tmdb_id, ...(it.season ? { season: it.season, episode: it.episode } : {}) };
+    // A player on a TV does not say where it stopped, but it can be seen from the stream. That is kept at once, so that it is not lost if
+    // nobody answers. (If it is on Watched already, the server refuses: then there is nothing to keep.)
+    const kept = it.id && it.estimate ? await api('/api/progress', { ...body, position_seconds: it.estimate * 60 }).then(() => true, () => false) : false;
     try {
       const done = await askYesNo({
         title: t('Finished watching?'),
-        text: it.label,
+        text: kept ? t('{label}. Stopped around minute {n}, that is saved.', { label: it.label, n: it.estimate }) : it.label,
         yes: t('Yes, finished'),
         no: t('No'),
         later: true,
@@ -6928,22 +6959,10 @@
       if (done === true) {
         await api('/api/watched', { ...body, watched: true });
         toast(t('{label} is marked as watched', { label: it.label }));
+      } else if (done === false && kept) {
+        toast(t('Saved: {label} stopped at minute {n}', { label: it.label, n: it.estimate }), null, { label: t('Change'), run: () => changeMinutes(it, body) });
       } else if (done === false) {
-        const min = await askMinutes({
-          title: t('How far did you get?'),
-          text: it.label,
-          label: t('Minutes watched'),
-          placeholder: it.minutes ? String(it.minutes) : '',
-          // A guess from how much of the video the player was sent. It can be a few minutes off, so it is only filled in, not saved.
-          value: it.estimate || null,
-          note: it.estimate ? t('Estimated from how much of the video was played. Change it if it is not right.') : '',
-          ok: t('Save'),
-          skip: t('Skip'),
-        });
-        if (min) {
-          await api('/api/progress', { ...body, position_seconds: min * 60 });
-          toast(t('Saved: {label} stopped at minute {n}', { label: it.label, n: min }));
-        }
+        await changeMinutes(it, body);
       }
       aside = done === null;
       if (done !== null) refreshCounts?.();
@@ -6952,6 +6971,25 @@
     } finally {
       // Put aside (perhaps it is only paused): it comes back after it has been played further.
       if (it.id) await api('/api/iptv/watch/done', { id: it.id, ...(aside ? { later: true } : {}) }).catch(() => {});
+    }
+  }
+  async function changeMinutes(it, body) {
+    try {
+      const min = await askMinutes({
+        title: t('How far did you get?'),
+        text: it.label,
+        label: t('Minutes watched'),
+        // A guess: from how much of the video the player was sent, or otherwise from how long you were away.
+        value: it.estimate || it.minutes || null,
+        note: it.estimate ? t('Estimated from how much of the video was played. Change it if it is not right.') : it.minutes ? t('That is how long you were away. Change it if it is not right.') : '',
+        ok: t('Save'),
+        skip: t('Skip'),
+      });
+      if (!min) return;
+      await api('/api/progress', { ...body, position_seconds: min * 60 });
+      toast(t('Saved: {label} stopped at minute {n}', { label: it.label, n: min }));
+    } catch (e) {
+      toast(e.message, 'error');
     }
   }
   document.addEventListener('visibilitychange', () => {
@@ -6973,7 +7011,7 @@
   // opened such an app from the Watch list and, later, came back. So it notes what you opened and, once you have been away for a few
   // minutes, asks the same thing: finished watching? (Kept in this browser or app, so it survives the app being closed in between.)
   const AWAY_KEY = `${i18n.slug}.away`;
-  const AWAY = { hiddenAt: null, timer: null };
+  const AWAY = { hiddenAt: null, timer: null, boot: Date.now() };
   const AWAY_MIN = 3 * 60e3; // away for less than this: you probably did not watch anything
   const AWAY_MAX = 12 * 3600e3;
   // The NPO Start app on a TV first asks which profile is watching, and then forgets which title it was opened for: you end up on its front
@@ -7030,7 +7068,7 @@
     store.del(AWAY_KEY); // once
     IW.busy = true;
     try {
-      await askWatched({ type: note.type, tmdb_id: note.tmdb_id, season: note.season || null, episode: note.episode || null, label: note.label, minutes: AWAY.hiddenAt ? Math.round(away / 60e3) : 0 });
+      await askWatched({ type: note.type, tmdb_id: note.tmdb_id, season: note.season || null, episode: note.episode || null, label: note.label, minutes: AWAY.hiddenAt || note.at > AWAY.boot ? Math.round(away / 60e3) : 0 }); // after a new start it is not known when you stopped
     } finally {
       IW.busy = false;
     }

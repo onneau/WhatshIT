@@ -7,11 +7,15 @@ import { safeRequest } from './safe-net.js';
 
 // Logos for the Dutch streaming services that you can search yourself (searchAt in sources.js). The app contains no logos itself. TMDB has
 // one for most of them; what TMDB does not know (KIJK) comes from the website of the service itself: the icon it gives a phone for the home
-// screen. That is fetched once by this server and kept in the data folder, so that no browser has to go there. The logos of Kodi and VLC come
-// from their websites in the same way.
+// screen. That is fetched once by this server and kept in the data folder, so that no browser has to go there. The logos of the
+// players and of your own servers come from their websites in the same way.
 
-// The players that have a button of their own when you watch something.
-const PLAYERS = [{ name: 'Kodi', home: 'https://kodi.tv/' }, { name: 'VLC', home: 'https://www.videolan.org/vlc/' }];
+// The players that have a button of their own when you watch something, and the servers a title can be on. needs = only when that is connected.
+const PLAYERS = [
+  { name: 'Kodi', home: 'https://kodi.tv/' }, { name: 'VLC', home: 'https://www.videolan.org/vlc/' },
+  { name: 'Plex', home: 'https://www.plex.tv/', needs: 'plex' }, { name: 'Jellyfin', home: 'https://jellyfin.org/', needs: 'jellyfin' },
+  { name: 'Sonarr', home: 'https://sonarr.tv/', needs: 'sonarr' }, { name: 'Radarr', home: 'https://radarr.video/', needs: 'radarr' },
+];
 
 const DAY = 24 * 3600e3;
 const MAX = 300 * 1024;
@@ -94,7 +98,7 @@ export function createServiceLogos({ tmdb, dir, enabled, get = safeRequest, off 
 
   async function load() {
     let missing = false;
-    for (const s of PLAYERS) if (!await own(s)) missing = true;
+    for (const s of PLAYERS) if ((!s.needs || enabled[s.needs]) && !await own(s)) missing = true;
     const lists = await Promise.all(['movie', 'tv'].map((kind) => tmdb.providerLogos(kind, 'NL').catch(() => [])));
     const all = lists.flat();
     for (const s of services) {
@@ -124,7 +128,7 @@ export function createServiceLogos({ tmdb, dir, enabled, get = safeRequest, off 
       const s = services.find((x) => x.re.test(name));
       return (s && known.get(s)) || {};
     },
-    // { kodi, vlc }: the address of their logo in this app, or null.
+    // { kodi, vlc, plex, ... }: the address of their logo in this app, or null.
     players() {
       warm();
       return Object.fromEntries(PLAYERS.map((s) => [slugOf(s), known.get(s)?.logo_url || null]));

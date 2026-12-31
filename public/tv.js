@@ -180,6 +180,29 @@
     el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: smooth && !hurry ? 'smooth' : 'auto' });
   }
 
+  // The page can be drawn again while you are away (watching in Kodi, answering a question), and then the part that had the focus is gone.
+  // The next arrow should go on from there, not from the top. That is why we remember where on the screen the focus was.
+  let spot = null; // { root, x, y }
+  const rootName = (el) => (el.closest('#drawer') ? 'drawer' : el.closest('#qmenu, #dlg') ? null : 'page');
+  function noteSpot(el) {
+    if (!el || el === document.body || !el.isConnected || !el.getBoundingClientRect) return;
+    const root = rootName(el);
+    const r = el.getBoundingClientRect();
+    if (root && (r.width || r.height)) spot = { root, x: r.left, y: r.top };
+  }
+  // A moment later the smooth movement is over and the place is right.
+  document.addEventListener('focusin', (e) => { setTimeout(() => { if (document.activeElement === e.target) noteSpot(e.target); }, 450); }, true);
+  function nearSpot(root, list) {
+    const name = root === document.body ? 'page' : root.id;
+    const seen = list.map((el) => ({ el, r: el.getBoundingClientRect() })).filter(({ r }) => r.bottom > 0 && r.top < window.innerHeight);
+    if (spot?.root === name) {
+      const far = ({ r }) => Math.abs(r.top - spot.y) * 2 + Math.abs(r.left - spot.x);
+      return seen.sort((a, b) => far(a) - far(b))[0]?.el || null;
+    }
+    // Never been here, but the panel is not at the top: start with what you see.
+    return name === 'drawer' && root.scrollTop > 50 ? seen[0]?.el || null : null;
+  }
+
   // Where the focus goes first, if nothing has focus yet: in the detail panel the close button, otherwise the first card that is in view,
   // and otherwise the current tab.
   function firstTarget(root, list) {
@@ -232,17 +255,24 @@
         tie = Math.abs(qx - cx);
       }
       // Preferably straight ahead rather than diagonal: what lies beside the line counts three times as heavily.
-      scored.push({ el, score: gap + off * 3 + tie * 0.05 });
+      scored.push({ el, off, score: gap + off * 3 + tie * 0.05 });
     }
     scored.sort((a, b) => a.score - b.score);
+    // Left and right stay on the same row, also if something above or below is closer by (a poster just under the Filter button). Only in the
+    // detail panel, where up and down pass by what is on the right alone (nextRow), they can also go diagonally if the row has nothing more.
+    if (dir === 'left' || dir === 'right') {
+      const row = scored.filter((x) => x.off === 0);
+      const hit = row.slice(0, 12).find((x) => usable(x.el));
+      if (hit || scope() === document.body) return hit?.el || null;
+    }
     for (let i = 0; i < scored.length && i < 12; i++) if (usable(scored[i].el)) return scored[i].el;
     return null;
   }
 
-  // Up and down in the detail panel: always the next row, and in it the part that is closest to your column. The column only changes when you
-  // go left or right yourself; until then it is the left side. "Nearest" alone made the focus swing from left to right on the way down,
-  // because a wide button, a row of posters and a row of small buttons each have their middle somewhere else, and it skipped short rows.
-  let column = null; // { el, x }: where the focus is now, and the column you are in
+  // Up and down in the detail panel: always the next row, and there the part on the left. "Nearest" made the focus swing from left to right on
+  // the way down, because a wide button, a row of actors and a row of small buttons each have their middle somewhere else. A row with only
+  // something on the right (All options, Close) is passed by: right goes there. Within one block of several rows (episodes) you stay in
+  // your own column.
   function nextRow(list, cur, dir) {
     const r = cur.getBoundingClientRect();
     const down2 = dir === 'down';
@@ -256,17 +286,20 @@
       if (down2 ? q.top + q.height / 2 <= r.top + r.height / 2 : q.top + q.height / 2 >= r.top + r.height / 2) continue;
       rows.push({ el, q });
     }
+    const edge = $('#drawer').getBoundingClientRect();
+    const middle = edge.left + edge.width * 0.45;
     rows.sort((a, b) => (down2 ? a.q.top - b.q.top : b.q.bottom - a.q.bottom));
-    const first = rows.find((x) => usable(x.el));
+    // What slides sideways is judged by the row, not by where its first part is now.
+    const start = (el, q) => el.closest('.castrow, .chips')?.getBoundingClientRect().left ?? q.left;
+    const first = rows.find((x) => start(x.el, x.q) < middle && usable(x.el));
     if (!first) return null;
-    const x = column?.el === cur ? column.x : -Infinity;
-    const off = ({ q }) => (x === -Infinity ? q.left : Math.max(0, q.left - x, x - q.right));
+    const x = r.left + r.width / 2;
+    const off = ({ el, q }) => (el.parentElement === cur.parentElement ? Math.max(0, q.left - x, x - q.right) : q.left);
     // A row that slides sideways (actors, posters) starts with what is in view.
     const box = (el) => el.closest('.castrow, .chips')?.getBoundingClientRect();
     const seen = ({ el, q }) => { const b = box(el); return !b || (q.left + q.width / 2 >= b.left && q.left + q.width / 2 <= b.right); };
     const mine = rows.filter(({ el, q }) => el === first.el || (Math.min(first.q.bottom, q.bottom) - Math.max(first.q.top, q.top) > Math.min(first.q.height, q.height) / 2 && usable(el)));
     const pick = (mine.some(seen) ? mine.filter(seen) : mine).sort((a, b) => off(a) - off(b) || a.q.left - b.q.left)[0];
-    column = { el: pick.el, x };
     return pick.el;
   }
 
@@ -276,10 +309,11 @@
     // If the focus is already on something usable, we only look at the candidates in that direction and check at most a few thoroughly.
     // Going through everything with getComputedStyle took noticeable time on a TV, certainly with an arrow key held down.
     const known = cur && cur !== document.body && root.contains(cur) && cur.matches(SELECTOR) && usable(cur);
-    if (!known) {
+    if (known) noteSpot(cur);
+    else {
       const list = Array.from(root.querySelectorAll(SELECTOR)).filter(usable);
       if (!list.length) return false;
-      focusOn(firstTarget(root, list));
+      focusOn(nearSpot(root, list) || firstTarget(root, list));
       return true;
     }
     const near = root === document.body && cur.closest('.grid > *') ? inGrid(cur, dir) : null;
@@ -306,13 +340,9 @@
         const q = target.getBoundingClientRect();
         const far = dir === 'down' ? q.top - root.clientHeight : -q.bottom;
         if (far > root.clientHeight * 0.4) {
-          column = { el: cur, x: column.x };
           root.scrollBy({ top: (dir === 'down' ? 1 : -1) * Math.round(root.clientHeight * 0.6), behavior: smooth && !hurry ? 'smooth' : 'auto' });
           return true;
         }
-      } else if (target) {
-        const q = target.getBoundingClientRect();
-        column = { el: target, x: q.left + q.width / 2 };
       }
     } else {
       const zone = zoneOf(cur);
@@ -408,6 +438,14 @@
       const field = cur;
       setTimeout(() => { if (document.activeElement === field && field.dataset.kb === '1') keyboard('showKeyboard'); }, 120);
       setTimeout(() => { if (document.activeElement === field && field.dataset.kb === '1') keyboard('showKeyboard'); }, 500);
+      return;
+    }
+    // A button works when OK is released. If it opened another app when pressed, the release would end up in that app: YouTube then chose its
+    // first profile by itself, and VLC could pause.
+    if (cur.tagName === 'BUTTON' || cur.tagName === 'A') {
+      e.preventDefault();
+      cancelHold();
+      hold = { el: cur, fired: false, timer: 0 };
       return;
     }
     // Checkboxes respond by themselves only to the space bar, and own parts with tabindex do not respond to OK.

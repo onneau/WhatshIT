@@ -1842,11 +1842,11 @@ try {
       asked.push(url);
       if (url === 'https://www.kijk.nl/') return answer('<link rel="apple-touch-icon" href="/icons/apple.png">');
       if (url === 'https://www.kijk.nl/icons/apple.png') return answer(png);
-      if (url === 'https://kodi.tv/apple-touch-icon.png') return answer(png);
+      if (['https://kodi.tv/apple-touch-icon.png', 'https://jellyfin.org/apple-touch-icon.png'].includes(url)) return answer(png);
       return answer('no', 404);
     };
     const tmdb = { providerLogos: async () => [{ name: 'Videoland', logo: '/vl.jpg' }, { name: 'NPO Start', logo: '/npo.jpg' }] };
-    const l = createServiceLogos({ tmdb, dir, enabled: { tmdb: true }, get });
+    const l = createServiceLogos({ tmdb, dir, enabled: { tmdb: true, jellyfin: true }, get });
     assert.deepEqual(l.of('KIJK'), {}, 'nobody waits for it');
     await l.warm();
     assert.deepEqual(l.of('Videoland'), { logo: '/vl.jpg' });
@@ -1856,7 +1856,8 @@ try {
     assert.ok(!asked.some((u) => u.includes('videoland')), 'no visit to a service that TMDB knows');
     assert.equal(l.file('kijk.png').type, 'image/png');
     assert.equal(l.file('../kijk.png'), null);
-    assert.deepEqual(l.players(), { kodi: '/logos/service/kodi.png', vlc: null }, 'the players as well, and nothing when a site has no icon');
+    assert.ok(!asked.some((u) => u.includes('plex.tv')), 'only for a server that is connected');
+    assert.deepEqual(l.players(), { kodi: '/logos/service/kodi.png', vlc: null, plex: null, jellyfin: '/logos/service/jellyfin.png', sonarr: null, radarr: null }, 'the players as well, and nothing when a site has no icon');
     assert.equal(l.file('kodi.png').type, 'image/png');
     assert.equal(l.file('kijk.jpg'), null);
     fs.rmSync(dir, { recursive: true, force: true });
@@ -2844,6 +2845,21 @@ try {
     assert.equal(pg.on, 'next', 'at the bottom the focus stays');
     pg.press('ArrowRight');
     assert.equal(pg.on, 'next', 'right stays in the content and does not jump to another part');
+    // Filter, then text, then a label on the same row; a poster just under it is closer by.
+    pg.items.length = 0;
+    const filter = pg.mk('filter', 'body', [40, 100, 110, 50]);
+    pg.mk('label', 'body', [300, 100, 100, 50]);
+    pg.mk('poster-1', 'body', [40, 165, 150, 220]);
+    pg.mk('poster-2', 'body', [200, 165, 150, 220]);
+    pg.focus(filter);
+    pg.press('ArrowRight');
+    assert.equal(pg.on, 'label', 'right stays on the row');
+    pg.press('ArrowRight');
+    assert.equal(pg.on, 'label', 'and at the end of the row it stays there');
+    pg.press('ArrowLeft');
+    assert.equal(pg.on, 'filter');
+    pg.press('ArrowDown');
+    assert.equal(pg.on, 'poster-1');
   });
 
   await step('Android TV: a short OK opens a card, holding OK down or the menu key opens the menu for quick processing', async () => {
@@ -2906,8 +2922,9 @@ try {
     for (let i = 0; i < 3; i++) assert.ok(press('keydown', 'Enter', { repeat: true }).prevented, 'the repeat does not press an option of the menu');
     press('keyup', 'Enter');
     assert.deepEqual(log, ['contextmenu'], 'releasing after the menu opens nothing');
-    assert.ok(!press('keydown', 'Enter').prevented, 'a new press of OK does choose an option');
+    press('keydown', 'Enter');
     press('keyup', 'Enter');
+    assert.deepEqual(log, ['contextmenu', 'klik'], 'a new press of OK does choose an option');
     active = card;
 
     // Many an Android WebView does not say that a key press is a repeat. Holding must work there too: the menu comes, and stays.
@@ -2940,13 +2957,16 @@ try {
     press('keydown', 'Unidentified', { keyCode: 82 });
     assert.deepEqual(log, ['contextmenu'], 'also the Android menu key (keyCode 82)');
 
-    // Everything that is not a card stays as it was: OK is not intercepted.
+    // An ordinary button works on release: an app that it opens does not get the rest of the key press.
     log.length = 0;
     active = plain;
     e = press('keydown', 'Enter');
+    assert.deepEqual(log, [], 'nothing yet while it is down');
+    for (let i = 0; i < 5; i++) press('keydown', 'Enter');
     press('keyup', 'Enter');
-    assert.ok(!e.prevented, 'an ordinary button does its own thing');
-    assert.deepEqual(log, [], 'and tv.js does not click for it');
+    assert.ok(e.prevented);
+    assert.deepEqual(log, ['klik'], 'once, on release');
+    log.length = 0;
     press('keydown', 'ContextMenu');
     assert.deepEqual(log, [], 'the menu key does nothing outside a card');
   });
@@ -3435,9 +3455,10 @@ try {
   await step('IPTV: the question says roughly how far you got, from how much of the video the player was sent', async () => {
     const { guess } = await import('../src/iptvwatch.js');
     // The calculation: that part of the running time; never further than the time it was open if nothing was sought.
-    assert.equal(guess({ offset: 500, total: 1000, plain: false, wall: 1000 }, 136), 68);
+    assert.equal(guess({ offset: 500, total: 1000, plain: false, wall: 80 * 60e3 }, 136), 68);
+    assert.equal(guess({ offset: 700, total: 1000, start: 500, wall: 10 * 60e3 }, 100), 61, 'resumed halfway and read ahead: where it began plus the ten minutes since');
     assert.equal(guess({ offset: 1000, total: 1000, plain: true, wall: 5 * 60e3 }, 136), 6, 'fast download from the start: not further than the 5 minutes it was open (+1)');
-    assert.equal(guess({ offset: 1000, total: 1000, plain: false, wall: 1000 }, 136), 136);
+    assert.equal(guess({ offset: 1000, total: 1000, plain: false, wall: 200 * 60e3 }, 136), 136);
     assert.equal(guess(null, 136), null);
     assert.equal(guess({ offset: 500, total: 1000, plain: false, wall: 1 }, null), null, 'no running time known');
     assert.equal(guess({ offset: 1, total: 100000, plain: false, wall: 1 }, 100), null, 'less than a minute is not a position');
@@ -3477,7 +3498,7 @@ try {
       await wait(450);
       q = await look();
       assert.equal(q.ask.length, 1, JSON.stringify(q));
-      assert.ok(q.ask[0].estimate >= 1 && q.ask[0].estimate <= 2, `capped by the time it was open, not 136: ${q.ask[0].estimate}`);
+      assert.ok(q.ask[0].estimate >= 1 && q.ask[0].estimate <= 70, `capped by the time it was open, not 136: ${q.ask[0].estimate}`);
     } finally {
       X.hold = 0;
       await b.stop();

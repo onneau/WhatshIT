@@ -507,7 +507,7 @@ select.who { padding: 0 10px; line-height: normal; cursor: pointer; }
   position: fixed; z-index: 80; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom));
   transform: translateX(-50%); display: grid; gap: 8px; width: min(440px, calc(100vw - 32px)); pointer-events: none;
 }
-.toast { padding: 12px 16px; border-radius: 12px; background: var(--text); color: var(--ink); font: 600 14px/1.35 var(--body); }
+.toast { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 12px; background: var(--text); color: var(--ink); font: 600 14px/1.35 var(--body); }
 .toast.err { background: var(--coral); color: var(--on-coral); }
 
 @media (prefers-reduced-motion: reduce) {
@@ -526,11 +526,14 @@ select.who { padding: 0 10px; line-height: normal; cursor: pointer; }
 .wname { display: grid; gap: 4px; min-width: 0; flex: 1 1 180px; }
 .wname small { color: var(--muted); font-size: 12px; max-width: 46ch; }
 .kbtns { display: flex; flex-wrap: wrap; gap: 10px 20px; }
-/* Two ways to watch, each with its own heading: on the TV (Kodi centrally) and on this device (a player here). */
-.kgroup { display: grid; gap: 5px; align-content: start; min-width: 0; }
-.kgroup + .kgroup { padding-left: 16px; border-left: 1px solid var(--line); }
-.kgl { font-size: 11px; line-height: 1.3; color: var(--muted); max-width: 26ch; }
-.kgroup.tv .kgl { color: var(--mint); }
+/* Where it plays: on this device (green) or on another TV (blue), each in a box of its own. */
+.kgroup { display: grid; gap: 8px; align-content: start; min-width: 0; padding: 10px 12px 12px; border-radius: 12px; border: 1px solid var(--line); border-left: 4px solid var(--mint); background: var(--panel-2); }
+.kgroup.away { border-left-color: var(--sky); }
+.kgl { display: flex; align-items: center; gap: 7px; font: 700 14px/1.2 var(--display); color: var(--mint); }
+.kgroup.away .kgl { color: var(--sky); }
+.kgl .ico { flex: none; }
+.kgroup.away .svcbtn.has { border-color: var(--sky); }
+@media (max-width: 719px) { .kbtns:has(.kgroup) { width: 100%; } .kgroup { width: 100%; } }
 .kgb { display: flex; flex-wrap: wrap; gap: 8px; }
 .kbtns .btn { min-height: 40px; padding: 0 16px; font-size: 13px; text-decoration: none; }
 .wpanel .region h4 .lnk { color: var(--sky); font: 600 13px/1.2 var(--body); background: none; border: 0; padding: 0; text-decoration: underline; }
@@ -563,7 +566,6 @@ a.svc:hover { border-color: var(--mint); }
 .xbtn:hover:not(:disabled) { background: rgba(8, 16, 20, 0.92); opacity: 1; }
 .xbtn:disabled { opacity: 0.5; }
 /* Choosing several titles: a bar at the bottom, a tick on the cards. */
-#selstart { margin-left: auto; }
 #selbar {
   position: fixed; z-index: 45; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   width: min(640px, calc(100vw - 24px)); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px;
@@ -614,7 +616,7 @@ a.svc:hover { border-color: var(--mint); }
 html:not(.tv) .cwrap.hasx .tag.wanted, html:not(.tv) .cwrap.hasx .tag.dim { top: 38px; }
 .tag.dim { background: var(--panel-2); color: var(--muted); font-size: 10px; }
 .toast { pointer-events: auto; }
-.toastbtn { margin-left: 10px; padding: 0; border: 0; background: none; color: inherit; font: 700 14px/1.35 var(--body); text-decoration: underline; }
+.toastbtn { flex: none; white-space: nowrap; margin-left: 6px; padding: 0; border: 0; background: none; color: inherit; font: 700 14px/1.35 var(--body); text-decoration: underline; }
 
 /* ---- description, trailer and recap ---- */
 .about { display: grid; gap: 8px; }
@@ -1138,7 +1140,6 @@ body:has(.guide) #nokey { display: none; }
 .fbar .count { color: var(--muted); font-size: 13px; white-space: nowrap; }
 .fbar .count:empty { display: none; }
 .btn.dots { width: 38px; padding: 0; }
-.fbar #selstart { margin-left: 0; }
 .sheet { padding: 18px 18px calc(18px + env(safe-area-inset-bottom)); }
 .sheet .synchead { margin-bottom: 6px; }
 .sheet .qt { font-size: 19px; }
@@ -1253,3 +1254,24 @@ html.tv .epinfo .btn.play { order: -1; margin: 0 12px 0 0; }
 html.tv .search { position: relative; }
 html.tv .search input::-webkit-search-cancel-button { display: none; }
 html.tv .qclear:not([hidden]) { position: absolute; right: 5px; top: 50%; display: grid; place-items: center; width: 36px; height: 36px; margin-top: -18px; border: 1px solid var(--line); border-radius: 50%; background: var(--panel-2); color: var(--text); }
+/* The border around what has the focus is drawn outside it. A row that slides sideways cuts off what sticks out, so it gets room for that. */
+html.tv .castrow { padding: 8px 8px 12px; margin: -6px -8px 0; scroll-padding: 0 8px; }
+.cm { align-content: start; }
+html.tv .loglist summary:focus { outline-offset: -3px; }
+.toast .ico { flex: none; }
+.toast span:not(.ico) { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.resume .btn span { color: inherit; font-size: inherit; }
+html.tv .qopt { padding-top: 7px; padding-bottom: 7px; }
+/* Until a logo is there (or if a site has none): the letter or picture in the colour it had as a dot. */
+.pill.serv .svcph { display: grid; place-items: center; }
+.pill.serv .svcph .ico { display: grid; color: inherit; }
+.pill.kodi .svcph { background: var(--kodi); color: #fff; }
+.pill.jf .svcph { background: var(--jf); color: var(--ink); }
+.pill.plex .svcph { background: var(--plex); color: var(--ink); }
+.pill.files .svcph { background: var(--soft); color: var(--ink); }
+.pill.iptv .svcph { background: var(--iptv); color: #fff; }
+.pill.arr .svcph { background: var(--arr); color: var(--ink); }
+.pill.wanted .svcph { background: var(--sky); color: var(--ink); }
+.pill.seen .svcph { background: var(--mint); color: var(--ink); }
+.dlgbox .lbl { display: grid; gap: 10px; margin-top: 14px; }
+.dlgbox .lbl .field { width: 100%; }
