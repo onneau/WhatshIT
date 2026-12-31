@@ -121,7 +121,7 @@ function normalizeDetails(d, type, lang = 'nl') {
     total_seasons: isTv ? (d.number_of_seasons ?? null) : null,
     next_air_date: isTv ? d.next_episode_to_air?.air_date || null : null,
     release_date: isTv ? null : d.release_date || null,
-    collection: !isTv && d.belongs_to_collection?.id ? { id: d.belongs_to_collection.id, name: d.belongs_to_collection.name || '' } : null,
+    collection: !isTv && d.belongs_to_collection?.id ? { id: d.belongs_to_collection.id, name: d.belongs_to_collection.name || '', poster: d.belongs_to_collection.poster_path || null } : null,
     networks: isTv ? (d.networks || []).map((n) => n.name).filter(Boolean) : [],
     providers: pickProviders(d),
     trailer: pickTrailer(d, lang),
@@ -148,14 +148,15 @@ export function createTmdb({ cfg, db }) {
   );
   const upsertTitle = db.prepare(`
     INSERT INTO titles(type, tmdb_id, title, original_title, year, overview, poster, backdrop, rating, status,
-                       total_episodes, total_seasons, tvdb_id, imdb_id, runtime, genres, updated_at)
-    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       total_episodes, total_seasons, tvdb_id, imdb_id, runtime, genres, updated_at, collection_id, collection_name, collection_poster)
+    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(type, tmdb_id) DO UPDATE SET
       title = excluded.title, original_title = excluded.original_title, year = excluded.year,
       overview = excluded.overview, poster = excluded.poster, backdrop = excluded.backdrop,
       rating = excluded.rating, status = excluded.status, total_episodes = excluded.total_episodes,
       total_seasons = excluded.total_seasons, tvdb_id = excluded.tvdb_id, imdb_id = excluded.imdb_id,
-      runtime = excluded.runtime, genres = excluded.genres, updated_at = excluded.updated_at`);
+      runtime = excluded.runtime, genres = excluded.genres, updated_at = excluded.updated_at, collection_id = excluded.collection_id,
+      collection_name = excluded.collection_name, collection_poster = excluded.collection_poster`);
 
   const inflight = new Map();
   // The key can be changed in the app, so with every request we look again at whether it is a long (bearer) or a short key.
@@ -390,6 +391,7 @@ export function createTmdb({ cfg, db }) {
       upsertTitle.run(
         type, id, d.title, d.original_title || null, d.year, d.overview || null, d.poster, d.backdrop, d.rating,
         d.status, d.total_episodes, d.total_seasons, d.tvdb_id, d.imdb_id, d.runtime, JSON.stringify(d.genres), Date.now(),
+        d.collection?.id ?? null, d.collection?.name ?? null, d.collection?.poster ?? null,
       );
       storeExtras(db, d); // streaming services and release data for the calendar
       return d;

@@ -564,6 +564,9 @@ function ensureColumns(db) {
   if (!hasColumn(db, 'iptv_sources', 'shared')) db.exec('ALTER TABLE iptv_sources ADD COLUMN shared INTEGER NOT NULL DEFAULT 0');
   if (!hasColumn(db, 'iptv_sources', 'max_streams')) db.exec('ALTER TABLE iptv_sources ADD COLUMN max_streams INTEGER');
   // can_iptv: belongs to the household, so may use its IPTV. iptv_priority: may stop somebody else's stream when nothing is free.
+  // A PIN to switch users on a device that knows you (3.33.0), and how often it was wrong there.
+  if (!hasColumn(db, 'users', 'pin_hash')) db.exec('ALTER TABLE users ADD COLUMN pin_hash TEXT');
+  if (!hasColumn(db, 'tv_profiles', 'fails')) db.exec('ALTER TABLE tv_profiles ADD COLUMN fails INTEGER NOT NULL DEFAULT 0');
   if (!hasColumn(db, 'users', 'can_iptv')) db.exec('ALTER TABLE users ADD COLUMN can_iptv INTEGER NOT NULL DEFAULT 0');
   if (!hasColumn(db, 'users', 'iptv_priority')) {
     db.exec("ALTER TABLE users ADD COLUMN iptv_priority INTEGER NOT NULL DEFAULT 0; UPDATE users SET iptv_priority = 1 WHERE role = 'admin'");
@@ -571,6 +574,11 @@ function ensureColumns(db) {
   if (!hasColumn(db, 'iptv_sources', 'schedule')) db.exec('ALTER TABLE iptv_sources ADD COLUMN schedule TEXT');
   // May open titles on a TV of the house (3.27.0). Off until the administrator allows it.
   if (!hasColumn(db, 'users', 'can_tv')) db.exec('ALTER TABLE users ADD COLUMN can_tv INTEGER NOT NULL DEFAULT 0');
+  // Which film collection a film belongs to (3.33.0), to keep those together on the watchlist. What is on a list now is looked up again.
+  if (!hasColumn(db, 'titles', 'collection_id')) {
+    db.exec('ALTER TABLE titles ADD COLUMN collection_id INTEGER; ALTER TABLE titles ADD COLUMN collection_name TEXT; ALTER TABLE titles ADD COLUMN collection_poster TEXT;');
+    if (hasColumn(db, 'titles', 'refresh_after')) db.exec("UPDATE titles SET refresh_after = 0 WHERE type = 'movie' AND tmdb_id IN (SELECT tmdb_id FROM watchlist WHERE type = 'movie')");
+  }
   if (!hasColumn(db, 'users', 'can_kodi')) db.exec('ALTER TABLE users ADD COLUMN can_kodi INTEGER NOT NULL DEFAULT 1');
   if (!hasColumn(db, 'users', 'can_request')) {
     db.exec('ALTER TABLE users ADD COLUMN can_request INTEGER NOT NULL DEFAULT 0');

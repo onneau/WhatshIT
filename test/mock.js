@@ -327,6 +327,7 @@ export async function startMocks() {
     if (/^\/discover\/(movie|tv)$/.test(p) && url.searchParams.has('with_watch_providers')) {
       state.newestCalls = [...(state.newestCalls || []), `${p}|${url.searchParams.get('with_watch_providers')}|${url.searchParams.get('watch_region')}`];
       if (!url.searchParams.has('page')) return json(res, { results: [], total_results: { 99: 40, 98: 3 }[url.searchParams.get('with_watch_providers')] || state.providerTitles || 0 });
+      if (state.newest) return json(res, { results: state.newest(p.endsWith('movie') ? 'movie' : 'tv', url.searchParams.get('with_watch_providers').split('|'), Number(url.searchParams.get('page'))) });
       if (url.searchParams.get('page') !== '1') return json(res, { results: [] });
       return json(res, { results: p.endsWith('movie') ? [{ ...movieItem(603), release_date: '2026-01-05' }, { ...movieItem(155), release_date: '2026-03-01' }] : [{ ...tvItem(1396), first_air_date: '2026-02-01' }] });
     }
@@ -364,7 +365,7 @@ export async function startMocks() {
       const x = MOVIES[m[1]];
       const out = {
         id: Number(m[1]), title: x.title, original_title: x.title, release_date: x.date, runtime: x.runtime,
-        belongs_to_collection: m[1] === '603' ? { id: 2344, name: 'The Matrix Collection' } : null,
+        belongs_to_collection: ['603', ...(state.sameCollection || [])].includes(m[1]) ? { id: 2344, name: 'The Matrix Collection', poster_path: '/c1.jpg' } : null,
         overview: x.noNl && !en ? '' : `${en ? 'About' : 'Over'} ${x.title}`, poster_path: `/p${m[1]}.jpg`, backdrop_path: `/b${m[1]}.jpg`, vote_average: 8.04,
         genres: [{ id: 1, name: 'Sci-Fi' }], tagline: 'Slogan', status: 'Released',
         external_ids: { imdb_id: x.imdb },

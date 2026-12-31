@@ -103,7 +103,10 @@ const files = createFiles({
 // Afterwards: was it watched to the end? (Only for testing: waiting times in milliseconds.)
 const WATCH_TEST_MS = Number(process.env.IPTV_WATCH_TEST_MS) || 0;
 const iptvWatch = createIptvWatch({
-  iptv: { activity: (src, kind, id, user) => (src === 'files' ? files.activity(src, kind, id) : iptv.activity(src, kind, id, user)) },
+  iptv: {
+    activity: (src, kind, id, user) => (src === 'files' ? files.activity(src, kind, id) : iptv.activity(src, kind, id, user)),
+    closeStream: (src, kind, id, user) => (src === 'files' ? files.closeStream(src, kind, id) : iptv.closeStream(src, kind, id, user)),
+  },
   // Played to the end: it is Watched, no question needed (watch is made a little further on; this runs long after that).
   finish: (userId, it) => watch.set({ userId, type: it.type, id: it.tmdb_id, season: it.season ?? null, episode: it.episode ?? null, watched: true }),
   // Is nothing playing on that Kodi any more? If it does not answer, we do not know.
@@ -257,6 +260,7 @@ route('GET', /^\/api\/config$/, async ({ user }) => ({
   player_logos: serviceLogos.players(),
   has_files: files.any(), // a title of the file server: then the library gets it as a source to filter on
   trusted_header: !!cfg.trustedUserHeader,
+  several_users: users.all().filter((u) => !u.disabled).length > 1, // then your picture opens the list to switch
   tvs: users.pub(user).can_tv ? tvs.list() : [], // the TVs on which this user may open a title
   guide: guideOpen(), // the step-by-step guide after a fresh installation has not been finished or put away yet
 }));
@@ -419,6 +423,7 @@ async function tracked(what, req, fn) {
 route('POST', /^\/api\/login$/, async ({ body, req, setCookie }) => {
   needAccounts();
   const { user, token } = await tracked(t('Log in'), req, () => auth.login(body, req));
+  auth.logout(req); // whoever was logged in here before
   setCookie(auth.cookieFor(token, req));
   return { user: users.pub(user) };
 }, { access: 'public' });
@@ -440,7 +445,10 @@ route('POST', /^\/api\/setup$/, async ({ body, req, setCookie }) => {
   return { user: users.pub(user) };
 }, { access: 'public' });
 
-route('POST', /^\/api\/logout$/, async ({ req, setCookie }) => {
+// forget: this device also no longer offers this person when switching users.
+route('POST', /^\/api\/logout$/, async ({ req, body, setCookie }) => {
+  const user = body?.forget === true && AUTH_MODE === 'accounts' ? identify(req, true) : null;
+  if (user) tvLogin.forgetHere(user, req);
   auth.logout(req);
   setCookie(auth.clearCookie(req));
   return { ok: true };
@@ -456,12 +464,13 @@ route('POST', /^\/api\/tv\/login$/, async ({ body, req, setCookie }) => {
   needAccounts();
   let r;
   try {
-    r = tvLogin.login(body, req);
+    r = await tvLogin.login(body, req);
   } catch (e) {
     log.add('warn', 'login', t('Choosing a profile on a TV failed (from {v1}): {message}', { v1: auth.clientIp(req), message: e.message }));
     throw e;
   }
   const { user, token } = r;
+  auth.logout(req);
   log.add('info', 'login', t('Profile chosen on a TV: {name} (from {v2})', { name: user.name, v2: auth.clientIp(req) }));
   setCookie(auth.cookieFor(token, req));
   return { user: users.pub(user) };
@@ -565,6 +574,12 @@ route('POST', /^\/api\/me\/iptv\/(\d+)\/refresh$/, async ({ user, params }) => i
 route('PUT', /^\/api\/me\/password$/, async ({ user, body, req }) => {
   needAccounts();
   await auth.changePassword(user, body, req);
+  return { ok: true };
+});
+
+route('PUT', /^\/api\/me\/pin$/, async ({ user, body, req }) => {
+  needAccounts();
+  await auth.setPin(user, body, req);
   return { ok: true };
 });
 
@@ -819,8 +834,8 @@ const atHome = (s) => s.in_plex || s.in_jellyfin || s.in_kodi || s.in_files || !
 
 // Discover. Titles this user is "not interested" in are filtered out. kind=dismissed shows exactly those titles.
 const DISCOVER_MAX_PAGES = 200; // this many TMDB pages per list, at most
-const DISCOVER_AT_ONCE = 10; // and this many for one answer: with a big library whole pages can be left out
-const DISCOVER_MIN_SHOWN = 12; // a response tries to give at least this many titles
+const DISCOVER_AT_ONCE = 20; // and this many for one answer: with a big library whole pages can be left out
+const DISCOVER_SHOWN = 30; // this many titles at a time, at every service and in every list
 
 // Handled: the user or the household has already done something with it, so it no longer needs to be discovered.
 const isProcessed = (s) => s.status !== 'unseen' || s.wanted || s.watchlist || s.lists > 0
@@ -832,54 +847,61 @@ const unwantedLang = (user, x) => users.pub(user).hide_langs[x.type].includes(x.
 route('GET', /^\/api\/discover\/services$/, async () => ({ services: await whatsNew.services(), region: REGIONS[0] }));
 route('GET', /^\/api\/discover$/, async ({ query, user }) => {
   if (query.get('kind') === 'dismissed') {
-    const rows = queries.listDismissed(user.id, 60, intParam(query.get('offset'), 0, 1e6));
+    const only = ['movie', 'tv'].includes(query.get('type')) ? query.get('type') : '';
+    const rows = queries.listDismissed(user.id, 60, intParam(query.get('offset'), 0, 1e6), only);
     // A title we do not know yet (for example because of a TMDB outage when hiding it) is fetched now.
     await Promise.allSettled(rows.filter((x) => x.title.startsWith(t('Title #{id}', { id: '' }))).map((x) => tmdb.ensureTitle(x.type, x.tmdb_id)));
-    return { results: queries.decorate(user.id, queries.listDismissed(user.id, 60, intParam(query.get('offset'), 0, 1e6))), more: false };
+    return { results: queries.decorate(user.id, queries.listDismissed(user.id, 60, intParam(query.get('offset'), 0, 1e6), only)), more: false };
   }
+  const hidden = queries.dismissedKeys(user.id);
+  const skip = (x) => hidden.has(`${x.type}:${x.tmdb_id}`) || unwantedLang(user, x);
   if (query.get('kind') === 'new') {
     // New at a streaming service. What you already watched or do not want to see is left out; a new season of a series you follow is not.
-    let page = intParam(query.get('page'), 1, DISCOVER_MAX_PAGES + 1) || 1;
-    const no = queries.dismissedKeys(user.id);
-    const results = [];
+    const service = String(query.get('service') || '');
     let exact = null;
-    let more = true;
-    for (let n = 0; more && n < DISCOVER_AT_ONCE && results.length < DISCOVER_MIN_SHOWN; n++) {
-      const r = await whatsNew.list(String(query.get('service') || ''), page);
-      page++;
-      exact ??= r.exact;
-      more = r.more && page <= DISCOVER_MAX_PAGES;
-      const items = r.items.filter((x) => !no.has(`${x.type}:${x.tmdb_id}`) && !unwantedLang(user, x));
-      results.push(...queries.decorate(user.id, items).filter((x) => x.type === 'tv' || x.state.status !== 'seen'));
-    }
-    return { results, more, next: page, exact };
+    const r = await fullPage(query.get('page'), async (page) => {
+      const got = await whatsNew.list(service, page);
+      exact ??= got.exact;
+      return got;
+    }, (items) => queries.decorate(user.id, items.filter((x) => !skip(x))).filter((x) => x.type === 'tv' || x.state.status !== 'seen'));
+    return { ...r, exact };
   }
   const kind = ['movies', 'tv'].includes(query.get('kind')) ? query.get('kind') : 'trending';
   // The recommended lists only show what has not been "handled" yet: nothing that is already in your library (Plex, Jellyfin or Kodi), with
   // Radarr or Sonarr (requested or in), on your watchlist or in a list of your own, nothing you already watched or started, or are not
-  // interested in. Searching still shows everything. If a TMDB page ends up (almost) empty because of that, the server looks at the next
-  // page itself. The client passes `next` back.
-  let page = intParam(query.get('page'), 1, DISCOVER_MAX_PAGES + 1) || 1;
-  const hidden = queries.dismissedKeys(user.id);
+  // interested in. Searching still shows everything.
+  return fullPage(query.get('page'), async (page) => {
+    const { results: items } = await tmdb.discover(kind, page);
+    return { items, more: items.length > 0 };
+  }, (items) => queries.decorate(user.id, items.filter((x) => !skip(x))).filter((x) => !isProcessed(x.state)));
+});
+
+// One answer for Discover: always the same number of titles, however many are left out. It reads on through the pages of the source until
+// there are enough, and one more: only then is it certain that there is something behind "Load more". `from` = where to start: a page, and
+// after a dot how many titles of that page were already looked at. The client passes `next` back.
+async function fullPage(from, read, keep) {
+  const [, a, b] = /^(\d{1,4})(?:\.(\d{1,4}))?$/.exec(String(from || '')) || [];
+  let page = Math.min(Math.max(Number(a) || 1, 1), DISCOVER_MAX_PAGES + 1);
+  let done = Number(b) || 0;
   const results = [];
   const have = new Set();
-  let last = 0;
-  const until = Math.min(DISCOVER_MAX_PAGES, page + DISCOVER_AT_ONCE - 1);
-  while (page <= until && results.length < DISCOVER_MIN_SHOWN) {
-    const r = await tmdb.discover(kind, page);
-    page++;
-    last = r.results.length;
-    if (!last) break;
-    const fresh = r.results.filter((x) => {
-      const key = `${x.type}:${x.tmdb_id}`;
-      if (hidden.has(key) || have.has(key) || unwantedLang(user, x)) return false;
+  for (let n = 0; n < DISCOVER_AT_ONCE; n++) {
+    if (page > DISCOVER_MAX_PAGES) return { results, more: false, next: page };
+    const r = await read(page);
+    const byKey = new Map(keep(r.items.slice(done)).map((x) => [`${x.type}:${x.tmdb_id}`, x]));
+    for (let i = done; i < r.items.length; i++) {
+      const key = `${r.items[i].type}:${r.items[i].tmdb_id}`;
+      if (!byKey.has(key) || have.has(key)) continue;
+      if (results.length === DISCOVER_SHOWN) return { results, more: true, next: `${page}.${i}` };
       have.add(key);
-      return true;
-    });
-    for (const it of queries.decorate(user.id, fresh)) if (!isProcessed(it.state)) results.push(it);
+      results.push(byKey.get(key));
+    }
+    page++;
+    done = 0;
+    if (!r.more) return { results, more: false, next: page };
   }
-  return { results, more: last > 0 && page <= DISCOVER_MAX_PAGES, next: page };
-});
+  return { results, more: page <= DISCOVER_MAX_PAGES, next: page };
+}
 
 async function setDismissed(userId, type, id, on) {
   if (!on) return void db.prepare('DELETE FROM dismissed WHERE user_id = ? AND type = ? AND tmdb_id = ?').run(userId, type, id);
@@ -922,6 +944,7 @@ route('GET', /^\/api\/library$/, async ({ query, user }) =>
     list: query.get('list'),
     source: query.get('source'),
     seen: query.get('seen'),
+    group: query.get('list') === 'watchlist' && query.get('group') === '1',
     limit: intParam(query.get('limit'), 60, 200) || 60,
     offset: intParam(query.get('offset'), 0, 1e6),
   }),
@@ -985,7 +1008,7 @@ route('GET', /^\/api\/season\/(\d+)\/(\d+)$/, async ({ params, user }) => {
 // Which Kodi does the request mean? body.kodi is the id ('kodi', 'kodi2', ...); without it the first Kodi that is set up.
 function kodiOf(body) {
   const id = body?.kodi ? String(body.kodi) : kodiIds()[0];
-  if (!id) throw httpError(400, t('Kodi has not been set up. Enter the address under Settings, Connections.'));
+  if (!id) throw httpError(400, t('Kodi has not been set up. Enter the address under Settings, Kodi and TV.'));
   if (!isKodi(id) || !kodiOn(id)) throw httpError(400, t('This Kodi does not exist (any more).'));
   return id;
 }
@@ -1081,8 +1104,9 @@ route('POST', /^\/api\/iptv\/watch$/, async ({ body, user }) => {
   if (!!season !== !!episode) throw httpError(400, t('Give season and episode together'));
   return sources.watchIptv(user, type, id, extId, season ? { season, episode } : null, optInt(body.source_id) || 0, body.takeover === true);
 });
-route('GET', /^\/api\/iptv\/watch$/, async ({ user }) => {
-  const out = await iptvWatch.look(user.id);
+route('GET', /^\/api\/iptv\/watch$/, async ({ user, query }) => {
+  // back: what was played on this device, now that somebody looks at the app on it again.
+  const out = await iptvWatch.look(user.id, String(query.get('back') || '').split(',').slice(0, 10));
   const by = iptv.stoppedBy(Number(user.id));
   return by.length ? { ...out, stopped_by: by } : out;
 });
@@ -1093,7 +1117,7 @@ route('POST', /^\/api\/iptv\/stop$/, ({ body, user }) => {
   return { streams: iptv.now(user) };
 });
 route('POST', /^\/api\/iptv\/watch\/done$/, ({ body, user }) => {
-  iptvWatch.done(user.id, String(body?.id || ''));
+  iptvWatch[body?.later === true ? 'later' : 'done'](user.id, String(body?.id || ''));
   return { ok: true };
 });
 

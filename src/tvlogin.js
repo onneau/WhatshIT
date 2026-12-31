@@ -9,7 +9,9 @@ import { t } from './i18n.js';
 //  - a TV is a "device" with its own random number in a cookie (<prefix>_tv); the database only holds its hash;
 //  - whoever has logged in once with their password on this device is afterwards listed as a profile on that device and chooses themselves
 //    in one go;
-//  - the administrator never just chooses themselves: the TV asks for a code, the administrator approves the request on their phone
+//  - a phone or computer that several people share works the same way, once somebody chose to add a user there;
+//  - whoever has a PIN chooses themselves with that. Five wrong ones and the device no longer knows them: then with the password again;
+//  - the administrator without a PIN never just chooses themselves: on a phone or computer it takes the password, and a TV asks for a code, the administrator approves the request on their phone
 //    (the app is open there) and a 6-digit code appears there that you enter on the TV;
 //  - the list of profiles is only known to whoever has the cookie of this device: an unknown visitor is not shown a single name.
 // How the code works is in pairing.js.
@@ -19,6 +21,7 @@ const DAY = 86400e3;
 const DEVICE_TTL = 365 * DAY;
 const MAX_DEVICES = 50;
 const MAX_PROFILES = 12;
+const MAX_PIN_TRIES = 5;
 
 export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) {
   const enabled = () => !!cfg.tvProfiles && !cfg.trustedUserHeader;
@@ -61,7 +64,7 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
       if (!enabled()) return { enabled: false, profiles: [] };
       const d = device(req);
       if (!d) return { enabled: true, profiles: [] };
-      return { enabled: true, profiles: profileRows(d.id).map((u) => ({ id: Number(u.id), name: u.name, needs_code: u.role === 'admin', avatar: u.avatar || null })) };
+      return { enabled: true, profiles: profileRows(d.id).map((u) => ({ id: Number(u.id), name: u.name, needs_code: u.role === 'admin' && !u.pin_hash, needs_pin: !!u.pin_hash, avatar: u.avatar || null })) };
     },
 
     // Is this user one of the profiles on this device? (Whoever may choose that profile may also see its picture.)
@@ -71,8 +74,8 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
       return !!d && profileRows(d.id).some((u) => Number(u.id) === Number(userId));
     },
 
-    // Choose a profile on this device: no password needed. The administrator cannot do this: they go through a code from the phone.
-    login(body, req) {
+    // Choose a profile on this device: no password needed, a PIN if they have one. The administrator without a PIN cannot do this.
+    async login(body, req) {
       needOn();
       const ip = auth.clientIp(req);
       pairing.guard(ip);
@@ -83,7 +86,17 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
         pairing.miss(ip);
         throw httpError(403, t('This profile is not on this TV. First log in once with your name and password.'));
       }
-      if (u.role === 'admin') throw httpError(403, t('The admin logs in with a code from the phone.'));
+      if (u.pin_hash) {
+        // Counted before it is checked, so that many at the same time do not give more tries.
+        const row = db.prepare('UPDATE tv_profiles SET fails = fails + 1 WHERE device_id = ? AND user_id = ? AND fails < ? RETURNING fails').get(d.id, u.id, MAX_PIN_TRIES);
+        if (!row || !(await auth.checkPin(u, body?.pin))) {
+          pairing.miss(ip);
+          if (row && row.fails < MAX_PIN_TRIES) throw httpError(403, t('This PIN is wrong.'));
+          db.prepare('DELETE FROM tv_profiles WHERE device_id = ? AND user_id = ?').run(d.id, u.id);
+          throw httpError(403, t('The PIN was wrong too often. Log in once with your name and password.'));
+        }
+        db.prepare('UPDATE tv_profiles SET fails = 0 WHERE device_id = ? AND user_id = ?').run(d.id, u.id);
+      } else if (u.role === 'admin') throw httpError(403, t('The admin logs in with a code from the phone.'));
       return { user: u, token: auth.startSession(u.id, req) };
     },
 
@@ -104,6 +117,12 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
         db.prepare('INSERT INTO tv_profiles(device_id, user_id, added_at) VALUES(?, ?, ?)').run(d.id, user.id, now());
       }
       return { cookie: token ? cookieFor(token, req) : null };
+    },
+
+    // Logging out for real: this device no longer knows this person.
+    forgetHere(user, req) {
+      const d = device(req);
+      if (d) db.prepare('DELETE FROM tv_profiles WHERE device_id = ? AND user_id = ?').run(d.id, user.id);
     },
 
     /* ---- the administrator with a code from the phone ---- */

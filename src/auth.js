@@ -231,7 +231,7 @@ export function createAuth({ db, cfg }) {
       const problem = passwordProblem(password, u.name);
       if (problem) throw httpError(400, problem);
       const hash = await hashPassword(password);
-      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, u.id);
+      db.prepare('UPDATE users SET password_hash = ?, pin_hash = NULL WHERE id = ?').run(hash, u.id);
       db.prepare('DELETE FROM auth_codes WHERE user_id = ?').run(u.id);
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id); // a reset logs out all other devices
       forgetTvProfiles(u.id);
@@ -251,6 +251,23 @@ export function createAuth({ db, cfg }) {
       return { code, expires_at: now + ttl };
     },
     pendingCode: (userId) => db.prepare('SELECT purpose, expires_at FROM auth_codes WHERE user_id = ? AND expires_at > ?').get(userId, Date.now()) || null,
+
+    // A PIN of four digits, only for choosing yourself on a device that already knows you (tvlogin.js). Setting it takes the password: with
+    // just an open phone nobody can make one. An empty PIN takes it away.
+    async setPin(user, body, req) {
+      const current = typeof body.current === 'string' ? body.current : '';
+      const pin = String(body.pin ?? '');
+      if (pin && !/^\d{4}$/.test(pin)) throw httpError(400, t('A PIN has 4 digits.'));
+      if (/^(\d)\1{3}$/.test(pin) || pin === '1234') throw httpError(400, t('This PIN is too easy to guess.'));
+      const keys = [`u:${user.name.toLowerCase()}`, `i:${clientIp(req)}`];
+      blocked(keys);
+      if (!user.password_hash || !(await verifyPassword(current, user.password_hash))) {
+        failed(keys);
+        throw httpError(403, t('Your current password is wrong'));
+      }
+      db.prepare('UPDATE users SET pin_hash = ? WHERE id = ?').run(pin ? await hashPassword(pin) : null, user.id);
+    },
+    checkPin: async (user, pin) => !!user.pin_hash && /^\d{4}$/.test(String(pin)) && verifyPassword(String(pin), user.pin_hash),
 
     async changePassword(user, body, req) {
       const current = typeof body.current === 'string' ? body.current : '';

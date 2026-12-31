@@ -43,6 +43,11 @@ export function createActivity(live = new Set(), STALE = 12 * HOUR) {
     live,
     noteOpen,
     noteClose,
+    // Closes the connections of a player that was left (see quiet). If it does go on, it simply asks again.
+    close(srcId, kind, id, userId) {
+      const act = userId == null ? `${srcId}|${kind}:${id}` : `${srcId}|${userId}|${kind}:${id}`;
+      for (const e of [...live]) if (idOf(e) === act) e.res.destroy();
+    },
 
     // What this source's title (kind and number) has been doing: { live, opened, lastOpen, closed, cut, pos }, or null if nothing was seen.
     activity(srcId, kind, id, userId) {
@@ -53,7 +58,10 @@ export function createActivity(live = new Set(), STALE = 12 * HOUR) {
       // to the end of the file) and whether that was the only long one (nothing sought: then the player cannot have got further than the
       // time that has passed), or null if that is not known.
       const pos = a.pos ? { offset: a.pos.offset, total: a.pos.total, plain: a.long === 1 && a.pos.start < a.pos.total * 0.01, wall: a.pos.wall, start: a.pos.start, end: !!a.pos.end } : null;
-      return { live: [...live].some((e) => idOf(e) === act && Date.now() - e.since < STALE), opened: a.opened, lastOpen: a.lastOpen, closed: a.closed, cut: a.cut, pos };
+      const now = [...live].filter((e) => idOf(e) === act && Date.now() - e.since < STALE);
+      // quiet: how long ago (ms) the player last took something of the video. A player that was left does that no longer, but can keep the
+      // connection open for minutes.
+      return { live: now.length > 0, quiet: now.length ? Date.now() - Math.max(...now.map((e) => e.last || e.since)) : null, opened: a.opened, lastOpen: a.lastOpen, closed: a.closed, cut: a.cut, pos };
     },
   };
 }

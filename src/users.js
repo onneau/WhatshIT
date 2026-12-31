@@ -34,6 +34,7 @@ export function createUsers({ db, cfg }) {
     admin: u.role === 'admin',
     disabled: !!u.disabled,
     has_password: !!u.password_hash,
+    has_pin: !!u.pin_hash, // switches with a PIN on a device that knows them
     can_kodi: u.role === 'admin' || !!u.can_kodi, // may watch through the administrator's Kodi
     can_iptv: u.role === 'admin' || !!u.can_iptv, // belongs to the household: may use its IPTV
     iptv_priority: !!u.iptv_priority, // goes first at IPTV: may stop somebody else's stream

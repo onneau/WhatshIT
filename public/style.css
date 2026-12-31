@@ -312,7 +312,7 @@ select.who { padding: 0 10px; line-height: normal; cursor: pointer; }
   position: fixed; z-index: 50; top: 0; right: 0; height: 100%;
   width: min(100%, 640px);
   background: var(--panel); border-left: 1px solid var(--line);
-  overflow-y: auto; overscroll-behavior: contain;
+  overflow: hidden auto; overscroll-behavior: contain;
   transform: translateX(100%); visibility: hidden;
   transition: transform 0.22s ease, visibility 0s 0.22s;
 }
@@ -607,8 +607,8 @@ a.svc:hover { border-color: var(--mint); }
 .cp small { color: var(--muted); font-size: 11px; }
 .cp[aria-current] .cpf { box-shadow: 0 0 0 2px var(--coral); }
 .langbox { display: grid; gap: 10px; justify-items: start; }
-.langrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.langrow b { min-width: 120px; }
+.langbox .chip small { margin-left: 5px; opacity: 0.75; }
+.langbox .chip small:empty { display: none; }
 
 /* A label with words does not fit next to the cross on a narrow card: then it goes under it. */
 html:not(.tv) .cwrap.hasx .tag.wanted, html:not(.tv) .cwrap.hasx .tag.dim { top: 38px; }
@@ -894,8 +894,6 @@ html.tv .ptile:focus { border-color: var(--coral); outline-offset: 3px; transfor
 .logbox { display: grid; gap: 12px; }
 .logtools { display: grid; gap: 10px; }
 .logtools .note.warn { margin: 0; color: var(--sand); }
-.logsearch { display: flex; gap: 8px; align-items: center; }
-.logsearch .field { flex: 1; min-width: 0; }
 .loglist { display: grid; gap: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); overflow: hidden; }
 .loglist > .note, .loglist > .formerr { padding: 14px; }
 .loglist > .btn { margin: 10px; justify-self: start; }
@@ -1002,10 +1000,7 @@ html.tv .qclose:focus { outline: 3px solid var(--coral); outline-offset: 2px; }
 :is(.av, .avopt) svg .cut.wide { stroke-width: 4; }
 :is(.av, .avopt) svg .eye { fill: var(--avbg); stroke: none; }
 .avpick { display: grid; gap: 14px; margin-top: 8px; min-width: 0; max-width: 100%; }
-.avcur { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
-.avact { display: flex; flex-wrap: wrap; gap: 8px; }
-.avact .btn[aria-pressed="true"] { border-color: var(--mint); }
-.avgrid { display: grid; grid-template-columns: repeat(auto-fill, 48px); justify-content: start; gap: 8px; max-width: 100%; }
+.avgrid { display: grid; grid-template-columns: repeat(auto-fill, 64px); justify-content: start; gap: 8px; max-width: 100%; }
 .avopt {
   display: grid; place-items: center; width: 48px; height: 48px; padding: 0; border-radius: 50%; cursor: pointer;
   border: 2px solid transparent; background: var(--avbg); color: var(--ink);
@@ -1015,9 +1010,7 @@ html.tv .qclose:focus { outline: 3px solid var(--coral); outline-offset: 2px; }
 .avsw { width: 34px; height: 34px; padding: 0; border-radius: 50%; cursor: pointer; border: 2px solid transparent; background: var(--avbg); }
 .avopt:focus-visible, .avsw:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
 /* Choosing a poster of a film, series or cartoon as a picture. */
-.avmore { display: grid; gap: 10px; }
-.avmore > summary { cursor: pointer; color: var(--soft); font: 600 14px/1.4 var(--body); min-height: 32px; }
-.avposters { display: grid; gap: 10px; margin-top: 8px; }
+.avposters, .avkind { display: grid; gap: 14px; }
 .avgroups { display: flex; flex-wrap: wrap; gap: 6px; }
 .avfind { display: flex; gap: 8px; align-items: center; }
 .avfind .field { flex: 1 1 160px; width: 0; min-width: 0; height: 40px; font-size: 16px; }
@@ -1141,15 +1134,11 @@ body:has(.guide) #nokey { display: none; }
 .fbar .btn.small { min-height: 38px; }
 .fchosen { flex: 1 1 auto; min-width: 0; display: flex; gap: 8px; overflow-x: auto; padding: 6px 4px; margin: -6px -4px; scrollbar-width: none; }
 .fchosen::-webkit-scrollbar { display: none; }
-.fpill { min-width: 0; max-width: 100%; color: var(--soft); background: none; }
-.fpill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3; }
 .chip.fon { display: inline-flex; align-items: center; gap: 7px; height: 38px; }
 .fbar .count { color: var(--muted); font-size: 13px; white-space: nowrap; }
 .fbar .count:empty { display: none; }
-.fbar .flook, .btn.dots { width: 38px; padding: 0; }
+.btn.dots { width: 38px; padding: 0; }
 .fbar #selstart { margin-left: 0; }
-.toolbar > .field[hidden] { display: none; }
-@media (max-width: 719px) { .fbar.has .fpill { display: none; } }
 .sheet { padding: 18px 18px calc(18px + env(safe-area-inset-bottom)); }
 .sheet .synchead { margin-bottom: 6px; }
 .sheet .qt { font-size: 19px; }
@@ -1217,3 +1206,50 @@ a.cm:hover b { text-decoration: underline; }
 .phead { display: flex; align-items: center; gap: 16px; }
 .phead .cphoto { flex: none; }
 .phead .colsum { margin-top: 4px; }
+/* switching users */
+.sheet .pickgrid { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 10px; }
+.sheet .ptile { padding: 14px 8px 12px; font-size: 15px; }
+.sheet .ptile .pavatar { width: 60px; height: 60px; font-size: 28px; }
+.sheet .ptile[aria-current="true"] { border-color: var(--coral); }
+.sheet .pname { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sheet .pickgrid + .note, .sheet .pickgrid ~ .fbtn { margin-top: 14px; }
+/* account: every part the same row; every kind of picture the same round choices */
+.arows { display: grid; gap: 10px; }
+.arows .urow { margin: 0; }
+.ahead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ahead .sinfo { display: grid; gap: 4px; min-width: 0; }
+.ahead .sinfo small { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.ahead .btn { flex: none; }
+.abody { margin-top: 14px; }
+.abody > .uform, .abody > div > .uform { border-top: 0; padding-top: 0; }
+.avpick .avopt { width: 64px; height: 64px; }
+.avround { display: grid; place-items: center; width: 64px; height: 64px; padding: 0; border-radius: 50%; border: 2px solid transparent; background: none; color: var(--muted); font: 700 30px/1 var(--display); cursor: pointer; }
+.avround.plus { border: 2px dashed var(--muted); }
+.avround[aria-pressed="true"] { border-color: var(--text); }
+/* one filter button on every screen */
+.fsum { align-self: center; color: var(--soft); font-size: 14px; white-space: nowrap; }
+.fsum:empty { display: none; }
+.toolbar[hidden] { display: none; }
+.fgroup label { display: block; margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+.fgroup .field { width: 100%; }
+.sheet .fmore { margin-top: 14px; }
+.sheet .fmore > summary { min-height: 40px; padding: 8px 0; cursor: pointer; color: var(--soft); font-weight: 600; }
+.sheet .check { margin-top: 14px; }
+.pill.serv { gap: 7px; }
+.pill.serv::before { content: none; }
+.pill.serv img, .pill.serv .svcph { width: 18px; height: 18px; border-radius: 5px; font-size: 11px; }
+.ptile.more { display: grid; margin: 0; }
+@media (max-width: 719px) { .fbar.has .fsum { display: none; } }
+.avpick > .avgroups .chip { padding: 0 11px; }
+/* On a page with sections the main tabs stay out of view while another section loads: the page does not become too short for that. */
+html.tv .tabwrap.has-sub + #content { min-height: 100vh; }
+/* On the TV the Watch button of an episode is on the left, straight below the row of episodes, so that the focus goes straight down. */
+html.tv .epinfo { display: flex; flex-wrap: wrap; align-items: center; }
+html.tv .epinfo .btn.play { order: -1; margin: 0 12px 0 0; }
+/* Several films of one collection as one card: a little pile. */
+.card.colset .frame { box-shadow: 0 -5px 0 -2px var(--line), 0 -10px 0 -5px var(--panel-2); }
+/* The cross in the search field on a TV: a button of its own, because the remote control cannot reach the one of the browser. */
+.qclear { display: none; }
+html.tv .search { position: relative; }
+html.tv .search input::-webkit-search-cancel-button { display: none; }
+html.tv .qclear:not([hidden]) { position: absolute; right: 5px; top: 50%; display: grid; place-items: center; width: 36px; height: 36px; margin-top: -18px; border: 1px solid var(--line); border-radius: 50%; background: var(--panel-2); color: var(--text); }

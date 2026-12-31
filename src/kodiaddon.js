@@ -87,12 +87,12 @@ export function createKodiAddon({ db, auth, users, cfg, brand, tmdb, queries, li
   const titleRow = db.prepare('SELECT original_title, overview, backdrop, runtime, genres FROM titles WHERE type = ? AND tmdb_id = ?');
   const streamRows = db.prepare(`SELECT DISTINCT name FROM providers WHERE type = ? AND tmdb_id = ? AND region = ? AND kind IN ('flatrate', 'free', 'ads') ORDER BY priority, name`);
   const people = (cast) => (cast || []).map((c) => ({ name: c.name, role: c.character, photo: image(c.photo, 'w185') }));
-  // Where a title is, in the order in which Kodi would play it: at home, IPTV, and then the streaming services (that open on another device).
+  // Where a title is, in the same order as on the website: the streaming services (that open on another device), at home, and IPTV.
   function places(user, i, d) {
     const s = i.state || {};
     return [
-      s.in_kodi && t('Library of Kodi'), s.in_files && t('File server'), ...sources.iptvNames(user, i.type, i.tmdb_id, d),
-      s.in_plex && 'Plex', s.in_jellyfin && 'Jellyfin', ...streamRows.all(i.type, i.tmdb_id, REGIONS[0] || '').slice(0, 4).map((r) => r.name),
+      ...streamRows.all(i.type, i.tmdb_id, REGIONS[0] || '').slice(0, 4).map((r) => r.name),
+      s.in_kodi && t('Library of Kodi'), s.in_jellyfin && 'Jellyfin', s.in_plex && 'Plex', s.in_files && t('File server'), ...sources.iptvNames(user, i.type, i.tmdb_id, d),
     ].filter(Boolean);
   }
   const genresOf = (v) => { try { return JSON.parse(v || '[]'); } catch { return []; } };

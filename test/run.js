@@ -479,7 +479,7 @@ try {
     assert.equal((await dismiss(onno, 4242, true)).data.state.dismissed, true);
     r = (await onno.get('/api/discover?kind=movies')).data;
     assert.equal(r.results.length, 0, 'hidden title no longer appears in Discover');
-    assert.deepEqual([r.more, r.next], [true, 11], 'the server itself looked ten pages further; there is more, so the button stays');
+    assert.deepEqual([r.more, r.next], [true, 21], 'the server itself looked twenty pages further; there is more, so the button stays');
     assert.equal((await onno.get('/api/discover?kind=movies&page=195')).data.more, false, 'until the last page');
     assert.equal((await stateOf(anna, 'movie', 4242)).dismissed, false, 'another user keeps it');
     assert.equal((await anna.get('/api/discover?kind=movies')).data.results.length, 1);
@@ -2910,6 +2910,20 @@ try {
     press('keyup', 'Enter');
     active = card;
 
+    // Many an Android WebView does not say that a key press is a repeat. Holding must work there too: the menu comes, and stays.
+    log.length = 0;
+    press('keydown', 'Enter');
+    const count = timers.length;
+    for (let i = 0; i < 3; i++) press('keydown', 'Enter');
+    assert.equal(timers.length, count, 'an unmarked repeat does not start the half second again');
+    fire();
+    assert.deepEqual(log, ['contextmenu'], 'the menu opens without the repeat mark');
+    active = plain;
+    for (let i = 0; i < 20; i++) assert.ok(press('keydown', 'Enter').prevented, 'an unmarked repeat does not press an option of the menu');
+    press('keyup', 'Enter');
+    assert.deepEqual(log, ['contextmenu']);
+    active = card;
+
     // An arrow while holding breaks it off: nothing opens.
     log.length = 0;
     press('keydown', 'Enter');
@@ -3373,6 +3387,33 @@ try {
       assert.deepEqual([tv.ask[0].type, tv.ask[0].tmdb_id, tv.ask[0].season, tv.ask[0].episode, tv.ask[0].label], ['tv', 1399, 1, 1, 'Game of Thrones S01E01']);
       await me.post('/api/iptv/watch/done', { id: tv.ask[0].id });
 
+      // Back in the app on the device that it played on: a player that was left but keeps its connection open is no reason to wait.
+      r = await me.post('/api/iptv/watch', { type: 'tv', tmdb_id: 1399, ext_id: 701 });
+      const mineId = r.data.id;
+      const left = await play(urlTv);
+      const reader = left.res.body.getReader();
+      await reader.read();
+      await wait(450);
+      const back = async () => (await me.get(`/api/iptv/watch?back=${mineId}`)).data;
+      let bk = await back();
+      assert.deepEqual([bk.ask.length, bk.waiting, bk.soon], [0, 1, true], 'it still takes the video: it plays on, but look again soon');
+      X.endless = false;
+      left.ctrl.abort();
+      await wait(50);
+      bk = await back();
+      assert.deepEqual([bk.ask.length, bk.ask[0]?.label], [1, 'Game of Thrones S01E01'], 'closed: asked at once, without the moment of grace');
+      X.endless = true;
+      // Put aside: not asked again until it has been played further.
+      await me.post('/api/iptv/watch/done', { id: mineId, later: true });
+      assert.deepEqual(await back(), { ask: [], waiting: 0 });
+      const further = await play(urlTv);
+      await further.res.body.getReader().read();
+      await wait(450);
+      further.ctrl.abort();
+      await wait(50);
+      assert.equal((await back()).ask.length, 1, 'after watching further the question comes back');
+      await me.post('/api/iptv/watch/done', { id: mineId });
+
       // A start that never gets a stream stays "waiting", and is quietly dropped when its user is gone.
       await me.post('/api/iptv/watch', { type: 'movie', tmdb_id: 603, ext_id: 501 });
       assert.deepEqual(await look(), { ask: [], waiting: 1 });
@@ -3481,7 +3522,7 @@ try {
     played(12, { offset: 1000, total: 1000, start: 0, end: true, plain: true, wall: 60 * min }, 60, { cut: true }); // the provider cut it after the last byte
     played(13, { offset: 1000, total: 1000, start: 0, end: true, plain: false, wall: 3 * min }, 3); // everything within three minutes
     played(15, { offset: 500, total: 1000, start: 0, end: false, plain: false, wall: 60 * min }, 60, { cut: true }); // cut halfway: the player may come back
-    clock += 63 * min;
+    clock += 60.5 * min;
     let r = w.poll(1);
     assert.deepEqual(r.ask.map((x) => x.tmdb_id).sort(), [11, 13], 'what stopped halfway, or was too fast to be watched, is asked');
     assert.equal(r.waiting, 3, 'the two that are being marked and the one that was cut halfway');
@@ -3504,6 +3545,21 @@ try {
     assert.deepEqual(w.poll(1).marked.map((x) => x.label), ['Film 16'], 'also what the sweep marked is told');
 
     // Kodi itself says whether it still plays: stopped = ask at once, still playing (paused, or the end is in its memory) = wait.
+    { // A player that was left with its connection open: closed as soon as the viewer is back, and not while it still takes the video.
+      let clock2 = 1e9;
+      const act = { live: true, quiet: 1000, opened: 1e9, lastOpen: 1e9, closed: null, cut: false, pos: null };
+      let closed = 0;
+      const q = createIptvWatch({ iptv: { activity: () => act, closeStream: () => { closed++; Object.assign(act, { live: false, closed: clock2 }); } }, now: () => clock2 });
+      const qid = q.start(1, { type: 'movie', id: 603, label: 'The Matrix', src: { id: 0 }, playing: ['movie', 1] });
+      clock2 += 30 * 60e3;
+      assert.equal(q.poll(1, [qid]).ask.length + closed, 0, 'still playing');
+      act.quiet = 9000;
+      assert.equal(q.poll(1).waiting, 1);
+      assert.equal(closed, 0, 'only when the viewer is back on that device');
+      assert.equal(q.poll(1, [qid]).soon, true);
+      assert.equal(closed, 1);
+      assert.equal(q.poll(1, [qid]).ask.length, 1, 'and then the question comes at once');
+    }
     {
       let says = false;
       const acts = {};
@@ -4377,6 +4433,70 @@ try {
     }
   });
 
+  await step('Discover: always thirty titles at a time per service, with the hidden languages left out and nothing skipped', async () => {
+    mocks.state.providers = [{ provider_id: 8, provider_name: 'Netflix', logo_path: null, display_priorities: { NL: 1 } }, { provider_id: 72, provider_name: 'Videoland', logo_path: null, display_priorities: { NL: 3 } }];
+    // Netflix: 12 films and 12 series a page, every third film Korean, for 6 pages. Videoland: 7 titles and that is it.
+    mocks.state.newest = (kind, ids, page) => {
+      const n = ids.includes('8') ? (page <= 6 ? 12 : 0) : page === 1 && kind === 'movie' ? 7 : 0;
+      return Array.from({ length: n }, (_, i) => ({ id: 700000 + page * 100 + i + (kind === 'tv' ? 50 : 0), title: `T${page}-${i}`, name: `S${page}-${i}`, release_date: `2026-0${7 - page}-10`, first_air_date: `2026-0${7 - page}-10`, original_language: kind === 'movie' && i % 3 === 0 ? 'ko' : 'en' }));
+    };
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+    const get = async (service, page) => (await b.get(`/api/discover?kind=new&service=${service}&page=${page}`)).data;
+    try {
+      const walk = async (service) => {
+        const out = [];
+        for (let r = { next: 1, more: true }; r.more;) {
+          r = await get(service, r.next);
+          out.push(r.results);
+          assert.ok(out.length < 20);
+        }
+        return out;
+      };
+      let pages = await walk(8);
+      assert.deepEqual(pages.map((x) => x.length), [30, 30, 30, 30, 24], 'thirty at a time, and at the real end no button more');
+      assert.equal(new Set(pages.flat().map((x) => `${x.type}:${x.tmdb_id}`)).size, 144, 'every title once');
+      assert.deepEqual((await walk(72)).map((x) => x.length), [7], 'a small service shows everything, without a button that gives nothing');
+      await b.put('/api/me', { hide_langs: { movie: ['ko', 'ja'], tv: [] } });
+      pages = await walk(8);
+      assert.deepEqual(pages.map((x) => x.length), [30, 30, 30, 30], 'also thirty when languages are left out; 24 films fewer');
+      assert.ok(pages.flat().every((x) => x.lang !== 'ko'));
+      for (const bad of ['x', '-1', '1.x', '1.2.3', '99999']) assert.equal((await b.get(`/api/discover?kind=new&service=8&page=${bad}`)).status, 200, bad);
+    } finally {
+      mocks.state.providers = null;
+      mocks.state.newest = null;
+      await b.stop();
+    }
+  });
+
+  await step('Watchlist: the films of one collection are one card, and separate when asked or when searching', async () => {
+    mocks.state.sameCollection = ['155', '4242'];
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+    const list = async (q = '') => (await b.get(`/api/library?list=watchlist${q}`)).data;
+    try {
+      await b.post('/api/watchlist', { type: 'tv', tmdb_id: 1396, on: true });
+      await b.post('/api/watchlist', { type: 'movie', tmdb_id: 603, on: true });
+      let r = await list('&group=1');
+      assert.deepEqual([r.total, r.titles, r.items.some((x) => x.group)], [2, 2, false], 'one film of a collection is just a film');
+      await b.post('/api/collection/2344', { action: 'watchlist', ids: [155, 4242] });
+      r = await list('&group=1');
+      assert.deepEqual([r.items.length, r.total, r.titles], [2, 2, 4]);
+      assert.deepEqual(r.items.find((x) => x.group).group, { id: 2344, name: 'The Matrix Collection', poster: '/c1.jpg', count: 3 });
+      const one = await list('&group=1&limit=1');
+      const two = await list('&group=1&limit=1&offset=1');
+      assert.deepEqual([one.items.length, two.items.length, one.items[0].type === two.items[0].type], [1, 1, false], 'pages count cards');
+      for (const sort of ['title', 'year', 'rating', 'recent']) assert.equal((await list(`&group=1&sort=${sort}`)).items.length, 2, sort);
+      assert.equal((await list('&group=1&type=tv')).items.length, 1);
+      assert.equal((await list()).items.length, 4, 'separate');
+      assert.ok(!(await list('&group=1&q=matrix')).items.some((x) => x.group), 'who looks for a title gets the title');
+      await b.post('/api/watched', { type: 'movie', tmdb_id: 603 });
+      assert.equal((await list('&group=1')).items.find((x) => x.group).group.count, 2, 'what is watched drops off');
+      assert.equal((await b.get('/api/library/counts')).data.watchlist, 3, 'the number at the tab counts titles');
+    } finally {
+      mocks.state.sameCollection = null;
+      await b.stop();
+    }
+  });
+
   await step('Add-on for Kodi: the zip, linking with a code, lists, playing, and what is watched per person', async () => {
     const b = await startApp({ TMDB_API_KEY: KEYS.tmdb, KODI_URL: mocks.urls.kodi, KODI_USER: KEYS.kodiUser, KODI_PASSWORD: KEYS.kodiPassword });
     try {
@@ -4526,7 +4646,7 @@ try {
       assert.deepEqual((await b.get('/api/search?q=matrix')).data.collections, [{ id: 2344, name: 'The Matrix Collection', poster: '/c1.jpg' }]);
       assert.deepEqual((await b.get('/api/search?q=matrix&page=2')).data.collections, []);
       assert.deepEqual((await b.get('/api/search?q=breaking')).data.collections, []);
-      assert.deepEqual((await b.get('/api/title/movie/603')).data.collection, { id: 2344, name: 'The Matrix Collection' });
+      assert.deepEqual((await b.get('/api/title/movie/603')).data.collection, { id: 2344, name: 'The Matrix Collection', poster: '/c1.jpg' });
       assert.equal((await b.get('/api/title/movie/155')).data.collection, null);
       const c = (await b.get('/api/collection/2344')).data;
       assert.deepEqual(c.parts.map((p) => p.tmdb_id), [603, 155, 4242, 7777], 'by release date, without a date last');
@@ -5590,7 +5710,7 @@ try {
     assert.equal(peek.prepare('SELECT COUNT(*) AS n FROM tv_profiles').get().n, 1, 'Anna is on it once');
     // with the TV cookie you see the profiles on this TV
     const list = await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie });
-    assert.deepEqual(list.data.profiles, [{ id: annaId, name: 'Anna', needs_code: false, avatar: null }]);
+    assert.deepEqual(list.data.profiles, [{ id: annaId, name: 'Anna', needs_code: false, needs_pin: false, avatar: null }]);
     assert.equal((await auth.anon.get('/api/me', { Cookie: tvCookie })).status, 401, 'the TV cookie alone is not a login');
     // The picture of a profile on this TV can be seen before logging in (the TV shows it in "Who is watching?"), nobody else's, and not
     // without the cookie of the TV.
@@ -5651,6 +5771,39 @@ try {
     const both = (await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie })).data.profiles;
     assert.deepEqual(both.map((p) => [p.name, p.needs_code]), [['Anna', false], ['Onno', true]]);
     assert.equal((await auth.anon.post('/api/tv/login', { user_id: adminId }, { Cookie: tvCookie })).status, 403, 'even after one code the administrator still needs a code');
+    // With a PIN the administrator chooses himself, and Anna is no longer a single tap. Setting one takes the password.
+    const pin = (body, who) => auth.anon.put('/api/me/pin', body, who);
+    const adminPw = PW.onno;
+    assert.equal((await pin({ current: 'wrong password', pin: '4711' }, H)).status, 403);
+    for (const bad of ['123', '12345', 'abcd', '1111', '1234']) assert.equal((await pin({ current: adminPw, pin: bad }, H)).status, 400, bad);
+    assert.equal((await pin({ current: adminPw, pin: '4711' }, H)).status, 200);
+    assert.equal(peek.prepare('SELECT pin_hash FROM users WHERE id = ?').get(adminId).pin_hash.includes('4711'), false, 'only the hash is kept');
+    assert.deepEqual((await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie })).data.profiles.map((p) => [p.name, p.needs_code, p.needs_pin]), [['Anna', false, false], ['Onno', false, true]]);
+    assert.equal((await auth.anon.post('/api/tv/login', { user_id: adminId }, { Cookie: tvCookie })).status, 403);
+    assert.equal((await auth.anon.post('/api/tv/login', { user_id: adminId, pin: '4711' })).status, 403, 'not on a device that does not know him');
+    // Switching from Anna to Onno: her session on this device ends.
+    const hers = val(find({ headers: { getSetCookie: () => pick.headers.getSetCookie() } }, SESSION_COOKIE));
+    const sw = await auth.anon.post('/api/tv/login', { user_id: adminId, pin: '4711' }, { Cookie: `${hers}; ${tvCookie}` });
+    assert.equal(sw.status, 200, JSON.stringify(sw.data));
+    assert.equal(sw.data.user.name, 'Onno');
+    assert.equal((await auth.anon.get('/api/me', { Cookie: hers })).status, 401);
+    // Five wrong ones, also all at once: the device no longer knows him, not even with the right PIN.
+    const tries = await Promise.all(['0001', '0002', '0003', '0004', '0005', '0006', '0007'].map((x) => auth.anon.post('/api/tv/login', { user_id: adminId, pin: x }, { Cookie: tvCookie })));
+    assert.ok(tries.every((x) => x.status === 403));
+    assert.equal((await auth.anon.post('/api/tv/login', { user_id: adminId, pin: '4711' }, { Cookie: tvCookie })).status, 403);
+    assert.deepEqual((await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie })).data.profiles.map((p) => p.name), ['Anna']);
+    const onnoHere = val(find({ headers: { getSetCookie: () => sw.headers.getSetCookie() } }, SESSION_COOKIE));
+    assert.equal((await auth.anon.post('/api/tv/remember', {}, { Cookie: `${onnoHere}; ${tvCookie}` })).status, 200);
+    assert.equal((await auth.anon.post('/api/tv/login', { user_id: adminId, pin: '4711' }, { Cookie: tvCookie })).status, 200, 'after a real login the PIN works again');
+    // Logging out for real takes him off this device; without a PIN it is as it was.
+    const o2 = val(find({ headers: { getSetCookie: () => (sw.headers.getSetCookie()) } }, SESSION_COOKIE));
+    assert.equal((await auth.anon.post('/api/logout', { forget: true }, { Cookie: `${o2}; ${tvCookie}` })).status, 200);
+    assert.deepEqual((await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie })).data.profiles.map((p) => p.name), ['Anna']);
+    assert.equal((await pin({ current: adminPw, pin: '' }, H)).status, 200);
+    assert.equal((await auth.anon.get('/api/me', H)).data.has_pin, false);
+    const l1 = (await auth.anon.post('/api/tv/link', {})).data.id;
+    const c1 = (await auth.anon.post(`/api/tv/requests/${l1}/approve`, {}, H)).data.code;
+    assert.equal((await auth.anon.post('/api/tv/link/confirm', { id: l1, code: c1 }, { Cookie: tvCookie })).status, 200);
     // a TV without a cookie gets one with the first approved code
     const l2 = (await auth.anon.post('/api/tv/link', {})).data.id;
     const c2 = (await auth.anon.post(`/api/tv/requests/${l2}/approve`, {}, H)).data.code;

@@ -263,7 +263,7 @@ export function createFiles({ db, cfg, log, tmdb, servers, arrs }) {
       track.live.delete(entry);
       track.noteClose(entry);
     });
-    input.on('data', (c) => { entry.sent += c.length; });
+    input.on('data', (c) => { entry.sent += c.length; entry.last = Date.now(); });
     input.on('error', () => res.destroy());
     input.pipe(res);
     return undefined;
@@ -324,6 +324,7 @@ export function createFiles({ db, cfg, log, tmdb, servers, arrs }) {
       return out.sort((a, b) => b.size - a.size).slice(0, 5);
     },
     activity: track.activity,
+    closeStream: track.close,
     stream,
 
     // Only what the last check found may be searched for again.

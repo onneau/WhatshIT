@@ -117,12 +117,67 @@
 
   // Scrolls as little as needed and smoothly (the space above and below comes from scroll-margin in style.css). Putting it in the middle of
   // the screen at every step gave big, jerky jumps. Whoever has set "reduced motion" simply gets a direct jump.
-  const calm = (() => {
+  const smooth = (() => {
     try { return !window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return true; }
   })();
+  // With an arrow held down the next step comes before a smooth movement is finished. Starting a new one every time makes the picture
+  // stutter, so then the page goes straight to its place, and there is at most one step per picture that the TV can draw.
+  let hurry = false;
+  let lastStep = 0;
+  let drawing = false;
+  function mayStep() {
+    const t = Date.now();
+    hurry = t - lastStep < 250;
+    if (drawing && hurry) return false;
+    lastStep = t;
+    drawing = true;
+    requestAnimationFrame(() => { drawing = false; });
+    return true;
+  }
+  // In a grid of posters the card above or below is a few places further on: no need to measure the whole page for that.
+  function inGrid(cur, dir) {
+    const cell = cur.closest('.grid > *');
+    if (!cell || (dir !== 'up' && dir !== 'down')) return null;
+    const r = cell.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    let row = null; // the top of the next row
+    let hit = null;
+    for (let el = cell, n = 0; n < 40; n++) {
+      el = dir === 'up' ? el.previousElementSibling : el.nextElementSibling;
+      if (!el) break;
+      const q = el.getBoundingClientRect();
+      if (!q.width || Math.abs(q.top - r.top) < 4) continue;
+      row ??= q.top;
+      if (Math.abs(q.top - row) > 4) break;
+      const off = Math.abs(q.left + q.width / 2 - cx);
+      if (!hit || off < hit.off) hit = { el, off };
+    }
+    const target = hit && (hit.el.matches('button.card') ? hit.el : hit.el.querySelector('button.card'));
+    return target && usable(target) ? target : null;
+  }
+
+  // A page with sections (Personal, Settings): the main tabs only come back when you go to them yourself. The room above the focus would
+  // otherwise bring them back as soon as you go to another section or to the first row. Tries the end position first (nothing of that is
+  // drawn), corrects it if the main tabs would be in view, and only then moves there.
+  function keepTabsAway(el) {
+    const sub = $('#subtabs');
+    const tabs = $('.tabs');
+    if (!sub || sub.hidden || !tabs?.getBoundingClientRect || typeof window.scrollTo !== 'function') return false;
+    const zone = zoneOf(el);
+    if ((zone !== 'sub' && zone !== 'body') || !$('#content')?.contains(el) && zone === 'body') return false;
+    const from = window.scrollY;
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    if (zone === 'sub' || tabs.getBoundingClientRect().bottom > 1) sub.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'instant' });
+    const to = window.scrollY;
+    if (Math.abs(to - from) < 1 || !smooth || hurry) return true;
+    window.scrollTo({ top: from, behavior: 'instant' });
+    window.scrollTo({ top: to, behavior: 'smooth' });
+    return true;
+  }
   function focusOn(el) {
     el.focus({ preventScroll: true });
-    el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: calm ? 'smooth' : 'auto' });
+    if (keepTabsAway(el)) return;
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: smooth && !hurry ? 'smooth' : 'auto' });
   }
 
   // Where the focus goes first, if nothing has focus yet: in the detail panel the close button, otherwise the first card that is in view,
@@ -184,6 +239,37 @@
     return null;
   }
 
+  // Up and down in the detail panel: always the next row, and in it the part that is closest to your column. The column only changes when you
+  // go left or right yourself; until then it is the left side. "Nearest" alone made the focus swing from left to right on the way down,
+  // because a wide button, a row of posters and a row of small buttons each have their middle somewhere else, and it skipped short rows.
+  let column = null; // { el, x }: where the focus is now, and the column you are in
+  function nextRow(list, cur, dir) {
+    const r = cur.getBoundingClientRect();
+    const down2 = dir === 'down';
+    const rows = [];
+    for (const el of list) {
+      if (el === cur || el.disabled || el.tabIndex < 0) continue;
+      const q = el.getBoundingClientRect();
+      if (!q.width && !q.height) continue;
+      const shared = Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top);
+      if (shared > Math.min(r.height, q.height) / 2) continue; // next to it, not above or below
+      if (down2 ? q.top + q.height / 2 <= r.top + r.height / 2 : q.top + q.height / 2 >= r.top + r.height / 2) continue;
+      rows.push({ el, q });
+    }
+    rows.sort((a, b) => (down2 ? a.q.top - b.q.top : b.q.bottom - a.q.bottom));
+    const first = rows.find((x) => usable(x.el));
+    if (!first) return null;
+    const x = column?.el === cur ? column.x : -Infinity;
+    const off = ({ q }) => (x === -Infinity ? q.left : Math.max(0, q.left - x, x - q.right));
+    // A row that slides sideways (actors, posters) starts with what is in view.
+    const box = (el) => el.closest('.castrow, .chips')?.getBoundingClientRect();
+    const seen = ({ el, q }) => { const b = box(el); return !b || (q.left + q.width / 2 >= b.left && q.left + q.width / 2 <= b.right); };
+    const mine = rows.filter(({ el, q }) => el === first.el || (Math.min(first.q.bottom, q.bottom) - Math.max(first.q.top, q.top) > Math.min(first.q.height, q.height) / 2 && usable(el)));
+    const pick = (mine.some(seen) ? mine.filter(seen) : mine).sort((a, b) => off(a) - off(b) || a.q.left - b.q.left)[0];
+    column = { el: pick.el, x };
+    return pick.el;
+  }
+
   function move(dir) {
     const root = scope();
     const cur = document.activeElement;
@@ -196,19 +282,38 @@
       focusOn(firstTarget(root, list));
       return true;
     }
+    const near = root === document.body && cur.closest('.grid > *') ? inGrid(cur, dir) : null;
+    if (near) {
+      focusOn(near);
+      return true;
+    }
     // The sync panel has its buttons at the top and the bottom, with the results in between: first scroll through those.
     const panel = $('#syncpanel');
     if (panel && root !== document.body && panel.contains(cur) && (dir === 'up' || dir === 'down')) {
       const left = dir === 'down' ? panel.scrollHeight - panel.clientHeight - panel.scrollTop : panel.scrollTop;
       if (left > 4) {
-        panel.scrollBy({ top: (dir === 'down' ? 1 : -1) * Math.round(panel.clientHeight * 0.5), behavior: calm ? 'smooth' : 'auto' });
+        panel.scrollBy({ top: (dir === 'down' ? 1 : -1) * Math.round(panel.clientHeight * 0.5), behavior: smooth && !hurry ? 'smooth' : 'auto' });
         return true;
       }
     }
     const list = Array.from(root.querySelectorAll(SELECTOR));
     let target;
     if (root !== document.body) {
-      target = best(list, cur, dir); // in the detail panel or the sync menu everything is one zone
+      const rows = root.id === 'drawer' && (dir === 'up' || dir === 'down');
+      target = rows ? nextRow(list, cur, dir) : best(list, cur, dir); // in the detail panel or the sync menu everything is one zone
+      if (rows && target) {
+        // The next part is far away, with text in between: first scroll through that, so that you do not skip it.
+        const q = target.getBoundingClientRect();
+        const far = dir === 'down' ? q.top - root.clientHeight : -q.bottom;
+        if (far > root.clientHeight * 0.4) {
+          column = { el: cur, x: column.x };
+          root.scrollBy({ top: (dir === 'down' ? 1 : -1) * Math.round(root.clientHeight * 0.6), behavior: smooth && !hurry ? 'smooth' : 'auto' });
+          return true;
+        }
+      } else if (target) {
+        const q = target.getBoundingClientRect();
+        column = { el: target, x: q.left + q.width / 2 };
+      }
     } else {
       const zone = zoneOf(cur);
       target = best(list.filter((el) => zoneOf(el) === zone), cur, dir);
@@ -223,16 +328,10 @@
     // Nothing left to choose in that direction: then scroll, so that you can still read the text at the bottom (or the top).
     if (!target && root !== document.body && (dir === 'up' || dir === 'down')) {
       const box = root.scrollHeight > root.clientHeight ? root : root.querySelector('.qbody');
-      box?.scrollBy?.({ top: (dir === 'down' ? 1 : -1) * Math.round(box.clientHeight * 0.5), behavior: calm ? 'smooth' : 'auto' });
+      box?.scrollBy?.({ top: (dir === 'down' ? 1 : -1) * Math.round(box.clientHeight * 0.5), behavior: smooth && !hurry ? 'smooth' : 'auto' });
     }
     if (target && usable(target)) {
-      const from = cur ? zoneOf(cur) : null;
-      focusOn(target);
-      // Whoever goes to the sections (second row of tabs) sees the main tabs slide out of view: the page scrolls until the row with the
-      // sections is at the top. Going back up (to the tabs) scrolls them back into view by itself.
-      if (root === document.body && zoneOf(target) === 'sub' && (from === 'tabs' || from === 'head')) {
-        $('#subtabs')?.scrollIntoView?.({ block: 'start', inline: 'nearest', behavior: calm ? 'smooth' : 'auto' });
-      }
+      focusOn(target); // going to the sections slides the main tabs out of view, going back up to them brings them back (keepTabsAway)
     }
     return true; // even without a target we swallow the key, so that the page does not start scrolling by itself
   }
@@ -251,9 +350,11 @@
 
   const HOLD_MS = 550;
   let hold = null;
-  // The menu has opened and OK is still down. A remote control keeps repeating the key all that time; without this the first repeat would
-  // press the first option of the menu (Watched), and the menu would be gone again before you have seen it.
-  let held = 0; // the time of the last repeat, 0 = not held
+  // While OK is down, a remote control keeps repeating the key. Browsers mark that with e.repeat, but not every Android WebView does: there
+  // every repeat looks like a new press. That is why we remember ourselves that OK is down. Without this the half second starts again at
+  // every repeat (so the menu never comes), and once the menu is open the first repeat would press its first option (Watched).
+  let down = 0; // the time of the last press or repeat of OK, 0 = released
+  const REPEAT_MS = 900; // the first repeat comes after about half a second; longer without a sign means that the release was missed
   const onCard = (el) => !!el && typeof el.matches === 'function' && el.matches('button.card');
   const cancelHold = () => {
     if (hold) clearTimeout(hold.timer);
@@ -270,7 +371,7 @@
       cancelHold();
       // Only when you are really typing (after OK) do left and right move the cursor.
       if (cur && isText(cur) && cur.dataset.kb === '1' && !leavesField(cur, dir)) return;
-      if (move(dir)) e.preventDefault();
+      if (!mayStep() || move(dir)) e.preventDefault();
       return;
     }
     // The menu key (or "…") of the remote control opens the menu for quick processing on a card.
@@ -281,24 +382,18 @@
       return;
     }
     if (!isSelect(e)) return;
-    if (held) {
-      if (e.repeat || Date.now() - held < 250) {
-        held = e.repeat ? Date.now() : held;
-        e.preventDefault();
-        return;
-      }
-      held = 0; // the release never reached us: this is a new press
-    }
+    const again = e.repeat || (down > 0 && Date.now() - down < REPEAT_MS);
+    down = Date.now();
+    if (again) return void e.preventDefault(); // one press does one thing, however long it lasts
     if (!cur || cur === document.body) return;
 
     // OK on a card: pressing briefly opens the title (on release), holding it down opens the menu for quick processing.
     if (onCard(cur)) {
       e.preventDefault();
-      if (e.repeat) return;
       cancelHold();
       if ($('#selbar')) return void cur.click(); // choosing several titles: OK puts a tick on the card or takes it off
       const el = cur;
-      hold = { el, fired: false, timer: setTimeout(() => { hold.fired = true; held = Date.now(); openMenuOn(el); }, HOLD_MS) };
+      hold = { el, fired: false, timer: setTimeout(() => { hold.fired = true; openMenuOn(el); }, HOLD_MS) };
       return;
     }
 
@@ -325,7 +420,7 @@
 
   document.addEventListener('keyup', (e) => {
     if (!isSelect(e)) return;
-    held = 0;
+    down = 0;
     if (!hold) return;
     const done = hold;
     cancelHold();
@@ -334,7 +429,7 @@
     if (!done.fired && done.el.isConnected) done.el.click();
   }, true);
   // Another key or another window while holding down breaks it off, so that nothing stays stuck.
-  window.addEventListener('blur', cancelHold);
+  window.addEventListener('blur', () => { down = 0; cancelHold(); });
 
   /* ------------------------------ tabs: always side by side ------------------------------ */
 

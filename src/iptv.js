@@ -83,7 +83,7 @@ export function createIptv({ db, conf, enabled, log }) {
   // One title that is playing is one playback, however many requests the player makes for it (seeking, reading the end of the file). Several
   // playbacks at once are what a provider counts as connections. An entry that is still there after half a day was lost, not playing.
   const STALE = 12 * HOUR;
-  const { noteOpen, noteClose, activity } = createActivity(live, STALE); // what happened with each title lately (activity.js)
+  const { noteOpen, noteClose, activity, close: closeStream } = createActivity(live, STALE); // what happened with each title lately (activity.js)
   // A provider counts per login, not per source: the same login under two names is one account.
   const accountOf = (src) => (src.kind === 'xtream' ? `x|${src.url}|${src.user}` : `m|${src.url}`).toLowerCase();
   // Who has just been told that they can start keeps that place until their player asks for the video: account|user -> { key, until, at }.
@@ -1190,7 +1190,7 @@ export function createIptv({ db, conf, enabled, log }) {
       let ended = false;
       r.stream.on('data', (c) => {
         sent += c.length;
-        if (mineEntry) mineEntry.sent = sent;
+        if (mineEntry) Object.assign(mineEntry, { sent, last: Date.now() });
       });
       r.stream.on('end', () => { ended = true; });
       const kodi = !!entry?.kodi;
@@ -1203,6 +1203,7 @@ export function createIptv({ db, conf, enabled, log }) {
     },
 
     activity,
+    closeStream,
 
     // How many at once is watched at this source (then whoever plays asks first whether there is room).
     guarded: (src) => limitOf(src) > 0,

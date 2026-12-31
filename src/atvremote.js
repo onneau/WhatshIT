@@ -232,7 +232,7 @@ export async function openOnTv({ host, port = PORTS.remote, cert, key, links, wa
   const s = await connect({
     host, port, cert, key,
     // A TV that does not know us (any more) closes the door right after the greeting.
-    onClose: () => ready.reject(httpError(409, t('The TV does not know this server any more. Pair it again under Settings, Connections.'), { unpaired: true })),
+    onClose: () => ready.reject(httpError(409, t('The TV does not know this server any more. Pair it again under Settings, Kodi and TV.'), { unpaired: true })),
     onMessage: (m, sock) => {
       if (m[1]) {
         const theirs = parse(m[1][0])[1]?.[0] || 0;

@@ -13,6 +13,7 @@ const uid = (userId) => {
 function inner(u) {
   return `
   SELECT t.type, t.tmdb_id, t.title, t.year, t.poster, t.rating, t.total_episodes, t.total_seasons, t.updated_at, t.status AS made,
+    t.collection_id, t.collection_name, t.collection_poster,
     (SELECT COUNT(*) FROM watched w WHERE w.user_id = ${u} AND w.type = t.type AND w.tmdb_id = t.tmdb_id
        AND (t.type = 'movie' OR w.season > 0)) AS watched_count,
     (SELECT COUNT(*) FROM watched w WHERE w.user_id = ${u} AND w.type = t.type AND w.tmdb_id = t.tmdb_id) AS watched_any,
@@ -84,6 +85,8 @@ function toItem(r) {
     year: r.year,
     poster: r.poster,
     rating: r.rating,
+    // The first film of a collection stands for all of them (listLibrary with group).
+    ...(r.in_group > 1 ? { group: { id: r.collection_id, name: r.collection_name || r.title, poster: r.collection_poster || r.poster, count: r.in_group } } : {}),
     state: {
       status: r.status,
       watched_count: r.watched_count,
@@ -126,7 +129,7 @@ export function createQueries(db) {
   const dismissedList = db.prepare(
     `SELECT d.type, d.tmdb_id, t.title, t.year, t.poster, t.rating FROM dismissed d
      LEFT JOIN titles t ON t.type = d.type AND t.tmdb_id = d.tmdb_id
-     WHERE d.user_id = ? ORDER BY d.at DESC LIMIT ? OFFSET ?`,
+     WHERE d.user_id = ?1 AND (?4 = '' OR d.type = ?4) ORDER BY d.at DESC LIMIT ?2 OFFSET ?3`,
   );
   const titleRow = db.prepare('SELECT total_episodes, total_seasons FROM titles WHERE type = ? AND tmdb_id = ?');
   const seasonRows = db.prepare(
@@ -181,7 +184,7 @@ export function createQueries(db) {
   // list: library (owned, the default), watchlist, busy (in progress), wanted (requested) or seen (watched); or listId for a list of your
   // own. Each list answers one question, so the lists no longer overlap through filters: what you have at home, what you want to watch,
   // what you are in the middle of, what you requested and what you watched. source (plex, jellyfin or kodi) limits to one source.
-  function listLibrary({ userId, type, status, q, sort, list, listId, source, seen, limit = 60, offset = 0 } = {}) {
+  function listLibrary({ userId, type, status, q, sort, list, listId, source, seen, group, limit = 60, offset = 0 } = {}) {
     const u = uid(userId);
     const where = [];
     const params = [];
@@ -225,6 +228,15 @@ export function createQueries(db) {
     const order = sort === 'listed' ? listed : SORTS[sort] || (lid ? listed : SORTS[list === 'watchlist' || list === 'wanted' ? 'added' : 'recent']);
     const sql = outer(u);
     const total = db.prepare(`SELECT COUNT(*) AS n FROM (${sql}) AS r ${clause}`).get(...params).n;
+    // Films of the same collection as one card: the first one in this order, with how many there are. titles = how many films and series that
+    // is in all; total counts the cards, for the pages.
+    if (group && !q) {
+      const cards = `SELECT * FROM (SELECT *, COUNT(collection_id) OVER same AS in_group, ROW_NUMBER() OVER (same ORDER BY ${order}) AS nth
+        FROM (${sql}) AS r ${clause} WINDOW same AS (PARTITION BY collection_id)) WHERE collection_id IS NULL OR nth = 1`;
+      const n = db.prepare(`SELECT COUNT(*) AS n FROM (${cards})`).get(...params).n;
+      const rows = db.prepare(`${cards} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...params, limit, offset);
+      return { items: rows.map(toItem), total: n, titles: total, offset, limit };
+    }
     const rows = db.prepare(`SELECT * FROM (${sql}) AS r ${clause} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...params, limit, offset);
     return { items: rows.map(toItem), total, offset, limit };
   }
@@ -287,8 +299,8 @@ export function createQueries(db) {
     decorate: (userId, items) => items.map((i) => ({ ...i, state: getState(userId, i.type, i.tmdb_id) })),
     // Titles this user has "not interested" in: key "type:id".
     dismissedKeys: (userId) => new Set(dismissedAll.all(uid(userId)).map((r) => `${r.type}:${r.tmdb_id}`)),
-    listDismissed: (userId, limit = 60, offset = 0) =>
-      dismissedList.all(uid(userId), limit, offset).map((r) => ({
+    listDismissed: (userId, limit = 60, offset = 0, type = '') =>
+      dismissedList.all(uid(userId), limit, offset, type).map((r) => ({
         type: r.type, tmdb_id: r.tmdb_id, title: r.title || t('Title #{id}', { id: r.tmdb_id }), year: r.year, poster: r.poster, rating: r.rating,
       })),
     seasonProgress: (userId, id) => new Map(seasonRows.all(uid(userId), id).map((r) => [r.season, r.c])),

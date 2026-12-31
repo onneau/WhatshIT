@@ -37,8 +37,10 @@ export function createIptvWatch({
   unit = MIN,
   minWatch = 3 * MIN,
   now = Date.now,
-  grace = 12e3, // a player that stops asks again right away when it seeks: wait a moment before calling it stopped
-  cutGrace = 5 * MIN, // the connection was cut (paused for two minutes): the player may well come back
+  grace = 6e3, // a player that stops asks again right away when it seeks: wait a moment before calling it stopped
+  cutGrace = MIN, // the connection was cut (paused for two minutes): the player may well come back
+  busyGrace = 5 * MIN, // Kodi itself says that it still plays (paused, or it has the last part in its memory)
+  quietMs = 4e3, // the viewer is back in the app and the player took nothing for this long: it was left
   idle = async () => null, // (kodi id): true = nothing plays there any more (no need to wait), false = it still plays, null = not known
   minMs = MIN, // shorter than this is a mistake or a probe, nothing was watched
   startWait = 10 * MIN, // if no stream was ever opened within this, the start failed: forget it
@@ -50,7 +52,9 @@ export function createIptvWatch({
   const marked = new Map(); // user id -> [{ type, tmdb_id, season, episode, label }] marked by itself, until the website has said it
 
   // Looks at what is pending for one user: what stopped (to ask), what is played to the end (to mark), what is still going on (to wait for).
-  function scan(userId) {
+  // back = the ids of what was played on the device that the viewer is looking at the app on again: that has ended, so there is nothing to
+  // wait for.
+  function scan(userId, back = []) {
     const t = now();
     const keep = [];
     const ask = [];
@@ -64,6 +68,12 @@ export function createIptvWatch({
         continue;
       }
       const a = iptv.activity(s.src, s.kind, s.num, userId);
+      // "Later": only after it was played again.
+      if (s.later && !(a?.lastOpen > s.later)) {
+        keep.push(s);
+        continue;
+      }
+      const here = back.includes(s.id);
       // Not started yet: nothing seen, or only an earlier viewing (the player may be a moment faster than the note that it was started).
       if (!a || a.lastOpen < s.at - 15e3 || (a.closed !== null && a.closed < s.at)) {
         if (t - s.at > startWait) continue; // never started
@@ -73,6 +83,10 @@ export function createIptvWatch({
       }
       if (a.live || a.closed === null) {
         waiting++;
+        if (here) {
+          soon = true;
+          if (a.quiet > quietMs) iptv.closeStream?.(s.src, s.kind, s.num, userId); // the next look asks
+        }
         keep.push(s);
         continue;
       }
@@ -81,8 +95,8 @@ export function createIptvWatch({
       // A provider that cuts the connection after the last byte is no reason to wait long: the file was done.
       // Kodi says that it still plays: it has the last part in its memory already, or it is paused.
       const busy = s.busyAt >= a.closed && s.busyAt > s.idleAt && t - s.busyAt < 10e3;
-      const wait = busy || (a.cut && !a.pos?.end) ? cutGrace : grace;
-      if (!(s.idleAt >= a.closed) && t - a.closed < wait) {
+      const wait = busy ? busyGrace : a.cut && !a.pos?.end ? cutGrace : grace;
+      if (!here && !(s.idleAt >= a.closed) && t - a.closed < wait) {
         waiting++;
         if (wait === grace) soon = true;
         keep.push(s);
@@ -163,8 +177,8 @@ export function createIptvWatch({
     // start (the website keeps looking as long as this is more than 0); soon = one of them has just closed, so look again in a few seconds
     // (only there when it is so); marked = what was marked as watched by itself, because the player
     // played it to the end (only there when there is something; the website says so once).
-    poll(userId) {
-      const r = scan(userId);
+    poll(userId, back) {
+      const r = scan(userId, back);
       const out = { ask: r.ask, waiting: r.waiting };
       if (r.soon) out.soon = true;
       const notes = marked.get(userId);
@@ -176,9 +190,9 @@ export function createIptvWatch({
     },
 
     // The same, but first asks the Kodi's that a closed stream was playing on.
-    async look(userId) {
+    async look(userId, back) {
       await askKodi(userId);
-      return this.poll(userId);
+      return this.poll(userId, back);
     },
 
     // What was started on which Kodi: [{ kodi, act }], with act as activity.js calls a playback.
@@ -194,7 +208,12 @@ export function createIptvWatch({
       for (const userId of [...byUser.keys()]) scan(userId);
     },
 
-    // The question was answered (or put aside): forget it.
+    // The question was put aside, for example because it is only paused: ask again when it has been played further.
+    later(userId, id) {
+      for (const s of byUser.get(userId) || []) if (s.id === id) s.later = now();
+    },
+
+    // The question was answered: forget it.
     done(userId, id) {
       const list = (byUser.get(userId) || []).filter((x) => x.id !== id);
       if (list.length) byUser.set(userId, list);

@@ -383,7 +383,7 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
 
   // Why Kodi did not want to play, in plain words.
   const kodiError = (e, kodiId) => httpError(502, e.status === 401
-    ? t('{name} refuses the username or password. Check them under Settings, Connections.', { name: kodiName(kodiId) })
+    ? t('{name} refuses the username or password. Check them under Settings, Kodi and TV.', { name: kodiName(kodiId) })
     : /fetch failed|ECONN|ENOTFOUND|EHOSTUNREACH|Time-?out/i.test(e.message)
       ? t('{name} is unreachable. Is Kodi on, and is "Allow remote control via HTTP" turned on in Kodi?', { name: kodiName(kodiId) })
       : e.message);
@@ -391,7 +391,7 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
   // Which Kodi does a request mean? Without a choice: the first one that is set up.
   const pickKodi = (kodiId) => {
     const id = kodiId || kodiIds()[0];
-    if (!id) throw httpError(400, t('Kodi has not been set up. Enter the address under Settings, Connections.'));
+    if (!id) throw httpError(400, t('Kodi has not been set up. Enter the address under Settings, Kodi and TV.'));
     if (!isKodi(id) || !kodiOn(id)) throw httpError(400, t('This Kodi does not exist (any more).'));
     return id;
   };
