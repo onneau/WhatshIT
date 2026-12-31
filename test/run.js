@@ -1277,6 +1277,19 @@ try {
     assert.equal(win.Players.isIos({ userAgent: MAC, platform: 'MacIntel', maxTouchPoints: 0 }), false, 'a real Mac');
     assert.equal(win.Players.isIos({ userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/126.0 Mobile Safari/537.36', platform: 'Linux armv8l', maxTouchPoints: 5 }), false, 'Android');
     assert.equal(win.Players.isIos({}), false);
+    // Android in a browser: an intent address for VLC, with the whole stream address (also the signature), nothing from the title in the
+    // structure of the address, and only for http(s).
+    const win2 = {};
+    vm.runInNewContext(fs.readFileSync(path.join(root, 'public/players.js'), 'utf8'), { window: win2, URL, encodeURIComponent });
+    assert.equal(win2.Players.vlcIntent('http://192.168.1.10:8686/iptv/0/movie/501.mkv?e=1800000000&t=abc_DEF-123'),
+      'intent://192.168.1.10:8686/iptv/0/movie/501.mkv?e=1800000000&t=abc_DEF-123#Intent;scheme=http;type=video/*;package=org.videolan.vlc;end');
+    assert.equal(win2.Players.vlcIntent('https://app.example/iptv/0/series/7.mp4?e=1&t=x', { title: 'Wat; end;S.x=1 ü', position: 90000.4 }),
+      'intent://app.example/iptv/0/series/7.mp4?e=1&t=x#Intent;scheme=https;type=video/*;package=org.videolan.vlc;l.position=90000;S.title=Wat%3B%20end%3BS.x%3D1%20%C3%BC;end');
+    assert.equal(win2.Players.vlcIntent('javascript:alert(1)'), null);
+    assert.equal(win2.Players.vlcIntent('kijklijst://join?x=1'), null);
+    assert.equal(win2.Players.vlcIntent('not an address'), null);
+    const jsApp = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+    assert.match(jsApp, /if \(!APP && \/Android\/\.test\(navigator\.userAgent\)\) \{\s*const href = window\.Players\?\.vlcIntent\(absolute/, 'a browser on Android offers VLC next to "Open stream here"');
   });
 
   await step('language and name: the same code for every release, and the translation files are right', async () => {
@@ -2985,6 +2998,26 @@ try {
     assert.doesNotMatch(svg, /script|alert/);
     const d = /<path [^>]*d="([^"]*)"/.exec(svg)[1];
     assert.match(d, /^[MmLlHhVvZz0-9 .,-]+$/, 'only numbers and path commands');
+  });
+
+  await step('tour: Personal shows its six parts, the cross and the tick are explained, and "Open the app" says what to do when nothing happens', async () => {
+    const js = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+    // every list of Personal has a line in the tour, in the order of the bar (a new list cannot be forgotten)
+    const mineIds = [...js.match(/const MINE = \[([\s\S]*?)\n  \];/)[1].matchAll(/\['([a-z-]+)'/g)].map((m) => m[1]);
+    const partIds = [...js.match(/const PART = \{([\s\S]*?)\n    \};/)[1].matchAll(/^\s+'?([a-z-]+)'?: t\(/gm)].map((m) => m[1]);
+    assert.deepEqual(partIds, mineIds, 'the tour says something about each part of Personal');
+    assert.match(js, /mark: \['\.tabs a\[data-view="mine"\]', '#subtabs'\]/, 'the bar with the six parts is lit, not only the main tab');
+    assert.match(js, /list: MINE\.map\(\(\[id, label\]\) => \(\{ name: label, text: PART\[id\] \}\)\)/);
+    assert.match(js, /mark: \['\.cwrap \.xbtn:not\(\.vbtn\)', '\.cwrap \.vbtn'\]/, 'the cross and the tick of the posters are lit');
+    assert.match(js, /badge: icon\('close', 14\)[\s\S]*?badge: icon\('check', 14\)/, 'with the same icons as on the posters');
+    assert.match(js, /title: t\('Lists: choose together'\)/);
+    // the posters come in after the page: the tour keeps looking, and it is not fooled by a step that was left already
+    assert.match(js, /if \(!lit\.length && tries < 16\) return light\(tries \+ 1, mine\)/);
+    assert.match(js, /const onHash = \(\) => light\(\);/, 'an event is not the number of tries');
+    // Open the app: the link, and a note if this page is still in front after a moment
+    assert.equal((js.match(/openAppButton\(appLink\(/g) || []).length, 2, 'on the invitation and on the welcome page');
+    assert.match(js, /setTimeout\(\(\) => \{ if \(!document\.hidden\) note\.hidden = false; \}, 3000\)/);
+    assert.match(js, /visibilitychange', \(\) => \{ if \(document\.hidden\) clearTimeout\(timer\); \}/, 'when the app did open there is no note');
   });
 
   await step('invitation link and "Get started": the website reads #join, the app opens kijklijst://join and never changes the server by itself', async () => {
@@ -6171,6 +6204,26 @@ try {
     assert.equal((await auth.put(`/api/tv/devices/${tvId}`, { name: '' })).status, 400);
     assert.equal((await auth.put(`/api/tv/devices/${tvId}`, { name: 'Zolder' })).status, 200);
     assert.equal((await house(A)).data.tvs[0].name, 'Zolder');
+    await auth.put(`/api/tv/devices/${tvId}`, { name: 'Woonkamer' });
+    // A TV that has also been paired for "Open on the TV" has the name that was chosen there, as long as the device still has the plain name
+    // that the TV gave itself. The address with which it talks to us tells that it is the same TV; that address is never given out.
+    await auth.put(`/api/tv/devices/${tvId}`, { name: 'Android TV' });
+    const pairDb = new DatabaseSync(path.join(auth.dir, DB_FILE));
+    const named = async () => (await house(A)).data.tvs[0].name;
+    assert.equal(await named(), 'Android TV', 'nothing paired: it keeps its own name');
+    pairDb.prepare('INSERT INTO open_tvs(name, host, created_at) VALUES(?, ?, ?)').run('Living room', '127.0.0.1', Date.now());
+    assert.equal(await named(), 'Living room', 'the name chosen when pairing');
+    assert.equal((await auth.get('/api/tv/devices')).data.devices.find((d) => d.id === tvId).name, 'Living room', 'also for the administrator');
+    assert.equal(pairDb.prepare('SELECT last_ip FROM tv_devices WHERE id = ?').get(tvId).last_ip, '127.0.0.1', 'without ::ffff:');
+    assert.doesNotMatch(JSON.stringify([(await house(A)).data, (await auth.get('/api/tv/devices')).data, (await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie })).data]), /127\.0\.0\.1|last_ip/, 'the address is not given out');
+    pairDb.prepare('UPDATE tv_devices SET last_ip = ? WHERE id = ?').run('10.9.9.9', tvId);
+    assert.equal(await named(), 'Android TV', 'another address: not the same TV');
+    await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie }); // the TV starts the app: its address is known again
+    assert.equal(await named(), 'Living room');
+    assert.equal((await auth.put(`/api/tv/devices/${tvId}`, { name: 'Attic' })).status, 200);
+    assert.equal(await named(), 'Attic', 'a name that somebody gave this device goes first');
+    pairDb.prepare('DELETE FROM open_tvs').run();
+    pairDb.close();
     await auth.put(`/api/tv/devices/${tvId}`, { name: 'Woonkamer' });
     const pc = new DatabaseSync(path.join(auth.dir, DB_FILE));
     pc.prepare('UPDATE tv_devices SET is_tv = 0').run();

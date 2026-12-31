@@ -1332,7 +1332,9 @@
       e.stopPropagation();
       close();
     };
+    const onHash = () => light();
     function close() {
+      seq = -1; // nothing lights up after closing
       document.removeEventListener('keydown', onKey, true);
       SHEET = null;
       wrap.remove();
@@ -3256,6 +3258,18 @@
   const joinLink = (name, code) => `${location.origin}/#join?${new URLSearchParams({ name, code })}`;
   // The same for the Android app: it takes over the address of this server and shows the login screen with the name filled in.
   const appLink = (name, code) => `${i18n.slug}://join?${new URLSearchParams({ server: location.origin, name, ...(code ? { code } : {}) })}`;
+  // The button "Open the app". A phone does not say whether the app opened. If this page is still in front after a moment, nothing happened
+  // (the app is not there, or an older one that does not know the address), and a note says what to do.
+  function openAppButton(href, note) {
+    const a = h('a', { class: 'btn', href }, t('Open the app'));
+    a.addEventListener('click', () => {
+      note.hidden = true;
+      const timer = setTimeout(() => { if (!document.hidden) note.hidden = false; }, 3000);
+      document.addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(timer); }, { once: true });
+    });
+    return a;
+  }
+  const appNote = () => h('p', { class: 'note appnote', role: 'status', hidden: true }, t('Nothing happened? Then the app is not installed yet, or it is an older version that does not know this button. Install the app with the download button, and tap Open the app again. Or choose a password and use the website: you can log in to the app later with your name and password.'));
   // The arguments behind "#word?" in the address, or null.
   function hashArgs(word) {
     const m = new RegExp(`^#${word}\\?(.*)$`).exec(location.hash);
@@ -3281,12 +3295,14 @@
       const r = await api('/api/app/invited', { name: join.name, code: join.code });
       if (!r.available || !box.isConnected) return;
       const mb = (r.size / 1048576).toLocaleString(i18n.locale, { maximumFractionDigits: 1 });
+      const note = appNote();
       fill(box,
         h('h2', {}, t('Install the {app} app first')),
         h('p', { class: 'lead' }, t('The app (version {version}, {mb} MB) works best on Android. Download it and install it (Android asks once for permission). Then come back to this page and tap Open the app: it connects to your server by itself. Or skip this and choose a password below to use the website.', { version: r.version_name, mb })),
         h('div', { class: 'fbtn' },
           h('a', { class: 'btn primary', href: r.url, download: `${i18n.app}.apk` }, t('Download the Android app')),
-          h('a', { class: 'btn', href: appLink(join.name, join.code) }, t('Open the app'))));
+          openAppButton(appLink(join.name, join.code), note)),
+        note);
       box.hidden = false;
     } catch { /* no offer: the form below works anyway */ }
   }
@@ -3410,11 +3426,13 @@
       if (APP) {
         steps.push(step(true, t('{app} on your phone'), t('You are using the app. That is all there is to do here.')));
       } else if (android && info?.available) {
+        const note = appNote();
         steps.push(step(false, t('{app} on your phone'),
           t('Download the app, install it (Android asks once for permission) and then tap Open the app. It connects to this server by itself; you only have to log in.'),
           h('div', { class: 'fbtn' },
             h('a', { class: 'btn primary', href: '/api/app/download', download: `${i18n.app}.apk` }, t('Download the Android app')),
-            h('a', { class: 'btn', href: appLink(me.name) }, t('Open the app')))));
+            openAppButton(appLink(me.name), note)),
+          note));
       } else if (ios) {
         steps.push(step(false, t('{app} on your phone'), t('Tap the Share button of Safari and choose Add to Home Screen. {app} then opens like an app.')));
       } else {
@@ -3509,12 +3527,42 @@
   function tourSteps() {
     const me = S.me;
     const phone = matchMedia('(max-width: 719px)').matches && !onTv();
+    // One short line for each part of Personal, in the order of the bar.
+    const PART = {
+      watchlist: t('what you still want to watch; it drops off by itself once you have watched it'),
+      'in-progress': t('what you are in the middle of, so that you go on where you stopped'),
+      library: t('what you have at home, in Plex, Jellyfin, Kodi or with Radarr and Sonarr'),
+      requested: t('asked for at Radarr or Sonarr and not in yet: it is being downloaded'),
+      watched: t('what you have seen'),
+      'not-interested': t('what you hid in Discover; the plus puts it back'),
+    };
     return [
       { at: 'discover', mark: '.tabs a[data-view="discover"]', title: t('Discover'), text: t('Here you find something new: what is popular and what is new at the streaming services. What you have already watched or put on a list is left out. Tap a title to see what it is about and where you can watch it.') },
+      {
+        at: 'discover', mark: ['.cwrap .xbtn:not(.vbtn)', '.cwrap .vbtn'], title: t('The cross and the tick'), text: t('Every poster in Discover has two small buttons.'),
+        list: [
+          { badge: icon('close', 14), name: t('Not interested'), text: t('hides the title from Discover. Changed your mind? Under Personal, Not interested, the plus puts it back.') },
+          { badge: icon('check', 14), name: t('Already watched'), text: t('marks it as watched (a series: all episodes) and takes it out of Discover. You find it under Personal, Watched. The tick only shows for titles that you have not started.') },
+        ],
+        foot: t('Press and hold a poster for more choices, such as the watchlist or a list of your own.'),
+      },
       { at: 'discover', mark: '.suggbtn', title: t('What shall I watch?'), text: t('No idea? Choose a genre and the language you like to watch in, and {app} suggests something. Your choice is remembered.') },
       { at: 'discover', mark: phone ? '#searchbtn' : '#q', title: t('Search'), text: t('Looking for something in particular? Search for a movie, a series or an actor.') },
-      { at: 'mine/watchlist', mark: '.tabs a[data-view="mine"]', title: t('Personal'), text: t('Your own overview. Watchlist: what you still want to watch. In progress: what you are in the middle of, so that you go on where you stopped. Watched: what you have seen. Nobody else changes this.') },
-      { at: 'lists', mark: '.tabs a[data-view="lists"]', title: t('Lists'), text: t('Make lists of your own, for example for a movie night, and share them. Others can then add titles or suggest them. A number here means that something is waiting for your approval.') },
+      {
+        at: 'mine/watchlist', mark: ['.tabs a[data-view="mine"]', '#subtabs'], title: t('Personal'),
+        text: t('Your own overview, in six parts. They are in the bar that is lit under the tabs: swipe it sideways to see them all. What is in here is yours alone; nobody else changes it.'),
+        list: MINE.map(([id, label]) => ({ name: label, text: PART[id] })),
+      },
+      {
+        at: 'lists', mark: '.tabs a[data-view="lists"]', title: t('Lists: choose together'),
+        text: t('This is what makes {app} special. Make a list for a movie night, for the children or for what a friend still has to see, and share it.'),
+        list: [
+          { name: t('Share'), text: t('with your household, or with a link for anybody, also for people without an account') },
+          { name: t('Choose together'), text: t('others suggest titles and you decide what goes on the list') },
+          { name: t('Follow'), text: t('add a list that somebody sent you and see what changes in it') },
+        ],
+        foot: t('Everybody keeps their own “watched”. A number on this tab means that something is waiting for your approval.'),
+      },
       { at: 'calendar', mark: '.tabs a[data-view="calendar"]', title: t('Calendar'), text: me?.house_calendar
         ? t('When new seasons, episodes and movies come out, for you or for everything in the library.')
         : t('When something from your own lists comes out: a new season, the next episode or a movie. Put a title on your watchlist and it appears here by itself.') },
@@ -3527,8 +3575,9 @@
     SHEET?.close();
     const steps = tourSteps();
     let n = 0;
-    let lit = null;
-    const unlight = () => { lit?.classList.remove('tourmark'); lit = null; };
+    let lit = [];
+    let seq = 0;
+    const unlight = () => { for (const el of lit) el.classList.remove('tourmark'); lit = []; };
     const panel = h('div', { class: 'tour', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'dlgt', 'aria-describedby': 'dlgd' });
     const wrap = h('div', { id: 'dlg', class: 'tourwrap' }, panel);
     const onKey = (e) => {
@@ -3537,24 +3586,35 @@
       e.stopPropagation();
       close();
     };
+    const onHash = () => light();
     function close() {
+      seq = -1; // nothing lights up any more after closing
+      document.body.style.paddingBottom = '';
       document.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('hashchange', light);
+      window.removeEventListener('hashchange', onHash);
       unlight();
       wrap.remove();
       $('#shell').inert = false;
       location.hash = 'discover';
       $('.tabs a[data-view="discover"]')?.focus({ preventScroll: true });
     }
-    // The page is drawn after the address changes; only then is the button there.
-    function light() {
+    // The page is drawn after the address changes, and the posters of Discover come in a moment later: only then is the button there, so
+    // we look again for a while.
+    function light(tries = 0, mine = ++seq) {
       setTimeout(() => {
-        if (!wrap.isConnected) return;
+        if (!wrap.isConnected || mine !== seq) return;
         unlight();
-        lit = $(steps[n].mark);
-        lit?.classList.add('tourmark');
-        lit?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-      }, 60);
+        lit = [].concat(steps[n].mark).map((m) => $(m)).filter(Boolean);
+        if (!lit.length && tries < 16) return light(tries + 1, mine);
+        for (const el of lit) el.classList.add('tourmark');
+        lit[0]?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        // On a small screen the card can sit right over what is lit: then the page goes up a little, until it is above the card.
+        // The page gets room under it as high as the card, otherwise a short page cannot go up far enough.
+        document.body.style.paddingBottom = `${panel.offsetHeight}px`;
+        const card = panel.getBoundingClientRect();
+        const under = lit.map((el) => el.getBoundingClientRect()).filter((r) => r.bottom > card.top && r.top < card.bottom);
+        if (under.length) window.scrollBy(0, Math.ceil(Math.max(...under.map((r) => r.bottom)) - card.top) + 16);
+      }, tries ? 150 : 60);
     }
     function go(i) {
       n = i;
@@ -3564,6 +3624,10 @@
       fill(panel,
         h('p', { class: 'tourn' }, t('{n} of {total}', { n: n + 1, total: steps.length })),
         h('h2', { id: 'dlgt', class: 'qt' }, s.title), h('p', { id: 'dlgd', class: 'qs' }, s.text),
+        s.list ? h('ul', { class: 'tourlist' }, s.list.map((x) => h('li', {},
+          x.badge ? h('span', { class: 'tourbadge', 'aria-hidden': 'true' }, x.badge) : null,
+          h('span', {}, h('b', {}, `${x.name}:`), ' ', x.text)))) : null,
+        s.foot ? h('p', { class: 'qs tourfoot' }, s.foot) : null,
         h('div', { class: 'dlgbtns' },
           last ? null : h('button', { class: 'btn quiet', type: 'button', onclick: close }, t('Skip')),
           n ? h('button', { class: 'btn', type: 'button', onclick: () => go(n - 1) }, t('Back')) : null, nextBtn));
@@ -3574,7 +3638,7 @@
     document.body.append(wrap);
     $('#shell').inert = true;
     document.addEventListener('keydown', onKey, true);
-    window.addEventListener('hashchange', light);
+    window.addEventListener('hashchange', onHash);
     if (S.kind !== 'trending') S.kind = 'trending'; // the button for a suggestion is not there while you are looking at one
     if (S.q) { S.q = ''; $('#q').value = ''; }
     if (S.view === 'discover') renderView();
@@ -6417,6 +6481,18 @@
       if (!APP && window.Players?.isIos()) {
         const links = window.Players.links(absolute).map((p) => h('a', { class: 'btn', href: p.href, onclick: linkClick, title: t('Opens the stream in {name}. You need that app on your iPhone or iPad.', { name: p.name }) }, t('Open in {name}', { name: p.name })));
         here[o.vlcFirst ? 'unshift' : 'push'](...links);
+      }
+      // A browser on Android often cannot play what an IPTV provider sends (MKV): then it only shows an empty player. VLC can; Chrome starts it
+      // (or offers it in the Play Store). We do not hear back from it, so afterwards we ask whether it was finished, like with any player.
+      if (!APP && /Android/.test(navigator.userAgent)) {
+        const href = window.Players?.vlcIntent(absolute, { title: x.title, position: p.resume_ms });
+        if (href) {
+          const logo = playerLogo('VLC');
+          here.unshift(h('a', {
+            class: `svc svcbtn has${bare(logo)}`, href, onclick: linkClick,
+            title: t('Opens the stream in VLC on this device. {app} asks afterwards whether you have finished it.'),
+          }, logo, h('span', {}, t('Open in {name}', { name: 'VLC' }))));
+        }
       }
       return sourceRow(o.name, hint, playGroup('here', here), playGroup('away', away));
     });

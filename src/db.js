@@ -613,6 +613,8 @@ function ensureColumns(db) {
   if (!hasColumn(db, 'tv_devices', 'is_tv')) {
     db.exec("ALTER TABLE tv_devices ADD COLUMN is_tv INTEGER NOT NULL DEFAULT 1; UPDATE tv_devices SET is_tv = 0 WHERE name IN ('iPhone', 'iPad', 'Android phone', 'Android-telefoon', 'Computer')");
   }
+  // The address with which a TV last talked to us: how a TV is recognised as one that was also paired for "Open on the TV" (3.36.1).
+  if (!hasColumn(db, 'tv_devices', 'last_ip')) db.exec('ALTER TABLE tv_devices ADD COLUMN last_ip TEXT');
   if (!hasColumn(db, 'users', 'can_kodi')) db.exec('ALTER TABLE users ADD COLUMN can_kodi INTEGER NOT NULL DEFAULT 1');
   if (!hasColumn(db, 'users', 'can_request')) {
     db.exec('ALTER TABLE users ADD COLUMN can_request INTEGER NOT NULL DEFAULT 0');

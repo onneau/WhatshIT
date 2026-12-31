@@ -1352,7 +1352,15 @@ html.tv .qopt { padding-top: 7px; padding-bottom: 7px; }
 .tour .qs { margin-top: 8px; font-size: 15px; line-height: 1.45; }
 .tour .tourn { margin: 0 0 4px; color: var(--muted); font-size: 13px; }
 .tourmark { outline: 3px solid var(--coral) !important; outline-offset: -2px; border-radius: 12px; }
-@media (max-width: 719px) { .tour { bottom: calc(var(--nav-h, 0px) + 14px); } }
+.xbtn.tourmark { border-radius: 50%; outline-offset: 2px; }
+.tour { max-height: calc(100dvh - 200px); overflow-y: auto; }
+.tourlist { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 7px; font-size: 14px; line-height: 1.4; }
+.tourlist li { display: flex; gap: 10px; align-items: flex-start; }
+.tourlist b { color: var(--text); }
+.tourbadge { flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--panel-2); border: 1px solid var(--line); color: var(--text); }
+.tour .tourfoot { margin-top: 10px; color: var(--muted); font-size: 14px; }
+.appnote[hidden] { display: none; }
+@media (max-width: 719px) { .tour { bottom: calc(var(--nav-h, 0px) + 14px); max-height: calc(100dvh - var(--nav-h, 0px) - 200px); } }
 
 /* a new account that is still busy with "Get started" */
 html.insetup :is(.tabs, .subbar, #searchbtn, #searchform) { display: none !important; }

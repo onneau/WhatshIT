@@ -53,13 +53,32 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
     const d = db.prepare('SELECT * FROM tv_devices WHERE token_hash = ?').get(sha256(tt));
     if (!d) return null;
     if (now() - d.last_seen > DAY) db.prepare('UPDATE tv_devices SET last_seen = ? WHERE id = ?').run(now(), d.id);
+    const ip = ipOf(req);
+    if (ip && d.last_ip !== ip) {
+      db.prepare('UPDATE tv_devices SET last_ip = ? WHERE id = ?').run(ip, d.id);
+      d.last_ip = ip;
+    }
     return d;
   }
 
-  function newDevice(name) {
+  // The address with which this device talks to us (only to recognise a TV below; it is never given out and never logged).
+  const ipOf = (req) => {
+    const ip = String(auth.clientIp(req) || '').replace(/^::ffff:/i, '');
+    return /^[0-9a-f.:]{3,45}$/i.test(ip) ? ip : null;
+  };
+  // A TV tells its own name ("Android TV"). If the same TV has also been paired for "Open on the TV" (src/tvs.js), the name that somebody
+  // chose there is the name here too, as long as nobody gave this device a name of its own. The address is how we know it is the same TV.
+  const PLAIN_NAMES = ['Android TV', 'Tv'];
+  const nameOf = (d) => {
+    if (d.name && !PLAIN_NAMES.includes(d.name)) return d.name;
+    const paired = d.last_ip ? db.prepare('SELECT name FROM open_tvs WHERE host = ?').get(d.last_ip) : null;
+    return paired?.name || d.name;
+  };
+
+  function newDevice(name, req) {
     const token = crypto.randomBytes(32).toString('base64url');
     const tt = now();
-    const r = db.prepare('INSERT INTO tv_devices(token_hash, name, created_at, last_seen, is_tv) VALUES(?, ?, ?, ?, ?)').run(sha256(token), cleanName(name), tt, tt, NOT_A_TV.includes(cleanName(name)) ? 0 : 1);
+    const r = db.prepare('INSERT INTO tv_devices(token_hash, name, created_at, last_seen, is_tv, last_ip) VALUES(?, ?, ?, ?, ?, ?)').run(sha256(token), cleanName(name), tt, tt, NOT_A_TV.includes(cleanName(name)) ? 0 : 1, ipOf(req));
     // Do not keep endless numbers of devices: the longest unused one goes.
     db.prepare('DELETE FROM tv_devices WHERE id NOT IN (SELECT id FROM tv_devices ORDER BY last_seen DESC LIMIT ?)').run(MAX_DEVICES);
     return { token, id: Number(r.lastInsertRowid) };
@@ -136,7 +155,7 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
       let d = device(req);
       let token = null;
       if (!d) {
-        const n = newDevice(body?.name);
+        const n = newDevice(body?.name, req);
         token = n.token;
         d = { id: n.id };
       }
@@ -182,7 +201,7 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
       let d = device(req);
       let deviceToken = null;
       if (!d) {
-        const n = newDevice(body?.name);
+        const n = newDevice(body?.name, req);
         deviceToken = n.token;
         d = { id: n.id };
       }
@@ -223,7 +242,7 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
       let d = device(req);
       let deviceToken = null;
       if (!d) {
-        const n = newDevice(body?.name);
+        const n = newDevice(body?.name, req);
         deviceToken = n.token;
         d = { id: n.id };
       }
@@ -265,7 +284,7 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
     household(user) {
       if (!enabled() || !inHousehold(user)) return [];
       return houseTvs().map(({ d, people }) => ({
-        id: Number(d.id), name: d.name, last_seen: d.last_seen,
+        id: Number(d.id), name: nameOf(d), last_seen: d.last_seen,
         people: people.filter((u) => Number(u.id) !== Number(user.id)).map((u) => u.name),
         mine: people.some((u) => Number(u.id) === Number(user.id)),
       }));
@@ -278,7 +297,7 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
       if (!hit) throw httpError(404, t('This TV does not exist (any more).'));
       if (on) addProfile(hit.d.id, user.id);
       else db.prepare('DELETE FROM tv_profiles WHERE device_id = ? AND user_id = ?').run(hit.d.id, user.id);
-      return hit.d.name;
+      return nameOf(hit.d);
     },
 
     /* ---- beheer ---- */
@@ -291,7 +310,7 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
     devices() {
       return db.prepare('SELECT * FROM tv_devices ORDER BY last_seen DESC').all().map((d) => ({
         id: Number(d.id),
-        name: d.name,
+        name: nameOf(d),
         created_at: d.created_at,
         last_seen: d.last_seen,
         profiles: db.prepare('SELECT u.id AS id, u.name AS name FROM tv_profiles p JOIN users u ON u.id = p.user_id WHERE p.device_id = ? ORDER BY p.added_at').all(d.id).map((x) => ({ id: Number(x.id), name: x.name })),
