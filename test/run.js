@@ -7296,6 +7296,43 @@ try {
     }
   });
 
+  await step('a sheet from the bottom ("Who\'s watching?", Filter) closes again, in every way, and gives the page back', async () => {
+    // The real openSheet from app.js, in a faked page. Strict, as in the app: a name that does not exist there then really fails.
+    const code = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+    const from = code.indexOf('  function openSheet(');
+    assert.ok(from > 0, 'openSheet is in app.js');
+    const src = code.slice(from, code.indexOf('\n  }\n', from) + 4);
+    const node = (tag, attrs, ...kids) => ({
+      tag, attrs: attrs || {}, kids: kids.flat(), dataset: {}, isConnected: true, focus() {}, contains: () => false, querySelector: () => null, querySelectorAll: () => [],
+      get lastChild() { return this.kids.at(-1); }, remove() { this.gone = true; },
+    });
+    const open = () => {
+      const shell = { inert: false };
+      const keys = new Set();
+      const page = { wrap: null, shell, keys, closed: 0 };
+      const box = {
+        h: node, t: (x) => x, icon: () => null, fill: (el, kids) => { el.kids = [].concat(kids); }, $: (sel) => (sel === '#shell' ? shell : null),
+        document: { activeElement: null, body: { append: (el) => { page.wrap = el; } }, addEventListener: (type, f) => keys.add(f), removeEventListener: (type, f) => keys.delete(f) },
+      };
+      vm.runInNewContext(`'use strict'; let SHEET = null; ${src}; globalThis.open = openSheet;`, box);
+      page.sheet = box.open({ title: 'x', draw: (close) => { page.fromChoice = close; return []; }, onClose: () => { page.closed++; } });
+      assert.equal(shell.inert, true, 'the page behind it waits');
+      return page;
+    };
+    const ways = {
+      'the cross': (p) => p.wrap.kids[1].kids[0].kids[1].attrs.onclick(),
+      'a tap next to it': (p) => p.wrap.kids[0].attrs.onclick(),
+      'Escape, and Back of the Android app': (p) => [...p.keys][0]({ key: 'Escape', preventDefault() {}, stopPropagation() {} }),
+      'a choice in it, such as Settings': (p) => p.fromChoice(),
+      'the app itself': (p) => p.sheet.close(),
+    };
+    for (const [name, how] of Object.entries(ways)) {
+      const p = open();
+      how(p);
+      assert.deepEqual([p.wrap.gone, p.shell.inert, p.keys.size, p.closed], [true, false, 0, 1], name);
+    }
+  });
+
   await step('profile pictures: a standard one, our own icons or an upload, with strict checks, and only for yourself (the admin for everyone)', async () => {
     const b = await startApp({ ...fullEnv });
     const peek = (sql, ...args) => {

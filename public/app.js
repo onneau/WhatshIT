@@ -1332,9 +1332,7 @@
       e.stopPropagation();
       close();
     };
-    const onHash = () => light();
     function close() {
-      seq = -1; // nothing lights up after closing
       document.removeEventListener('keydown', onKey, true);
       SHEET = null;
       wrap.remove();
