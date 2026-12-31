@@ -759,6 +759,54 @@
     if (S.view === 'mine') refreshCounts(); // the counts at the buttons are right after every change
   }
 
+  // A position or "watched" that was saved outside the screen of the title (VLC, "Finished watching?", something that you watched in another
+  // app): the cards on the screen follow at once. A title from Discover that you started goes to In progress and leaves the list, just like
+  // after a reload. If the title itself is open, it shows the new state too and the list under it is drawn again when you close it.
+  function stateSeen(type, tmdbId, state) {
+    if (!state) return;
+    quickApply({ type, tmdb_id: Number(tmdbId) }, state);
+    if (isOpen() && T.type === type && Number(T.id) === Number(tmdbId) && T.data) {
+      T.data.state = state;
+      S.dirty = true;
+      renderDrawer();
+    }
+  }
+
+  // Asks the server again for the titles that are on the screen (and the one that is open) and changes the ones that are different now. Used
+  // when the page comes back to the front: you may have watched something meanwhile, and the player or Kodi, Plex or Jellyfin passed on where
+  // you stopped. Nothing is touched while you are choosing titles or have a menu open.
+  const REFRESH = { busy: false, at: 0 };
+  async function refreshShown() {
+    if (REFRESH.busy || S.loggedOut || !S.me || SEL.bar || QM.el || $('#dlg')) return;
+    const cards = Array.from(document.querySelectorAll('#content button.card'));
+    const seen = new Map();
+    for (const b of cards) {
+      const it = CARD_ITEMS.get(b);
+      if (it && it.state && !seen.has(`${it.type}:${it.tmdb_id}`)) seen.set(`${it.type}:${it.tmdb_id}`, it);
+    }
+    if (isOpen() && T.data?.state && !seen.has(`${T.type}:${T.id}`)) seen.set(`${T.type}:${T.id}`, { type: T.type, tmdb_id: Number(T.id), state: T.data.state });
+    if (!seen.size) return;
+    REFRESH.busy = true;
+    const view = S.view;
+    try {
+      const r = await api('/api/states', { items: Array.from(seen.values()).slice(0, 100).map((x) => ({ type: x.type, tmdb_id: x.tmdb_id })) });
+      if (view !== S.view || SEL.bar || QM.el) return; // you went somewhere else meanwhile: the next view asks the server itself
+      const focused = CARD_ITEMS.get(document.activeElement); // on a TV the focus must not get lost when that card is replaced
+      let changed = false;
+      for (const x of r.states) {
+        const before = isOpen() && T.type === x.type && Number(T.id) === x.tmdb_id && T.data ? T.data.state : seen.get(`${x.type}:${x.tmdb_id}`)?.state;
+        if (before && JSON.stringify(before) !== JSON.stringify(x.state)) {
+          stateSeen(x.type, x.tmdb_id, x.state);
+          changed = true;
+        }
+      }
+      if (changed && focused && !isOpen()) quickFocusCard(focused);
+    } catch { /* the next time */ } finally {
+      REFRESH.busy = false;
+      REFRESH.at = Date.now();
+    }
+  }
+
   // The focus back to the card (or, if that is now hidden, the nearest visible one).
   function quickFocusCard(item) {
     const b = Array.from(document.querySelectorAll('#content button.card'))
@@ -6882,10 +6930,10 @@
     const body = { type: note.type, tmdb_id: note.tmdb_id, ...(note.season ? { season: note.season, episode: note.episode } : {}) };
     try {
       if (pos / dur >= 0.9) {
-        await api('/api/watched', { ...body, watched: true });
+        stateSeen(note.type, note.tmdb_id, (await api('/api/watched', { ...body, watched: true }))?.state);
         toast(t('{label} is marked as watched', { label: note.label }));
       } else if (pos >= 60e3) {
-        await api('/api/progress', { ...body, position_seconds: Math.round(pos / 1000) });
+        stateSeen(note.type, note.tmdb_id, (await api('/api/progress', { ...body, position_seconds: Math.round(pos / 1000) }))?.state);
         toast(t('Saved: {label} stopped at minute {n}', { label: note.label, n: Math.round(pos / 60e3) }));
       }
       refreshCounts?.();
@@ -6947,7 +6995,7 @@
     const body = { type: it.type, tmdb_id: it.tmdb_id, ...(it.season ? { season: it.season, episode: it.episode } : {}) };
     // A player on a TV does not say where it stopped, but it can be seen from the stream. That is kept at once, so that it is not lost if
     // nobody answers. (If it is on Watched already, the server refuses: then there is nothing to keep.)
-    const kept = it.id && it.estimate ? await api('/api/progress', { ...body, position_seconds: it.estimate * 60 }).then(() => true, () => false) : false;
+    const kept = it.id && it.estimate ? await api('/api/progress', { ...body, position_seconds: it.estimate * 60 }).then((res) => { stateSeen(it.type, it.tmdb_id, res?.state); return true; }, () => false) : false;
     try {
       const done = await askYesNo({
         title: t('Finished watching?'),
@@ -6957,7 +7005,7 @@
         later: true,
       });
       if (done === true) {
-        await api('/api/watched', { ...body, watched: true });
+        stateSeen(it.type, it.tmdb_id, (await api('/api/watched', { ...body, watched: true }))?.state);
         toast(t('{label} is marked as watched', { label: it.label }));
       } else if (done === false && kept) {
         toast(t('Saved: {label} stopped at minute {n}', { label: it.label, n: it.estimate }), null, { label: t('Change'), run: () => changeMinutes(it, body) });
@@ -6986,7 +7034,7 @@
         skip: t('Skip'),
       });
       if (!min) return;
-      await api('/api/progress', { ...body, position_seconds: min * 60 });
+      stateSeen(it.type, it.tmdb_id, (await api('/api/progress', { ...body, position_seconds: min * 60 }))?.state);
       toast(t('Saved: {label} stopped at minute {n}', { label: it.label, n: min }));
     } catch (e) {
       toast(e.message, 'error');
@@ -7000,11 +7048,14 @@
   // "notifychange"), so the questions do not have to wait for the next start of the app.
   if (APP) window.addEventListener('notifychange', () => cameBack());
   function cameBack() {
-    if (Date.now() - IW.hidden > 3000) IW.back = Date.now() + 45e3;
+    const away = Date.now() - IW.hidden;
+    if (away > 3000) IW.back = Date.now() + 45e3;
     vlcResultCheck();
     iptvWatchCheck();
     youtubeCheck();
     awayCheck();
+    // Whoever was away for a while may have watched something: the titles on the screen are looked at again (not too often).
+    if (away > 20e3 && Date.now() - REFRESH.at > 10e3) refreshShown();
   }
 
   // Streaming apps (HBO Max, Videoland, Netflix, ...) do not go through {app} at all: it cannot see when you stop. All it knows is that you

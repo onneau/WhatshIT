@@ -773,7 +773,10 @@ html.tv .actb .ico { width: 42px; height: 42px; }
 html.tv .actb:focus { outline: none; }
 html.tv .actb:focus .ico { border-color: var(--coral); box-shadow: 0 0 0 3px var(--coral); }
 html.tv .kbtns .btn { min-height: 32px; padding: 0 12px; font-size: 12px; }
-html.tv .svcbtn { min-height: 32px; }
+html.tv .svcbtn { min-height: 36px; padding-right: 14px; }
+/* The buttons with a logo (Kodi) have a green border of their own. With the focus ring around it that was a double ring, green inside coral:
+   the focus now takes the outline away and makes the border itself thick and coral, so there is one clear frame. */
+html.tv .svcbtn:focus, html.tv a.svc:focus { outline: none; border-color: var(--coral); background: var(--panel); box-shadow: 0 0 0 3px var(--coral); }
 html.tv .sact .btn { min-height: 32px; padding: 0 12px; font-size: 12px; }
 html.tv .drawer .btn { font-size: 12px; }
 html.tv .card, html.tv .btn, html.tv .chip, html.tv .fr, html.tv .shead, html.tv .tabs a, html.tv .subnav a, html.tv .drawer a[href] { scroll-margin: 24vh 0; }

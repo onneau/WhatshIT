@@ -504,6 +504,47 @@ try {
     assert.equal((await onno.post('/api/dismiss', { type: 'film', tmdb_id: 1 })).status, 400);
   });
 
+  await step('Discover: a title of which a playback position becomes known moves to In progress and leaves Discover; the screen can ask for the states again', async () => {
+    const discoverIds = async (who) => (await who.get('/api/discover?kind=movies')).data.results.map((x) => x.tmdb_id);
+    const busy = async (who) => (await who.get('/api/library?limit=100&list=busy')).data.items.map((i) => i.tmdb_id);
+    const states = (who, items) => who.post('/api/states', { items });
+    const ask = [{ type: 'movie', tmdb_id: 4242 }, { type: 'movie', tmdb_id: 27205 }];
+    assert.deepEqual(await discoverIds(onno), [4242], 'New Movie is new in Discover');
+    let r = await states(onno, ask);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual(r.data.states.map((x) => [x.type, x.tmdb_id, x.state.status]), [['movie', 4242, 'unseen'], ['movie', 27205, 'unseen']], 'in the order asked, with the state of this user');
+    assert.equal(r.data.states[1].state.in_jellyfin, true, 'with what is at home');
+
+    // Watched from Discover and left off at minute 30 (VLC, "Finished watching?", Kodi, Plex ...): it is in progress and no longer new.
+    r = await onno.post('/api/progress', { type: 'movie', tmdb_id: 4242, position_seconds: 1800 });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.state.status, 'partial', 'the answer already has the new state, so the screen can apply it at once');
+    assert.deepEqual(await discoverIds(onno), [], 'a title with a known position leaves Discover');
+    assert.equal((await busy(onno)).includes(4242), true, 'and is in In progress');
+    r = await states(onno, ask);
+    assert.deepEqual([r.data.states[0].state.status, r.data.states[0].state.resume.position_ms], ['partial', 1800000], 'the screen sees the same when it asks again');
+
+    // Someone else is not affected by it.
+    assert.deepEqual(await discoverIds(anna), [4242]);
+    assert.equal((await states(anna, ask)).data.states[0].state.status, 'unseen');
+    assert.equal((await busy(anna)).includes(4242), false);
+
+    // Without a position it is new again; with "watched" it is gone from Discover as well.
+    await onno.post('/api/progress', { type: 'movie', tmdb_id: 4242, position_ms: 0 });
+    assert.deepEqual(await discoverIds(onno), [4242], 'position wiped: new again');
+    assert.equal((await onno.post('/api/watched', { type: 'movie', tmdb_id: 4242, watched: true })).data.state.status, 'seen');
+    assert.deepEqual(await discoverIds(onno), [], 'watched: gone from Discover');
+    await onno.post('/api/watched', { type: 'movie', tmdb_id: 4242, watched: false });
+    assert.deepEqual(await discoverIds(onno), [4242]);
+
+    // The question itself: an unknown type is refused, a list that is too long is cut off, and nothing at all gives an empty answer.
+    assert.equal((await states(onno, [{ type: 'film', tmdb_id: 1 }])).status, 400);
+    assert.deepEqual((await onno.post('/api/states', {})).data, { states: [] });
+    assert.equal((await states(onno, Array.from({ length: 150 }, () => ({ type: 'movie', tmdb_id: 4242 })))).data.states.length, 100);
+    assert.equal((await states(onno, ask)).data.states.length, 2);
+    assert.equal((await app.anon.post('/api/states', { items: ask })).status, 401, 'only for someone who is logged in');
+  });
+
   await step('trailer: the best YouTube video, in the right language, without unsafe keys', async () => {
     const m = (await onno.get('/api/title/movie/603')).data;
     assert.equal(m.trailer.key, 'nlTrailer001', 'the trailer in the configured language beats the English one; clips, Vimeo and strange keys do not count');

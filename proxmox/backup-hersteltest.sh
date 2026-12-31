@@ -80,8 +80,9 @@ WORK=$(mktemp -d)
 # Removes the copy, and nothing else: the name has to match.
 drop() {
   [[ -n $COPY ]] || return 0
-  local id=$COPY
-  if pct config "$id" 2>/dev/null | grep -qx "hostname: hersteltest-$id"; then
+  local id=$COPY cfg
+  cfg=$(pct config "$id" 2>/dev/null || true)
+  if grep -qx "hostname: hersteltest-$id" <<<"$cfg"; then
     pct stop "$id" >/dev/null 2>&1 || true
     pct destroy "$id" >/dev/null 2>&1 || { say "NOTE: copy $id could not be removed. Do it yourself with: pct destroy $id"; return 0; }
   elif pct status "$id" >/dev/null 2>&1; then

@@ -918,6 +918,14 @@ route('POST', /^\/api\/dismiss$/, async ({ body, user }) => {
   return { state: queries.getState(user.id, type, id) };
 });
 
+// The state of the titles that are on the screen, asked again when the page comes back to the front: what you watched meanwhile (in a player
+// that passes the position on, in Kodi, in Plex or Jellyfin) then shows up in the lists you are looking at, without reloading.
+const STATES_MAX = 100;
+route('POST', /^\/api\/states$/, async ({ body, user }) => {
+  const items = (Array.isArray(body?.items) ? body.items : []).slice(0, STATES_MAX).map((x) => ref(x?.type, x?.tmdb_id));
+  return { states: items.map((x) => ({ type: x.type, tmdb_id: x.id, state: queries.getState(user.id, x.type, x.id) })) };
+});
+
 // Several titles at once (choosing in Discover): action = watched or dismiss, on = false undoes it.
 const BULK_MAX = 100;
 route('POST', /^\/api\/bulk$/, async ({ body, user }) => {
