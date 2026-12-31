@@ -84,14 +84,37 @@ export function createIptv({ db, conf, enabled, log }) {
   // playbacks at once are what a provider counts as connections. An entry that is still there after half a day was lost, not playing.
   const STALE = 12 * HOUR;
   const { noteOpen, noteClose, activity } = createActivity(live, STALE); // what happened with each title lately (activity.js)
-  const playingKeys = (srcId, exceptKey) => {
-    const keys = new Set();
-    for (const e of live) if (e.src === srcId && e.key !== exceptKey && Date.now() - e.since < STALE) keys.add(e.key);
-    return keys;
-  };
+  // A provider counts per login, not per source: the same login under two names is one account.
+  const accountOf = (src) => (src.kind === 'xtream' ? `x|${src.url}|${src.user}` : `m|${src.url}`).toLowerCase();
+  // Who has just been told that they can start keeps that place until their player asks for the video: account|user -> { key, until, at }.
+  const RESERVE = 60e3;
+  const reserved = new Map();
+  const reserve = (src, userId, key) => reserved.set(`${accountOf(src)}|${userId}`, { account: accountOf(src), user: userId, key, src: src.id, at: Date.now(), until: Date.now() + RESERVE });
+  // Everything that takes a connection of this account now, except this person's own playback of this title: [{ user, key, src, at, live: [] }].
+  function occupants(src, userId, key) {
+    const account = accountOf(src);
+    const now = Date.now();
+    const out = new Map();
+    const add = (o) => {
+      if (o.user === userId && o.key === key) return null;
+      const id = `${o.user}|${o.key}`;
+      if (!out.has(id)) out.set(id, { user: o.user, key: o.key, src: o.src, at: o.at, live: [] });
+      return out.get(id);
+    };
+    for (const e of live) if (e.account === account && now - e.since < STALE) add({ user: e.user, key: e.key, src: e.src, at: e.since })?.live.push(e);
+    for (const [k, r] of reserved) {
+      if (r.until < now) reserved.delete(k);
+      else if (r.account === account && r.user !== userId) add(r); // your own is only about what you start next
+    }
+    return [...out.values()];
+  }
+  // Which title of whom comes from another source than the one that was asked for, because that one was full: act -> { to, at }.
+  const moved = new Map();
+  const actOf = (srcId, userId, kind, id) => `${srcId}|${userId}|${kind}:${id}`;
+  // Whose stream was stopped by somebody else: the player tries to go on where it was, and that must not take the place again.
+  const kicked = new Map(); // act -> until
+  const stoppedFor = new Map(); // user id -> the names of who stopped their stream, until the website has said so
   const streaming = (srcId) => [...live].some((e) => e.src === srcId && Date.now() - e.since < STALE);
-  // How many titles may play at the same time at this source (0 = not watched). Only the provider from Settings has this setting.
-  const limitOf = (src) => (src.id === 0 ? Number(conf.maxStreams) || 0 : 0);
   const episodesCache = new Map(); // "source:series" -> { list, until }
 
   /* ---- sources ---- */
@@ -108,6 +131,7 @@ export function createIptv({ db, conf, enabled, log }) {
     secret: r.secret,
     owner: Number(r.user_id),
     label: r.label,
+    shared: !!r.shared,
     trusted: false,
     row: r,
   });
@@ -118,19 +142,27 @@ export function createIptv({ db, conf, enabled, log }) {
   const anyRow = db.prepare('SELECT 1 FROM iptv_sources s JOIN users u ON u.id = s.user_id WHERE u.disabled = 0 LIMIT 1');
 
   const isAdmin = (user) => user?.role === 'admin';
-  // The sources this user may use: their own, and as administrator also the provider from Settings. Other people's sources are never
-  // visible, not even to the administrator.
+  const activeUser = db.prepare('SELECT * FROM users WHERE id = ? AND disabled = 0');
+  const nameOf = (id) => activeUser.get(id)?.name || t('Somebody');
+  // Who belongs to the household may use the provider from Settings and the sources that an administrator shares.
+  const inHousehold = (user) => isAdmin(user) || !!user?.can_iptv;
+  const householdSize = db.prepare("SELECT COUNT(*) AS n FROM users WHERE disabled = 0 AND (role = 'admin' OR can_iptv = 1)");
+  const rowsShared = db.prepare("SELECT s.* FROM iptv_sources s JOIN users u ON u.id = s.user_id WHERE s.shared = 1 AND u.role = 'admin' AND u.disabled = 0 ORDER BY s.id");
+  // How many titles may play at the same time at this source (0 = not watched). Not filled in: one, as soon as more people can use it.
+  function limitOf(src) {
+    const set = src.id === 0 ? conf.maxStreams : src.row?.max_streams;
+    if (set !== null && set !== undefined) return Number(set) || 0;
+    return (src.id === 0 || src.shared) && householdSize.get().n > 1 ? 1 : 0;
+  }
+  // The sources this user may use: their own, and those of the household (the provider from Settings and what an administrator shares).
+  // Other people's own sources are never visible, not even to the administrator.
   function sourcesFor(user) {
     const own = rowsOf.all(Number(user.id)).map(fromRow);
-    const s0 = isAdmin(user) ? settingsSource() : null;
-    return s0 ? [s0, ...own] : own;
+    if (!inHousehold(user)) return own;
+    const s0 = settingsSource();
+    return [...(s0 ? [s0] : []), ...own, ...rowsShared.all().map(fromRow).filter((s) => s.owner !== Number(user.id))];
   }
   const resolve = (user, id) => sourcesFor(user).find((s) => s.id === Number(id)) || null;
-  const byId = (id) => {
-    if (Number(id) === 0) return settingsSource();
-    const r = rowById.get(Number(id));
-    return r ? fromRow(r) : null;
-  };
 
   /* ---- verbinden ---- */
 
@@ -192,29 +224,31 @@ export function createIptv({ db, conf, enabled, log }) {
 
   /* ---- signed addresses ---- */
 
-  // A player gets /iptv/<source>/<kind>/<number>.<type>?e=<expires>&t=<signature>. The signature depends on the source and on the login
+  // A player gets /iptv/<source>/<kind>/<number>.<type>?e=<expires>&t=<signature>&u=<user>&w=<title>. u is for whom it is, so that the app knows
+  // who is watching; w the title (m603, t1399.1.2), to find it at another source when this one is full. The signature depends on the source and on the login
   // details: whoever tries to guess another number does not get through, after another password old addresses stop working, and an address
   // works for one day at most. A player cannot send a cookie, so the signature is the key. The random key of this installation goes into it:
   // without that, whoever has one address could try passwords of the provider against it until the signature fits.
   const installKey = signingSecret(db);
   const secretOf = (src) => crypto.createHmac('sha256', installKey).update([`${brand.slug}-iptv-3`, src.id, src.url, src.user, src.password, src.secret].join('\0')).digest();
-  const sign = (src, path, exp) => crypto.createHmac('sha256', secretOf(src)).update(`${path}\0${exp}`).digest('hex').slice(0, 32);
-  function streamPath(src, kind, id, ext, now = Date.now()) {
+  const sign = (src, path, exp, userId, what) => crypto.createHmac('sha256', secretOf(src)).update(`${path}\0${exp}\0${userId}\0${what}`).digest('hex').slice(0, 32);
+  function streamPath(src, kind, id, ext, user, what, now = Date.now()) {
     const exp = Math.floor(now / 1000) + STREAM_TTL;
     const path = `${src.id}/${kind}/${id}.${ext}`;
-    return `/iptv/${path}?e=${exp}&t=${sign(src, path, exp)}`;
+    return `/iptv/${path}?e=${exp}&t=${sign(src, path, exp, user.id, what)}&u=${user.id}&w=${what}`;
   }
-  // Returns the source if the address is right, not expired and the source still exists; otherwise null.
-  function verify(srcId, kind, id, ext, e, tt, now = Date.now()) {
-    if (typeof tt !== 'string' || !/^\d{1,12}$/.test(String(e))) return null;
+  // Returns { src, user } if the address is right and not expired, and this user may (still) use the source; otherwise null.
+  function verify(srcId, kind, id, ext, { e, t: tt, u, w }, now = Date.now()) {
+    if (typeof tt !== 'string' || !/^\d{1,12}$/.test(String(e)) || !/^\d{1,9}$/.test(String(u)) || !/^(?:m\d{1,9}|t\d{1,9}\.\d{1,5}\.\d{1,5})$/.test(String(w))) return null;
     const exp = Number(e);
     const left = exp - Math.floor(now / 1000);
     if (left <= 0 || left > STREAM_TTL + 60) return null;
-    const src = byId(srcId);
+    const user = activeUser.get(Number(u));
+    const src = user && resolve(user, srcId);
     if (!src) return null;
-    const want = Buffer.from(sign(src, `${src.id}/${kind}/${id}.${ext}`, exp));
+    const want = Buffer.from(sign(src, `${src.id}/${kind}/${id}.${ext}`, exp, u, w));
     const got = Buffer.from(tt);
-    return want.length === got.length && crypto.timingSafeEqual(want, got) ? src : null;
+    return want.length === got.length && crypto.timingSafeEqual(want, got) ? { src, user } : null;
   }
 
   /* ---- reading the list ---- */
@@ -745,7 +779,7 @@ export function createIptv({ db, conf, enabled, log }) {
   }
 
   // How many sources someone may have. The administrator may always have a few, even if users may not.
-  const limitFor = (user) => (isAdmin(user) ? Math.max(conf.maxPerUser, 3) : conf.maxPerUser);
+  const limitFor = (user) => (isAdmin(user) ? Math.max(conf.maxPerUser, 10) : conf.maxPerUser);
   const mayAdd = (user) => limitFor(user) > 0;
 
   function view(r) {
@@ -761,6 +795,8 @@ export function createIptv({ db, conf, enabled, log }) {
       status: r.status || null,
       ok: r.status_ok == null ? null : !!r.status_ok,
       refreshing: running.has(Number(r.id)),
+      shared: !!r.shared, // the household may use it
+      max_streams: r.max_streams ?? null, // null = not filled in
       schedule: r.schedule || '', // empty = the times from Settings
       next: nextSlot(r.schedule || conf.refreshAt),
     };
@@ -781,9 +817,20 @@ export function createIptv({ db, conf, enabled, log }) {
     return s;
   };
   const scheduleRow = db.prepare('UPDATE iptv_sources SET schedule = ? WHERE id = ?');
-  const setSchedule = (id, body) => {
+  const sharingRow = db.prepare('UPDATE iptv_sources SET shared = ?, max_streams = ? WHERE id = ?');
+  const streamsFrom = (body, old = null) => {
+    if (body?.max_streams === undefined) return old;
+    if (body.max_streams === null || body.max_streams === '') return null;
+    const n = Number(body.max_streams);
+    if (!Number.isInteger(n) || n < 0 || n > 10) throw httpError(400, t('Enter how many streams may play at the same time: 0 to 10'));
+    return n;
+  };
+  // What does not need the provider: the times, whether the household may use it (only an administrator decides that) and how many at once.
+  const setExtras = (user, id, body) => {
     const s = scheduleFrom(body);
     if (s !== undefined) scheduleRow.run(s, id);
+    const r = rowById.get(id);
+    sharingRow.run(body?.shared === undefined || !isAdmin(user) ? r.shared : body.shared ? 1 : 0, streamsFrom(body, r.max_streams), id);
   };
   const ownRow = (user, id) => rowsOf.all(Number(user.id)).find((r) => Number(r.id) === Number(id)) || null;
 
@@ -798,6 +845,65 @@ export function createIptv({ db, conf, enabled, log }) {
       throw httpError(400, t('The connection to the provider failed: {why}', { why }));
     }
   };
+
+  /* ---- one household, several subscriptions: who gets which connection ---- */
+
+  const viewId = (act) => crypto.createHmac('sha256', installKey).update(`view\0${act}`).digest('hex').slice(0, 16);
+  const STICKY = 5 * 60e3;
+  const hasRoom = (x, userId) => {
+    const limit = limitOf(x.src);
+    return !limit || occupants(x.src, userId, `${x.kind}:${x.id}`).length < limit;
+  };
+  // Where does this request get its video? asked = what the address says. Normally that one; when its account is full, the same title at
+  // another source. That is another file, so it can only be chosen when a player starts at the beginning (fresh): whoever seeks stays where
+  // they are. Returns null when there is no room.
+  async function place(asked, user, act, fresh, elsewhere) {
+    const me = Number(user.id);
+    if ((kicked.get(act) || 0) > Date.now()) {
+      if (!fresh) return null;
+      kicked.delete(act);
+    }
+    const m = moved.get(act);
+    const playing = m && ([...live].some((e) => e.act === act) || Date.now() - m.at < STICKY);
+    if (m && (playing || !fresh)) {
+      const to = { ...m.to, src: resolve(user, m.to.src.id) }; // it can have been changed or taken away since
+      return to.src && hasRoom(to, me) ? to : null;
+    }
+    if (hasRoom(asked, me)) {
+      moved.delete(act);
+      return asked;
+    }
+    if (!fresh || [...live].some((e) => e.act === act)) return null;
+    for (const x of await elsewhere().catch(() => [])) {
+      if (!hasRoom(x, me)) continue;
+      api.move(user, asked, x);
+      trace(x.src, 'info', t('playing: the other source is in use, so this one is used'), undefined, t('playing: the other source is in use, so this one is used'));
+      return x;
+    }
+    return hasRoom(asked, me) ? asked : null;
+  }
+  // Whose streams have to stop to make room for this title: a person's own first, then those of who does not go first, the newest first.
+  // null = this person may not stop enough of them.
+  function victims(src, user, kind, id) {
+    const me = Number(user.id);
+    const limit = limitOf(src);
+    const all = occupants(src, me, `${kind}:${id}`);
+    const rank = (o) => (o.user === me ? 0 : activeUser.get(o.user)?.iptv_priority ? 2 : 1);
+    const list = all.filter((o) => o.user === me || user.iptv_priority).sort((a, b) => rank(a) - rank(b) || b.at - a.at);
+    const need = all.length - limit + 1;
+    return !limit || need <= 0 ? [] : list.length >= need ? list.slice(0, need) : null;
+  }
+  function kick(o, by) {
+    for (const [k, r] of reserved) if (r.user === o.user && r.key === o.key) reserved.delete(k);
+    for (const e of o.live) {
+      live.delete(e);
+      kicked.set(e.act, Date.now() + 60e3);
+      e.res.destroy();
+    }
+    if (kicked.size > 100) for (const [k, until] of kicked) if (until < Date.now()) kicked.delete(k);
+    if (o.user !== Number(by.id) && o.live.length) stoppedFor.set(o.user, [...new Set([...(stoppedFor.get(o.user) || []), by.name])]);
+    return o.live.length;
+  }
 
   const api = {
     summary,
@@ -861,7 +967,7 @@ export function createIptv({ db, conf, enabled, log }) {
     /* ---- My account: own sources ---- */
 
     list(user) {
-      return { sources: rowsOf.all(Number(user.id)).map(view), max: limitFor(user), allowed: mayAdd(user), schedule: conf.refreshAt };
+      return { sources: rowsOf.all(Number(user.id)).map(view), max: limitFor(user), allowed: mayAdd(user), schedule: conf.refreshAt, household: sourcesFor(user).filter((s) => s.owner !== Number(user.id)).map((s) => s.label) };
     },
 
     async add(user, body) {
@@ -870,11 +976,12 @@ export function createIptv({ db, conf, enabled, log }) {
         throw httpError(409, t('You can have at most {v1} IPTV sources. Remove one first.', { v1: limitFor(user) }));
       }
       scheduleFrom(body);
+      streamsFrom(body);
       const spec = normalize(body, null); // an address that is already rejected on reading costs nothing
       throttle(user); // whatever opens a connection after that counts too: that way the app does not become a way to probe other servers
       await checked({ id: -1, trusted: false, ...spec, user: spec.user });
       const r = insertRow.run(Number(user.id), spec.kind, spec.label, spec.url, spec.user || null, spec.password || null, crypto.randomBytes(24).toString('hex'), Date.now());
-      setSchedule(Number(r.lastInsertRowid), body);
+      setExtras(user, Number(r.lastInsertRowid), body);
       const row = rowById.get(Number(r.lastInsertRowid));
       background(fromRow(row));
       return view(row);
@@ -885,11 +992,12 @@ export function createIptv({ db, conf, enabled, log }) {
       if (!row) throw httpError(404, t('This IPTV source does not exist'));
       const cur = fromRow(row);
       scheduleFrom(body);
+      streamsFrom(body);
       const spec = normalize(body, cur);
       const changed = spec.url !== cur.url || spec.user !== cur.user || spec.password !== cur.password;
       if (!changed) {
         renameRow.run(spec.label, cur.id);
-        setSchedule(cur.id, body);
+        setExtras(user, cur.id, body);
         return view(ownRow(user, id));
       }
       if (running.has(cur.id)) throw httpError(409, t('The list is being fetched now. Try again in a minute.'));
@@ -901,7 +1009,7 @@ export function createIptv({ db, conf, enabled, log }) {
         dropItems.run(cur.id);
         dropEps.run(cur.id);
       });
-      setSchedule(cur.id, body);
+      setExtras(user, cur.id, body);
       background(fromRow(ownRow(user, id)));
       return view(ownRow(user, id));
     },
@@ -993,13 +1101,27 @@ export function createIptv({ db, conf, enabled, log }) {
 
     // Fetches the video from the provider and passes it on, with support for seeking (Range). Only for addresses that the app itself has
     // signed (see verify). The address with the login never ends up in any response.
-    async stream({ src, kind, id, ext, method, range, res }) {
+    // elsewhere: async () => the same title at other sources, [{ src, kind, id, ext }], for when this one is full.
+    async stream({ src, kind, id, ext, method, range, res, user, ip = '', elsewhere = async () => [] }) {
       let entry = null; // this playback in `live`, as soon as it is registered
       const text = (status, msg) => {
         if (entry) live.delete(entry); // not playing: do not keep the place taken until the connection closes
         if (!res.headersSent) res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(msg);
       };
+      const act = actOf(src.id, user.id, kind, id);
+      if (method !== 'HEAD') {
+        const go = await place({ src, kind, id, ext }, user, act, !range || /^bytes=0-/i.test(range), elsewhere);
+        if (!go) {
+          const limit = limitOf(src);
+          trace(src, 'warn', tn(limit, 'playing {what}: not started, {n} stream is already playing and the subscription allows only {n}', 'playing {what}: not started, {n} streams are already playing and the subscription allows only {n}', { what: kind === 'movie' ? t('movie') : t('episode'), n: limit }), undefined, t('playing: not started, the number of streams at the same time has been reached'));
+          return text(409, tn(limit, 'IPTV is already in use: your subscription allows {n} stream at the same time. Stop the other one first.', 'IPTV is already in use: your subscription allows {n} streams at the same time. Stop one of them first.', { n: limit }));
+        }
+        ({ src, kind, id, ext } = go);
+        // Registered before the connection to the provider is opened, so that a second request right after it already sees this one.
+        entry = { res, kodi: /kodi/i.test(String(res.req?.headers?.['user-agent'] || '')), ip, src: src.id, account: accountOf(src), user: Number(user.id), key: `${kind}:${id}`, act, since: Date.now(), start: 0, sent: 0, total: null };
+        live.add(entry);
+      }
       let upstream;
       if (src.kind === 'm3u') {
         const row = kind === 'movie' ? itemById.get(src.id, 'movie', Number(id)) : epUrl.get(src.id, Number(id));
@@ -1013,27 +1135,15 @@ export function createIptv({ db, conf, enabled, log }) {
       const t0 = Date.now();
       // The log says which kind (movie, series) and how it went, never which title or for whom.
       const what = `${kind === 'movie' ? t('movie') : t('episode')}${range ? t(' (seeking)') : ''}`;
-      // Does the subscription have room? Another title that is playing already takes the connection. Whoever has the same title open
-      // (a player that seeks or reads the end of the file) is the same playback. Probing with HEAD does not play anything.
-      const key = `${kind}:${id}`;
-      const limit = method === 'HEAD' ? 0 : limitOf(src);
-      if (limit > 0 && playingKeys(src.id, key).size >= limit) {
-        const msg = tn(limit, 'playing {what}: not started, {n} stream is already playing and the subscription allows only {n}', 'playing {what}: not started, {n} streams are already playing and the subscription allows only {n}', { what, n: limit });
-        trace(src, 'warn', msg, undefined, t('playing: not started, the number of streams at the same time has been reached'));
-        return text(409, tn(limit, 'IPTV is already in use: your subscription allows {n} stream at the same time. Stop the other one first.', 'IPTV is already in use: your subscription allows {n} streams at the same time. Stop one of them first.', { n: limit }));
-      }
-      // Registered before the connection to the provider is opened, so that a second request right after it already sees this one.
-      entry = { res, kodi: /kodi/i.test(String(res.req?.headers?.['user-agent'] || '')), src: src.id, key, since: Date.now(), start: 0, sent: 0, total: null };
-      if (method !== 'HEAD') {
+      if (entry) {
         const mine = entry;
-        live.add(mine);
         noteOpen(mine);
         res.on('close', () => {
           live.delete(mine);
           noteClose(mine);
+          const m = moved.get(act);
+          if (m) m.at = Date.now();
         });
-      } else {
-        entry = null;
       }
       let r;
       try {
@@ -1094,31 +1204,68 @@ export function createIptv({ db, conf, enabled, log }) {
 
     activity,
 
-    // Is another title playing at this source, with no room left for this one (Settings: streams at the same time)?
-    busy(src, kind, id) {
+    // How many at once is watched at this source (then whoever plays asks first whether there is room).
+    guarded: (src) => limitOf(src) > 0,
+    // The names of who takes the last connection of this source, or null if this person can start the title.
+    inUseBy(src, user, kind, id) {
       const limit = limitOf(src);
-      return limit > 0 && playingKeys(src.id, `${kind}:${id}`).size >= limit;
+      const list = limit ? occupants(src, Number(user.id), `${kind}:${id}`) : [];
+      return limit && list.length >= limit ? [...new Set(list.map((o) => o.user))] : null;
     },
-
-    // Closes what other titles have open at this source (and with them the connections to the provider), to make room. Returns the number.
-    async release(src, kind, id) {
-      let n = 0;
-      for (const e of [...live]) {
-        if (e.src !== src.id || e.key === `${kind}:${id}`) continue;
-        n++;
-        live.delete(e);
-        e.res.destroy();
-      }
+    nameOf,
+    // Keeps the place for this person's player, that will ask for the video in a moment.
+    hold: (src, user, kind, id) => reserve(src, Number(user.id), `${kind}:${id}`),
+    letGo(src, user) {
+      reserved.delete(`${accountOf(src)}|${user.id}`);
+    },
+    // From now on this title comes from another source for this person: from = what the address says, to = { src, kind, id, ext }.
+    move(user, from, to) {
+      moved.set(actOf(from.src.id, user.id, from.kind, from.id), { to, at: Date.now() });
+      reserve(to.src, Number(user.id), `${to.kind}:${to.id}`);
+      if (moved.size > 200) moved.delete(moved.keys().next().value);
+    },
+    victims,
+    // Stops what victims() gave, and with it the connections to the provider, and keeps the place for this title.
+    async release(src, user, kind, id, list) {
+      reserve(src, Number(user.id), `${kind}:${id}`);
+      const n = list.reduce((sum, o) => sum + kick(o, user), 0);
       // The provider needs a moment to see that the connection is gone. Starting the next title straight away would count as two.
       if (n) await new Promise((done) => setTimeout(done, 1500));
-      return n;
     },
 
-    // Closes the streams that Kodi has open (and with them the connection to the provider). Returns the number.
-    dropKodiStreams() {
+    // Who is watching through IPTV now, at the sources this user can use: [{ id, name, source, since, mine, may_stop }]. No titles.
+    now(user) {
+      const mine = new Map(sourcesFor(user).map((s) => [s.id, s]));
+      const out = new Map();
+      for (const e of live) {
+        if (!mine.has(e.src) || Date.now() - e.since >= STALE) continue;
+        const own = e.user === Number(user.id);
+        const was = out.get(e.act);
+        if (was) was.since = Math.min(was.since, e.since);
+        else out.set(e.act, { id: viewId(e.act), name: nameOf(e.user), source: mine.get(e.src).label, since: e.since, mine: own, may_stop: own || !!user.iptv_priority });
+      }
+      return [...out.values()].sort((a, b) => a.since - b.since);
+    },
+    stop(user, id) {
+      const list = this.now(user).filter((x) => x.id === id);
+      if (!list.length) throw httpError(404, t('This stream has already stopped.'));
+      if (!list[0].may_stop) throw httpError(403, t("You may not stop somebody else's stream."));
+      const mine = [...live].filter((e) => viewId(e.act) === id);
+      kick({ user: mine[0].user, key: mine[0].key, live: mine }, user);
+    },
+    // Who stopped this person's stream since the last time the website asked.
+    stoppedBy(userId) {
+      const names = stoppedFor.get(userId) || [];
+      stoppedFor.delete(userId);
+      return names;
+    },
+
+    // Closes the streams that one Kodi has open (and with them the connection to the provider): what was started on it (acts), and what comes
+    // from its address and was not started on another one. Returns the number.
+    dropKodiStreams({ acts = [], others = [], ip = null } = {}) {
       let n = 0;
       for (const e of [...live]) {
-        if (!e.kodi) continue;
+        if (!e.kodi || !(acts.includes(e.act) || (ip && e.ip === ip && !others.includes(e.act)))) continue;
         n++;
         e.res.destroy();
       }

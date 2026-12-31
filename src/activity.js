@@ -8,8 +8,11 @@ export function createActivity(live = new Set(), STALE = 12 * HOUR) {
   // provider cut it (nobody reading for two minutes, for example while paused) or the player closed it. Whoever asks afterwards
   // whether something was watched to the end (iptvwatch.js) reads it here. Only a key and times: no title, no user.
   const activity = new Map(); // "source|kind:id" -> { opened, closed, cut }
+  // One playback: what a player asked for, and for IPTV also who (two people with the same film are two viewings). For IPTV that is what was
+  // asked, not the source that it really came from (iptv.js can go to another one).
+  const idOf = (e) => e.act || `${e.src}|${e.key}`;
   const noteOpen = (e) => {
-    const k = `${e.src}|${e.key}`;
+    const k = idOf(e);
     const a = activity.get(k);
     if (a && (a.closed === null || Date.now() - a.closed < 6 * HOUR)) {
       if (a.closed !== null && Date.now() - a.closed > 30e3) Object.assign(a, { pos: null, long: 0 }); // played again (not a player that seeks): what we knew about last time no longer counts
@@ -24,7 +27,7 @@ export function createActivity(live = new Set(), STALE = 12 * HOUR) {
   // every seek). The long one that was opened last is the playing; where it stopped is where the file was read up to.
   const MAIN_BYTES = 2 * 1024 * 1024;
   const noteClose = (e) => {
-    const a = activity.get(`${e.src}|${e.key}`);
+    const a = activity.get(idOf(e));
     if (a && e.total > 0 && e.sent >= Math.min(MAIN_BYTES, e.total * 0.05)) {
       a.long = (a.long || 0) + 1;
       // end: it was sent (nearly) to the end of the file, and a good part of it (not just the index at the end that a player reads first).
@@ -32,7 +35,7 @@ export function createActivity(live = new Set(), STALE = 12 * HOUR) {
       const end = e.start + e.sent >= e.total - Math.min(64 * 1024, e.total * 0.001) && e.sent >= e.total * 0.05;
       if (!a.pos || e.since >= a.pos.since) a.pos = { since: e.since, start: e.start, offset: Math.min(e.total, e.start + e.sent), total: e.total, wall: Date.now() - e.since, end };
     }
-    if ([...live].some((o) => o !== e && o.src === e.src && o.key === e.key)) return; // another request of the same title is still open
+    if ([...live].some((o) => o !== e && idOf(o) === idOf(e))) return; // another request of the same title is still open
     if (a) Object.assign(a, { closed: Date.now(), cut: !!e.cut });
   };
 
@@ -42,15 +45,15 @@ export function createActivity(live = new Set(), STALE = 12 * HOUR) {
     noteClose,
 
     // What this source's title (kind and number) has been doing: { live, opened, lastOpen, closed, cut, pos }, or null if nothing was seen.
-    activity(srcId, kind, id) {
-      const key = `${kind}:${id}`;
-      const a = activity.get(`${srcId}|${key}`);
+    activity(srcId, kind, id, userId) {
+      const act = userId == null ? `${srcId}|${kind}:${id}` : `${srcId}|${userId}|${kind}:${id}`;
+      const a = activity.get(act);
       if (!a) return null;
       // pos: how far the file was read by the playing request ({ offset, total }, in bytes; start is where it began, end whether it was read
       // to the end of the file) and whether that was the only long one (nothing sought: then the player cannot have got further than the
       // time that has passed), or null if that is not known.
       const pos = a.pos ? { offset: a.pos.offset, total: a.pos.total, plain: a.long === 1 && a.pos.start < a.pos.total * 0.01, wall: a.pos.wall, start: a.pos.start, end: !!a.pos.end } : null;
-      return { live: [...live].some((e) => e.src === srcId && e.key === key && Date.now() - e.since < STALE), opened: a.opened, lastOpen: a.lastOpen, closed: a.closed, cut: a.cut, pos };
+      return { live: [...live].some((e) => idOf(e) === act && Date.now() - e.since < STALE), opened: a.opened, lastOpen: a.lastOpen, closed: a.closed, cut: a.cut, pos };
     },
   };
 }

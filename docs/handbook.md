@@ -149,7 +149,7 @@ The full list with explanations is in [`.env.example`](.env.example). You can on
 | `TRUSTED_USER_HEADER` | Let a proxy such as Authelia handle logging in (for example `Remote-User`) |
 | `TV_PROFILES` | "Who's watching?" on the TV (1 = on, 0 = off) |
 | `IPTV_USER_SOURCES` | Number of own IPTV sources per user (default 3; 0 = admin only) |
-| `IPTV_MAX_STREAMS` | How many IPTV titles your subscription allows at the same time (0 or empty = not watched); can also be filled in under Settings |
+| `IPTV_MAX_STREAMS` | How many IPTV titles your subscription allows at the same time (empty = one as soon as more people of the household use it, 0 = not watched); can also be filled in under Settings |
 | `IPTV_REFRESH_AT` | When the IPTV list is read, in server time (default `16:00`). More times: `07:00,19:00`; only on some days: `16:00/67` (1 = Monday); never by itself: `off`. Can also be chosen under Settings |
 
 ## Logging in and users
@@ -454,13 +454,25 @@ Good to know:
 
 ### Not too many streams at once
 
-If your subscription allows only one stream at a time, a second stream breaks the first or shows a black screen. So under Settings, Connections, IPTV, fill in at **Streams at the same time** how many titles your subscription allows at once (usually `1`). Empty or `0` means: do not watch, as before.
+If your subscription allows only one stream at a time, a second stream breaks the first or shows a black screen. So under Settings, Connections, IPTV, fill in at **Streams at the same time** how many titles your subscription allows at once (usually `1`). Empty means: one as soon as more people of the household use it, and not watched if you are alone. `0` means: never watch.
 
-- **A second title is refused.** If a title is already playing through WhatshIT and you start another, WhatshIT shows the message *IPTV is already in use* instead of opening the stream at your provider. The same title in two places, or seeking within a title, counts as one.
+- **A second title is refused.** If a title is already playing through WhatshIT and you start another, WhatshIT shows the message *IPTV is already in use* instead of opening the stream at your provider. The same title in two places for the same person, or seeking within a title, counts as one. If two people watch the same title, those are two connections.
 - **Play on the TV asks what you want.** If IPTV is in use, the button asks whether the other stream may be stopped. If you say yes, WhatshIT closes that stream, waits a moment for your provider to release the connection and then starts the new one on Kodi.
 - **The list is not read while a stream is playing.** The daily update and the button also leave IPTV alone then and try again later (the daily update every minute, until the stream is done). This applies to every source, also users' own IPTV, and does not count as an attempt.
-- **The limit of WhatshIT.** WhatshIT only sees what plays through WhatshIT. If you watch in another app with the same login at the same time (IPTV Smarters, IBO Player and the like), WhatshIT does not notice. Use a separate login per app for that, or close the other app first. The limit only applies to the provider under Settings; you cannot set it for a user's own IPTV.
+- **The limit of WhatshIT.** WhatshIT only sees what plays through WhatshIT. If you watch in another app with the same login at the same time (IPTV Smarters, IBO Player and the like), WhatshIT does not notice. Use a separate login per app for that, or close the other app first. For a source of your own or a shared one you set the number under Settings, **My IPTV**.
 - If a stream passes nothing on for two minutes (for example when paused), WhatshIT closes it itself and the place is free again. A stream that stays open for more than twelve hours no longer counts.
+
+### Sharing IPTV with the household
+
+Everybody in the house can use the same IPTV and the same Kodi's. WhatshIT only keeps track of who is watching, so that there are not too many people on one subscription at the same time.
+
+1. **Who belongs to it.** Under Settings, Users, **Edit**, tick **Belongs to the household**. That person then sees the provider from Settings, Connections and every shared source. An admin always belongs to it. Watching via Kodi is a separate tick.
+2. **More sources.** As an admin, add every next subscription under Settings, **My IPTV** (up to ten), with **The whole household may use this source** ticked. At **Streams at the same time**, enter what the subscription allows.
+3. **Changing by itself.** If a subscription is in use, WhatshIT looks for the same movie or episode at another source that has room, and plays it there. You then see *plays through …*. That only happens at the start: who is already watching stays at their source.
+4. **Going first.** If there is no room anywhere, you see who is watching. If you have the tick **Goes first at IPTV**, WhatshIT asks whether that stream may stop. First a stream of your own goes, then one of somebody who does not go first, and last one of somebody who also goes first. The other person gets a message about it in WhatshIT. Without this tick you have to wait. With the update to this version admins were given this tick.
+5. **Watching now.** Under Settings, **My IPTV** you see who is watching, through which source and since when, without the title. You can stop your own stream there, and if you go first also somebody else's.
+
+WhatshIT counts per login: if the same subscription is in the list twice, it counts as one. Nobody sees the login itself, also not with a shared source.
 
 ### Users' own IPTV
 
@@ -471,7 +483,7 @@ Every user (and the admin) can add their own source under **Settings, My IPTV**.
 
 When adding, WhatshIT checks at once whether the login or the list is right; if not, nothing is saved and it says why. After that it reads the list in the background, and then once a day at the daily update (also after a failed attempt), or sooner with **Refresh now** (not within half an hour of the previous attempt, also not for the admin). A list with more than 400,000 entries is cut off.
 
-What a user adds is **theirs alone**: other users do not see it, and neither does the admin (during synchronisation they only see a number, such as "2 sources of users refreshed"). The login and the links never go back to the screen, the API, the log or a message; Kodi and phones only get an address of WhatshIT. They are, like your other keys, in the database (`whatshit.db`); that is only readable by the service. It is used for **Watch** as with the admin's IPTV. **Play on the TV** works with an own source for whoever may watch via the admin's Kodi. Disabling a user stops the refreshing and the playing of their addresses; if you delete them, their sources and lists disappear.
+What a user adds is **theirs alone**, unless an admin shares their source with the household: other users do not see it, and neither does the admin (during synchronisation they only see a number, such as "2 sources of users refreshed"). The login and the links never go back to the screen, the API, the log or a message; Kodi and phones only get an address of WhatshIT. They are, like your other keys, in the database (`whatshit.db`); that is only readable by the service. It is used for **Watch** as with the admin's IPTV. **Play on the TV** works with an own source for whoever may watch via the admin's Kodi. Disabling a user stops the refreshing and the playing of their addresses; if you delete them, their sources and lists disappear.
 
 **Security.** A user types in an address themselves, and WhatshIT goes there. Without precautions you could in this way reach your router, Plex, Proxmox or a cloud's metadata through WhatshIT. That is why:
 

@@ -559,6 +559,15 @@ function ensureColumns(db) {
   // Languages this user does not want to see in Discover (3.24.0): JSON, { movie: ['ko'], tv: [] }.
   if (!hasColumn(db, 'users', 'hide_langs')) db.exec('ALTER TABLE users ADD COLUMN hide_langs TEXT');
   // When the list of this source is read (3.28.0, see schedule.js). Empty = at the times from Settings.
+  // One household, several IPTV subscriptions (3.32.0). shared: the administrator lets the household use this source. max_streams: how many
+  // may play at the same time, empty = one as soon as more people can use it, 0 = not watched.
+  if (!hasColumn(db, 'iptv_sources', 'shared')) db.exec('ALTER TABLE iptv_sources ADD COLUMN shared INTEGER NOT NULL DEFAULT 0');
+  if (!hasColumn(db, 'iptv_sources', 'max_streams')) db.exec('ALTER TABLE iptv_sources ADD COLUMN max_streams INTEGER');
+  // can_iptv: belongs to the household, so may use its IPTV. iptv_priority: may stop somebody else's stream when nothing is free.
+  if (!hasColumn(db, 'users', 'can_iptv')) db.exec('ALTER TABLE users ADD COLUMN can_iptv INTEGER NOT NULL DEFAULT 0');
+  if (!hasColumn(db, 'users', 'iptv_priority')) {
+    db.exec("ALTER TABLE users ADD COLUMN iptv_priority INTEGER NOT NULL DEFAULT 0; UPDATE users SET iptv_priority = 1 WHERE role = 'admin'");
+  }
   if (!hasColumn(db, 'iptv_sources', 'schedule')) db.exec('ALTER TABLE iptv_sources ADD COLUMN schedule TEXT');
   // May open titles on a TV of the house (3.27.0). Off until the administrator allows it.
   if (!hasColumn(db, 'users', 'can_tv')) db.exec('ALTER TABLE users ADD COLUMN can_tv INTEGER NOT NULL DEFAULT 0');
@@ -581,7 +590,7 @@ function ensureDefaultUser(db, o = {}) {
   if (existing) return Number(existing.id);
   const r = db
     .prepare(
-      'INSERT INTO users(name, plex_token, jellyfin_user_id, jellyfin_name, writeback, created_at) VALUES(?, ?, ?, ?, 1, ?)',
+      'INSERT INTO users(name, plex_token, jellyfin_user_id, jellyfin_name, writeback, iptv_priority, created_at) VALUES(?, ?, ?, ?, 1, 1, ?)',
     )
     .run(o.defaultUser || t('Me'), o.plexToken || null, o.jellyfinUserId || null, o.jellyfinUser || null, Date.now());
   return Number(r.lastInsertRowid);

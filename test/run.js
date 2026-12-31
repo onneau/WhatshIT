@@ -3018,7 +3018,7 @@ try {
       let src = (await me.get('/api/sources/movie/603')).data;
       assert.deepEqual(src.iptv.items.map((i) => [i.ext_id, i.name, i.exact]), [[504, 'The Matrix 4K [NL]', true], [501, 'NL - The Matrix (1999)', true]],
         'the Matrix from 2021 is another movie; the provider number 504 comes first');
-      assert.match(src.iptv.items[0].stream, /^\/iptv\/0\/movie\/504\.mkv\?e=\d{10}&t=[0-9a-f]{32}$/);
+      assert.match(src.iptv.items[0].stream, /^\/iptv\/0\/movie\/504\.mkv\?e=\d{10}&t=[0-9a-f]{32}&u=\d+&w=[mt][\d.]+$/);
       assert.equal(src.iptv.kodi, true);
       const shown = JSON.stringify(src);
       for (const hidden of [KEYS.iptvPassword, KEYS.iptvUser, '127.0.0.1']) assert.ok(!shown.includes(hidden), `the answer contains nothing of the login or the server (${hidden})`);
@@ -3683,19 +3683,23 @@ try {
       // An address that the app did not issue itself does nothing, and does not even reach the provider.
       const seen = X.streams.length;
       const [, goodE, good] = path501.match(/\/iptv\/0\/movie\/501\.mkv\?e=(\d+)&t=(\w+)/);
-      const q = `e=${goodE}&t=${good}`;
+      const who = path501.slice(path501.indexOf('&u=')); // for whom and which title: part of the signature as well
+      const q = `e=${goodE}&t=${good}${who}`;
       const past = Math.floor(Date.now() / 1000) - 10;
       for (const bad of [
-        '/iptv/0/movie/501.mkv', '/iptv/0/movie/501.mkv?t=', `/iptv/0/movie/501.mkv?e=${goodE}&t=${'0'.repeat(32)}`, `/iptv/0/movie/501.mkv?e=${goodE}&t=${good.slice(0, 31)}`,
+        '/iptv/0/movie/501.mkv', '/iptv/0/movie/501.mkv?t=', `/iptv/0/movie/501.mkv?e=${goodE}&t=${'0'.repeat(32)}${who}`, `/iptv/0/movie/501.mkv?e=${goodE}&t=${good.slice(0, 31)}${who}`,
         `/iptv/0/movie/502.mkv?${q}`, `/iptv/0/movie/501.mp4?${q}`, `/iptv/0/series/501.mkv?${q}`, `/iptv/0/movie/../api/users?${q}`,
         `/iptv/0/movie/501.mkv/extra?${q}`, `/iptv/0/movie/501.verylongext?${q}`,
         `/iptv/movie/501.mkv?${q}`, // the old address without source
         `/iptv/5/movie/501.mkv?${q}`, // a source that does not exist
-        `/iptv/0/movie/501.mkv?t=${good}`, // without expiry time
-        `/iptv/0/movie/501.mkv?e=${Number(goodE) + 1}&t=${good}`, // verlooptijd aangepast
-        `/iptv/0/movie/501.mkv?e=${past}&t=${good}`, // expired
-        `/iptv/0/movie/501.mkv?e=${Number(goodE) + 10 * 86400}&t=${good}`, // too far ahead
-        `/iptv/0/movie/501.mkv?e=abc&t=${good}`,
+        `/iptv/0/movie/501.mkv?t=${good}${who}`, // without expiry time
+        `/iptv/0/movie/501.mkv?e=${Number(goodE) + 1}&t=${good}${who}`, // verlooptijd aangepast
+        `/iptv/0/movie/501.mkv?e=${past}&t=${good}${who}`, // expired
+        `/iptv/0/movie/501.mkv?e=${Number(goodE) + 10 * 86400}&t=${good}${who}`, // too far ahead
+        `/iptv/0/movie/501.mkv?e=abc&t=${good}${who}`,
+        `/iptv/0/movie/501.mkv?${q}`.replace('&w=m603', '&w=m604'), // another title
+        `/iptv/0/movie/501.mkv?${q}`.replace(/&u=\d+/, '&u=2'), // somebody else
+        `/iptv/0/movie/501.mkv?e=${goodE}&t=${good}`, // without for whom it is
       ]) {
         res = await fetch(b.base + bad);
         assert.equal(res.status, 404, bad);
@@ -3745,10 +3749,10 @@ try {
       assert.equal(r.data.label, 'The Matrix');
       assert.equal(K.opens.length, 1);
       const file = K.opens[0].item.file;
-      assert.match(file, new RegExp(`^${reText(b.base)}/iptv/0/movie/501\\.mkv\\?e=\\d{10}&t=[0-9a-f]{32}$`));
+      assert.match(file, new RegExp(`^${reText(b.base)}/iptv/0/movie/501\\.mkv\\?e=\\d{10}&t=[0-9a-f]{32}&u=\\d+&w=[mt][\\d.]+$`));
       { // Whoever knows everything about the provider still cannot make the signature: a random key of this server is in it.
-        const [, exp, sig] = /\?e=(\d+)&t=(\w+)$/.exec(file);
-        const guess = (version) => crypto.createHmac('sha256', crypto.createHash('sha256').update([`${brand.slug}-iptv-${version}`, 0, mocks.urls.iptv, KEYS.iptvUser, KEYS.iptvPassword, ''].join('\0')).digest()).update(`0/movie/501.mkv\0${exp}`).digest('hex').slice(0, 32);
+        const [, exp, sig, forWhom, what] = /\?e=(\d+)&t=(\w+)&u=(\d+)&w=(.+)$/.exec(file);
+        const guess = (version) => crypto.createHmac('sha256', crypto.createHash('sha256').update([`${brand.slug}-iptv-${version}`, 0, mocks.urls.iptv, KEYS.iptvUser, KEYS.iptvPassword, ''].join('\0')).digest()).update(`0/movie/501.mkv\0${exp}\0${forWhom}\0${what}`).digest('hex').slice(0, 32);
         assert.ok(![2, 3].some((v) => guess(v) === sig), 'the signature cannot be calculated from the login alone');
       }
       assert.ok(!file.includes(KEYS.iptvPassword) && !file.includes(KEYS.iptvUser) && !file.includes(mocks.urls.iptv), "Kodi does not get to see the provider's login");
@@ -4675,6 +4679,133 @@ try {
   }, "read in the source's list");
   const none = (txt, ...secrets) => { for (const s of secrets) assert.ok(!txt.includes(s), `does not occur: ${s}`); };
 
+  await step('IPTV for the household: shared sources, going to a free one by itself, and who goes first may stop another stream', async () => {
+    const b = await startApp({ ...IPTV_USERS, ...KODI_ENV });
+    const open = [];
+    const wait = (ms) => new Promise((rr) => setTimeout(rr, ms));
+    const play = async (path, init = {}) => {
+      const ctrl = new AbortController();
+      open.push(ctrl);
+      const res = await fetch(b.base + path, { ...init, signal: ctrl.signal });
+      return { status: res.status, res, ctrl };
+    };
+    const running = () => X.streams.filter((x) => x.method === 'GET').map((x) => x.user);
+    const settled = (n) => until(() => X.endlessOpen === n, `${n} streams at the provider`);
+    try {
+      await b.post('/api/sync', { sources: ['iptv'] });
+      await waitSync(b);
+      const onno = b.as((await b.get('/api/users')).data.users[0].id);
+      const ids = {};
+      for (const name of ['Anna', 'Piet', 'Guest']) ids[name] = (await b.post('/api/users', { name })).data.id;
+      const [anna, piet, guest] = ['Anna', 'Piet', 'Guest'].map((n) => b.as(ids[n]));
+      assert.deepEqual((await b.get('/api/users')).data.users.map((u) => [u.can_iptv, u.iptv_priority]), [[true, true], [false, false], [false, false], [false, false]], 'off until the administrator says so');
+      const items = async (u) => (await u.get('/api/sources/movie/603')).data.iptv?.items;
+      assert.equal(await items(anna), undefined);
+      const early = (await items(onno))[0].stream; // one person: nothing is watched
+      assert.equal((await items(onno))[0].guarded, undefined);
+      for (const n of ['Anna', 'Piet']) await b.put(`/api/users/${ids[n]}`, { can_iptv: true });
+      assert.equal((await anna.get('/api/title/movie/603')).data.in_iptv, true, 'part of the household');
+      assert.equal(await items(guest), undefined, 'who is not, sees nothing');
+      assert.equal((await fetch(b.base + early.replace(/u=\d+/, `u=${ids.Guest}`))).status, 404, 'an address belongs to one person');
+
+      // One subscription for everybody: one stream at a time, also for the same film.
+      X.endless = true;
+      X.endlessOpen = 0;
+      X.streams.length = 0;
+      const film = (await items(anna)).find((i) => i.ext_id === 504);
+      assert.equal(film.guarded, true);
+      const a = await play(film.stream);
+      assert.equal(a.status, 200);
+      await settled(1);
+      const p603 = (await items(piet)).find((i) => i.ext_id === 504);
+      assert.equal(p603.in_use, 'Anna');
+      assert.equal((await play(p603.stream)).status, 409, 'the same film for somebody else is a second connection');
+      const body = { type: 'movie', tmdb_id: 603, ext_id: 504 };
+      let r = await piet.post('/api/iptv/watch', body);
+      assert.deepEqual([r.status, r.data.busy], [409, undefined], 'who does not go first cannot stop somebody');
+      assert.match(r.data.error, /Anna is watching\. Try again later/);
+      r = await piet.post('/api/iptv/watch', { ...body, takeover: true });
+      assert.equal(r.status, 409, 'also not by asking for it');
+
+      // Who is watching: names, no titles. Stopping only for who may.
+      const now = (await piet.get('/api/iptv/now')).data.streams;
+      assert.deepEqual(now.map((x) => [x.name, x.source, x.mine, x.may_stop]), [['Anna', 'IPTV', false, false]]);
+      assert.equal((await piet.post('/api/iptv/stop', { id: now[0].id })).status, 403);
+      assert.deepEqual((await guest.get('/api/iptv/now')).data.streams, [], 'nothing to see for who is not part of it');
+      assert.equal((await onno.get('/api/iptv/now')).data.streams[0].may_stop, true);
+
+      // Onno goes first: asked, and then Anna's stream stops. Her player cannot take the place again.
+      r = await onno.post('/api/iptv/watch', body);
+      assert.deepEqual([r.status, r.data.busy], [409, true]);
+      assert.match(r.data.error, /Anna is watching\. Stop that stream/);
+      await settled(1);
+      r = await onno.post('/api/iptv/watch', { ...body, takeover: true });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      await settled(0);
+      assert.equal((await play(film.stream, { headers: { Range: 'bytes=5000-' } })).status, 409, 'the place is kept for Onno');
+      assert.deepEqual((await anna.get('/api/iptv/watch')).data.stopped_by, ['Onno']);
+      assert.equal((await anna.get('/api/iptv/watch')).data.stopped_by, undefined, 'said once');
+      const o = await play((await items(onno)).find((i) => i.ext_id === 504).stream);
+      assert.equal(o.status, 200);
+      await settled(1);
+
+      // A second subscription that the administrator shares: Anna gets that one by herself, while Onno goes on watching.
+      X.endless = false;
+      r = await onno.post('/api/me/iptv', { kind: 'xtream', label: 'Second', url: mocks.urls.iptv, username: KEYS.iptvUser2, password: KEYS.iptvPassword2, shared: true });
+      assert.deepEqual([r.status, r.data.shared, r.data.max_streams], [200, true, null]);
+      const second = r.data.id;
+      await waitSource(onno, second);
+      X.endless = true;
+      assert.deepEqual((await anna.get('/api/me/iptv')).data.household, ['IPTV', 'Second']);
+      const seen = await items(anna);
+      assert.deepEqual(seen.map((i) => [i.ext_id, i.source_id, i.in_use]), [[504, second, undefined], [501, second, undefined]], 'the same file once, from the source that is free');
+      X.streams.length = 0;
+      r = await anna.post('/api/iptv/watch', body); // she still had the first source on her screen
+      assert.deepEqual([r.status, r.data.via], [200, 'Second']);
+      const a2 = await play(film.stream);
+      assert.equal(a2.status, 200);
+      assert.deepEqual(running(), [KEYS.iptvUser2], 'the other login');
+      await settled(2);
+      assert.equal((await play(film.stream, { headers: { Range: 'bytes=5000-' } })).status, 200, 'seeking stays at that source');
+      assert.deepEqual(running(), [KEYS.iptvUser2, KEYS.iptvUser2]);
+      assert.deepEqual((await onno.get('/api/iptv/now')).data.streams.map((x) => [x.name, x.source]), [['Onno', 'IPTV'], ['Anna', 'Second']]);
+
+      // Everything is taken: Piet has to wait. A player that opens an address without asking first gets the same answer.
+      assert.match((await piet.post('/api/iptv/watch', body)).data.error, /No IPTV connection is free/);
+      assert.equal((await play(p603.stream)).status, 409);
+      // Anna stops. Then Piet's player goes to the free source by itself.
+      const hers = (await anna.get('/api/iptv/now')).data.streams.find((x) => x.mine);
+      assert.equal((await anna.post('/api/iptv/stop', { id: hers.id })).status, 200, 'your own stream you may always stop');
+      await settled(1);
+      X.streams.length = 0;
+      assert.equal((await play(p603.stream, { headers: { Range: 'bytes=0-' } })).status, 200);
+      assert.deepEqual(running(), [KEYS.iptvUser2]);
+
+      // An episode: the other source has its own numbers for the series, and the same episode is found there.
+      const p2 = (await piet.get('/api/iptv/now')).data.streams.find((x) => x.mine);
+      await piet.post('/api/iptv/stop', { id: p2.id });
+      await settled(1);
+      const ep = { type: 'tv', tmdb_id: 1399, ext_id: 701, season: 1, episode: 2 };
+      r = await anna.post('/api/iptv/watch', ep);
+      assert.deepEqual([r.status, r.data.via], [200, 'Second'], JSON.stringify(r.data));
+
+      // No longer part of the household, or no longer shared: old addresses stop working.
+      await b.put(`/api/users/${ids.Piet}`, { can_iptv: false });
+      assert.equal((await play(p603.stream)).status, 404);
+      r = await onno.put(`/api/me/iptv/${second}`, { shared: false, max_streams: '2' });
+      assert.deepEqual([r.data.shared, r.data.max_streams], [false, 2]);
+      assert.deepEqual((await anna.get('/api/me/iptv')).data.household, ['IPTV']);
+      assert.equal((await onno.put(`/api/me/iptv/${second}`, { max_streams: '99' })).status, 400);
+      r = await guest.post('/api/me/iptv', { kind: 'xtream', url: mocks.urls.iptv, username: KEYS.iptvUser2, password: 'x' });
+      assert.equal(r.status, 400, 'their own source still works as before');
+    } finally {
+      X.endless = false;
+      for (const c of open) c.abort();
+      await wait(100);
+      await b.stop();
+    }
+  });
+
   await step('IPTV per user: an Xtream login of your own belongs to yourself only and never comes back in an answer', async () => {
     const b = await startApp(IPTV_USERS);
     try {
@@ -4684,7 +4815,7 @@ try {
       const anna = b.as((await b.post('/api/users', { name: 'Anna' })).data.id);
       const piet = b.as((await b.post('/api/users', { name: 'Piet' })).data.id);
 
-      assert.deepEqual((await anna.get('/api/me/iptv')).data, { sources: [], max: 3, allowed: true, schedule: '16:00' });
+      assert.deepEqual((await anna.get('/api/me/iptv')).data, { sources: [], max: 3, allowed: true, schedule: '16:00', household: [] });
       assert.equal((await anna.get('/api/title/movie/603')).data.in_iptv, false, 'the provider from Settings belongs to the administrator');
       assert.equal((await anna.get('/api/sources/movie/603')).data.iptv, null);
 
@@ -4699,7 +4830,7 @@ try {
       assert.equal(r.status, 200, JSON.stringify(r.data));
       const sid = r.data.id;
       assert.deepEqual([r.data.kind, r.data.label, r.data.host], ['xtream', 'My provider', mocks.urls.iptv.replace('http://', '')]);
-      assert.deepEqual(Object.keys(r.data).sort(), ['host', 'id', 'kind', 'label', 'movies', 'next', 'ok', 'refreshed_at', 'refreshing', 'schedule', 'shows', 'status'], 'no address, user name or password in the answer');
+      assert.deepEqual(Object.keys(r.data).sort(), ['host', 'id', 'kind', 'label', 'max_streams', 'movies', 'next', 'ok', 'refreshed_at', 'refreshing', 'schedule', 'shared', 'shows', 'status'], 'no address, user name or password in the answer');
       none(JSON.stringify(r.data), KEYS.iptvPassword2, KEYS.iptvUser2);
 
       const s = await waitSource(anna, sid);
@@ -4713,7 +4844,7 @@ try {
       const src = (await anna.get('/api/sources/movie/603')).data;
       assert.deepEqual(src.iptv.items.map((i) => [i.ext_id, i.source_id]), [[504, sid], [501, sid]]);
       assert.equal(src.iptv.items[0].source, null, 'with one source the name does not have to be there');
-      assert.match(src.iptv.items[0].stream, new RegExp(`^/iptv/${sid}/movie/504\\.mkv\\?e=\\d{10}&t=[0-9a-f]{32}$`));
+      assert.match(src.iptv.items[0].stream, new RegExp(`^/iptv/${sid}/movie/504\\.mkv\\?e=\\d{10}&t=[0-9a-f]{32}&u=\\d+&w=m603$`));
       assert.equal(src.iptv.kodi, true);
       none(JSON.stringify(src), KEYS.iptvPassword2, KEYS.iptvUser2, '127.0.0.1');
 
@@ -4892,7 +5023,7 @@ try {
       assert.equal(r.status, 409);
       assert.match(r.data.error, /at most 2/);
       assert.equal((await add(onno, 'administrator')).status, 200, 'the administrator has their own room');
-      assert.equal((await onno.get('/api/me/iptv')).data.max, 3);
+      assert.equal((await onno.get('/api/me/iptv')).data.max, 10);
 
       // Many attempts in a row: the counter runs, also on errors
       const piet = b.as((await b.post('/api/users', { name: 'Piet' })).data.id);
@@ -4909,7 +5040,7 @@ try {
     try {
       const anna = off.as((await off.post('/api/users', { name: 'Anna' })).data.id);
       const onno = off.as((await off.get('/api/users')).data.users[0].id);
-      assert.deepEqual((await anna.get('/api/me/iptv')).data, { sources: [], max: 0, allowed: false, schedule: '16:00' });
+      assert.deepEqual((await anna.get('/api/me/iptv')).data, { sources: [], max: 0, allowed: false, schedule: '16:00', household: [] });
       const r = await anna.post('/api/me/iptv', { kind: 'm3u', url: `${mocks.urls.iptv}/list.m3u` });
       assert.equal(r.status, 403);
       assert.equal((await onno.post('/api/me/iptv', { kind: 'm3u', url: `${mocks.urls.iptv}/list.m3u` })).status, 200, 'the administrator is always allowed');
@@ -4935,7 +5066,7 @@ try {
       assert.equal(p.status, 200, JSON.stringify(p.data));
       assert.equal(K.opens.length, 1);
       const file = K.opens[0].item.file;
-      assert.match(file, new RegExp(`^${reText(b.base)}/iptv/${sid}/movie/501\\.mkv\\?e=\\d{10}&t=[0-9a-f]{32}$`));
+      assert.match(file, new RegExp(`^${reText(b.base)}/iptv/${sid}/movie/501\\.mkv\\?e=\\d{10}&t=[0-9a-f]{32}&u=\\d+&w=[mt][\\d.]+$`));
       none(file + JSON.stringify(p.data), KEYS.iptvPassword2, KEYS.iptvUser2, mocks.urls.iptv);
 
       // The administrator's provider (source 0) is not Anna's, and neither is a source that does not exist.

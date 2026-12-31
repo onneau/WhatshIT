@@ -63,7 +63,7 @@ export function createIptvWatch({
         keep.push(s);
         continue;
       }
-      const a = iptv.activity(s.src, s.kind, s.num);
+      const a = iptv.activity(s.src, s.kind, s.num, userId);
       // Not started yet: nothing seen, or only an earlier viewing (the player may be a moment faster than the note that it was started).
       if (!a || a.lastOpen < s.at - 15e3 || (a.closed !== null && a.closed < s.at)) {
         if (t - s.at > startWait) continue; // never started
@@ -122,7 +122,7 @@ export function createIptvWatch({
   async function askKodi(userId) {
     const open = (byUser.get(userId) || []).filter((s) => {
       if (!s.kodi || s.finishing) return false;
-      const a = iptv.activity(s.src, s.kind, s.num);
+      const a = iptv.activity(s.src, s.kind, s.num, userId);
       return !!a && !a.live && a.closed !== null && a.closed >= s.at && !(s.idleAt >= a.closed);
     });
     for (const id of new Set(open.map((s) => s.kodi))) {
@@ -180,6 +180,9 @@ export function createIptvWatch({
       await askKodi(userId);
       return this.poll(userId);
     },
+
+    // What was started on which Kodi: [{ kodi, act }], with act as activity.js calls a playback.
+    onKodis: () => [...byUser].flatMap(([userId, list]) => list.filter((s) => s.kodi).map((s) => ({ kodi: s.kodi, act: `${s.src}|${userId}|${s.kind}:${s.num}` }))),
 
     // Kodi was seen to stop (see kodiwatch.js), just before it is closed itself.
     stopped(kodi) {

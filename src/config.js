@@ -134,8 +134,9 @@ function derive() {
       user: get('IPTV_USER'),
       password: get('IPTV_PASSWORD'),
       userAgent: trim(env.IPTV_USER_AGENT),
-      // How many titles may play at the provider from Settings at the same time (what the subscription allows). 0 = not watched.
-      maxStreams: Math.min(10, Math.max(0, int(get('IPTV_MAX_STREAMS'), 0))),
+      // How many titles may play at the provider from Settings at the same time (what the subscription allows). 0 = not watched, null = not
+      // filled in: one as soon as more than one person can use it.
+      maxStreams: int(get('IPTV_MAX_STREAMS'), null) === null ? null : Math.min(10, Math.max(0, int(get('IPTV_MAX_STREAMS'), 0))),
       // The time of day (server time) at which every IPTV list is read, once a day. The Sync button does not read IPTV.
       refreshAt: normalizeSchedule(get('IPTV_REFRESH_AT')) || DEFAULT, // see schedule.js
       // Users' own IPTV (3.2.0). In .env only: a wrong value lets users reach your own network.

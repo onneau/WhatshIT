@@ -112,14 +112,39 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
   // "Next up": where you left off, otherwise the episode after the last one you watched, otherwise episode 1.
   // What a title at the IPTV provider comes down to: the source, the address of the stream in the app, which stream that is at the
   // provider (kind and number, to see whether it is already playing) and what to call it.
+  // The same title at the other sources of this person, the one that looks most like it (4K, language) first: for when a source is full.
+  // what: m603 or t1399.1.2, asked: { src, kind, id } of the stream that has no room.
+  async function iptvElsewhere(user, what, asked) {
+    const m = /^([mt])(\d+)(?:\.(\d+)\.(\d+))?$/.exec(what);
+    const others = m ? iptv.sourcesFor(user).filter((s) => s.id !== asked.src.id) : [];
+    if (!others.length) return [];
+    const type = m[1] === 'm' ? 'movie' : 'tv';
+    const d = await tmdb.details(type, Number(m[2]));
+    const mine = iptv.find([asked.src], type, Number(m[2]), d);
+    const marks = marksOf((mine.find((x) => x.ext_id === Number(asked.id)) || mine[0])?.name);
+    const like = (x) => { const own = marksOf(x.name); return marks.filter((v) => own.includes(v)).length * 2 - own.length; };
+    const found = iptv.find(others, type, Number(m[2]), d).sort((a, b) => like(b) - like(a));
+    const out = [];
+    for (const x of found) {
+      const src = others.find((s) => s.id === x.source_id);
+      if (type === 'movie') out.push({ src, kind: 'movie', id: x.ext_id, ext: x.ext });
+      else {
+        const e = (await iptv.episodes(src, x.ext_id).catch(() => [])).find((y) => y.season === Number(m[3]) && y.episode === Number(m[4]));
+        if (e) out.push({ src, kind: 'series', id: e.id, ext: e.ext });
+      }
+    }
+    return out;
+  }
+  const whatOf = (type, id, ep) => (type === 'movie' ? `m${id}` : `t${id}.${ep.season}.${ep.episode}`);
+
   async function iptvPlan(user, type, id, extId, wanted, sourceId) {
-    const src = iptv.resolve(user, sourceId); // only a source of your own (or, as administrator, the one from Settings)
+    const src = iptv.resolve(user, sourceId); // only a source of your own or of the household
     if (!src) throw httpError(404, t('This IPTV source does not exist (any more).'));
     const d = await tmdb.details(type, id);
     const item = iptv.find([src], type, id, d).find((x) => x.ext_id === extId);
     if (!item) throw httpError(404, t("This title is no longer in your IPTV provider's list. Sync if you just refreshed the list."));
     if (type === 'movie') {
-      return { src, type, id, season: null, episode: null, label: d.title, path: iptv.streamPath(src, 'movie', item.ext_id, item.ext), playing: ['movie', item.ext_id], runtime: d.runtime || null };
+      return { src, type, id, season: null, episode: null, label: d.title, path: iptv.streamPath(src, 'movie', item.ext_id, item.ext, user, whatOf(type, id)), playing: ['movie', item.ext_id], runtime: d.runtime || null };
     }
     const state = queries.getState(user.id, type, id, d.total_episodes);
     const target = wanted?.season && wanted?.episode ? { ...wanted } : await nextUp(user, id, d, state);
@@ -135,7 +160,7 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
     const runtime = await tmdb.seasonEpisodes(id, target.season).then((l) => l.find((e) => e.episode_number === target.episode)?.runtime).catch(() => null);
     return {
       src, type, id, season: target.season, episode: target.episode, label: `${d.title} ${ref(type, target.season, target.episode)}`,
-      path: iptv.streamPath(src, 'series', hit.id, hit.ext), playing: ['series', hit.id], runtime: runtime || d.runtime || null,
+      path: iptv.streamPath(src, 'series', hit.id, hit.ext, user, whatOf(type, id, target)), playing: ['series', hit.id], runtime: runtime || d.runtime || null,
     };
   }
 
@@ -268,7 +293,8 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
 
   // Finds the title at your IPTV provider. A movie has one address per version; for a series the app looks up the chosen episode in the
   // provider's list. The addresses belong to the app itself (/iptv/...), never to the provider: your login is in those. Only the sources of
-  // this user: their own, and as administrator also the provider from Settings.
+  // this user: their own, and those of the household. With several subscriptions the same file is shown once: when its source is full, the
+  // app goes to the other one by itself.
   async function iptvSource({ user, type, id, d, target, resumeMs = 0 }) {
     const srcs = iptv.sourcesFor(user);
     if (!srcs.length) return null;
@@ -277,14 +303,26 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
     const byId = new Map(srcs.map((s) => [s.id, s]));
     const many = srcs.length > 1;
     try {
-      const items = await Promise.all(found.map(async (it) => {
+      // guarded: ask first whether there is room. in_use: who takes the last connection now.
+      const busy = (src, kind, num) => {
+        if (!iptv.guarded(src)) return {};
+        const who = iptv.inUseBy(src, user, kind, num);
+        return { guarded: true, ...(who ? { in_use: who.map((u) => (u === Number(user.id) ? t('you') : iptv.nameOf(u))).join(', ') } : {}) };
+      };
+      const all = await Promise.all(found.map(async (it) => {
         const src = byId.get(it.source_id);
         const base = { source_id: it.source_id, source: many ? it.source : null, ext_id: it.ext_id, name: it.name, category: it.category };
-        if (type === 'movie') return { ...base, exact: true, stream: iptv.streamPath(src, 'movie', it.ext_id, it.ext) };
+        if (type === 'movie') return { ...base, exact: true, ...busy(src, 'movie', it.ext_id), stream: iptv.streamPath(src, 'movie', it.ext_id, it.ext, user, whatOf(type, id)) };
         if (!target) return { ...base, exact: false, stream: null };
         const hit = (await iptv.episodes(src, it.ext_id)).find((e) => e.season === target.season && e.episode === target.episode);
-        return { ...base, exact: !!hit, stream: hit ? iptv.streamPath(src, 'series', hit.id, hit.ext) : null };
+        return { ...base, exact: !!hit, ...(hit ? busy(src, 'series', hit.id) : {}), stream: hit ? iptv.streamPath(src, 'series', hit.id, hit.ext, user, whatOf(type, id, target)) : null };
       }));
+      const items = [];
+      for (const x of all) {
+        const twin = items.findIndex((y) => y.guarded && x.guarded && y.source_id !== x.source_id && y.name === x.name && !!y.stream === !!x.stream);
+        if (twin < 0) items.push(x);
+        else if (items[twin].in_use && !x.in_use) items[twin] = x;
+      }
       const mayKodi = user.role === 'admin' || !!user.can_kodi;
       return { items, kodi: enabled.kodi && mayKodi, kodis: mayKodi ? kodiList() : [], resume_ms: resumeMs > 0 ? Math.round(resumeMs) : 0 };
     } catch (e) {
@@ -304,11 +342,30 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
       return { error: t('The file server cannot be read ({message})', { message: e.code || e.message }) };
     }
   }
-  // Does the subscription have room? If not, whoever plays is asked whether the other stream may be stopped, and comes back with takeover.
-  async function makeRoom({ src, playing }, takeover) {
-    if (!iptv.busy(src, ...playing)) return;
-    if (!takeover) throw httpError(409, t('Another IPTV stream is already playing, and your subscription allows only that one. Stop it and play this one?'), { busy: true });
-    await iptv.release(src, ...playing);
+  // Does the subscription have room? If not: is the title at another source that is free, then it comes from there. Otherwise whoever plays is
+  // asked whether the other stream may be stopped, and comes back with takeover. Stopping somebody else's stream is only for who goes first.
+  // Returns { via } with the name of the other source, if it became that one.
+  async function makeRoom(user, { src, playing: [kind, num], type, id, season, episode }, takeover) {
+    const names = iptv.inUseBy(src, user, kind, num);
+    if (!names) {
+      iptv.hold(src, user, kind, num);
+      return {};
+    }
+    for (const x of await iptvElsewhere(user, whatOf(type, id, { season, episode }), { src, kind, id: num }).catch(() => [])) {
+      if (iptv.inUseBy(x.src, user, x.kind, x.id)) continue;
+      iptv.move(user, { src, kind, id: num }, x);
+      return { via: x.src.label };
+    }
+    const list = iptv.victims(src, user, kind, num);
+    const others = [...new Set((list || []).map((o) => o.user))].filter((u) => u !== Number(user.id)).map(iptv.nameOf).join(', ');
+    if (!list) throw httpError(409, t('No IPTV connection is free: {names} is watching. Try again later.', { names: names.filter((u) => u !== Number(user.id)).map(iptv.nameOf).join(', ') }));
+    if (list.length && !takeover) {
+      throw httpError(409, others
+        ? t('No IPTV connection is free: {names} is watching. Stop that stream and play this one?', { names: others })
+        : t('Another IPTV stream is already playing, and your subscription allows only that one. Stop it and play this one?'), { busy: true });
+    }
+    await iptv.release(src, user, kind, num, list);
+    return {};
   }
 
   // What the website asks to play must be one of the files that belong to this title.
@@ -598,15 +655,16 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
       if (!(user.role === 'admin' || user.can_kodi)) throw httpError(403, t('You may not watch via Kodi. Ask the admin.'));
       const plan = await iptvPlan(user, type, id, extId, wanted, sourceId);
       const { path, label } = plan;
-      await makeRoom(plan, takeover);
+      const { via } = await makeRoom(user, plan, takeover);
       const watching = iptvWatch.start(user.id, plan, kodiId); // before Kodi asks for the stream, so that nothing is missed
       try {
         await kodis[kodiId].playFile(`${origin}${path}`);
       } catch (e) {
         iptvWatch.done(user.id, watching);
+        iptv.letGo(plan.src, user);
         throw kodiError(e, kodiId);
       }
-      return { ok: true, label, kodi: kodiName(kodiId) };
+      return { ok: true, label, kodi: kodiName(kodiId), ...(via ? { via } : {}) };
     },
 
     // For the add-on in Kodi (kodiaddon.js): the next episode, everything it can play, and the address of one of those.
@@ -620,6 +678,8 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
       if (!srcs.length) return [];
       return [...new Set(iptv.find(srcs, type, id, d).map((x) => (srcs.length > 1 && x.source ? `IPTV (${x.source})` : 'IPTV')))];
     },
+
+    iptvElsewhere,
 
     async forAddon(user, type, id, target) {
       const d = await tmdb.details(type, id);
@@ -646,7 +706,7 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
       if (choice?.kind === 'file') return (await filePlan(user, type, id, Number(choice.link_id), String(choice.file ?? ''), target)).path;
       if (choice?.kind !== 'iptv') throw httpError(400, t('Invalid request'));
       const plan = await iptvPlan(user, type, id, Number(choice.ext_id), target, Number(choice.source_id) || 0);
-      await makeRoom(plan, takeover);
+      await makeRoom(user, plan, takeover);
       return plan.path;
     },
 
@@ -671,10 +731,11 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
 
     // The website is about to play an IPTV stream itself (in a player on this device): note what is being watched, so that afterwards
     // it can ask whether it was watched to the end.
-    async watchIptv(user, type, id, extId, wanted, sourceId = 0) {
+    async watchIptv(user, type, id, extId, wanted, sourceId = 0, takeover = false) {
       const plan = await iptvPlan(user, type, id, extId, wanted, sourceId);
+      const { via } = await makeRoom(user, plan, takeover);
       const watching = iptvWatch.start(user.id, plan);
-      return { ok: true, label: plan.label, id: watching };
+      return { ok: true, label: plan.label, id: watching, ...(via ? { via } : {}) };
     },
 
     // wanted = { season, episode } of a chosen episode, or null for the next one.

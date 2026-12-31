@@ -103,7 +103,7 @@ const files = createFiles({
 // Afterwards: was it watched to the end? (Only for testing: waiting times in milliseconds.)
 const WATCH_TEST_MS = Number(process.env.IPTV_WATCH_TEST_MS) || 0;
 const iptvWatch = createIptvWatch({
-  iptv: { activity: (src, kind, id) => (src === 'files' ? files : iptv).activity(src, kind, id) },
+  iptv: { activity: (src, kind, id, user) => (src === 'files' ? files.activity(src, kind, id) : iptv.activity(src, kind, id, user)) },
   // Played to the end: it is Watched, no question needed (watch is made a little further on; this runs long after that).
   finish: (userId, it) => watch.set({ userId, type: it.type, id: it.tmdb_id, season: it.season ?? null, episode: it.episode ?? null, watched: true }),
   // Is nothing playing on that Kodi any more? If it does not answer, we do not know.
@@ -121,7 +121,11 @@ const kodiWatch = createKodiWatch({
   pollMs: Number(process.env.KODI_WATCH_POLL_MS) || 2000, // only for testing
   onStopped: (id) => {
     iptvWatch.stopped(id);
-    const n = iptv.dropKodiStreams();
+    // Only what this Kodi was playing: somebody else can be watching on another one.
+    const playing = iptvWatch.onKodis();
+    let ip = null;
+    try { ip = new URL(cfg[id].url).hostname; } catch { /* no address */ }
+    const n = iptv.dropKodiStreams({ acts: playing.filter((x) => x.kodi === id).map((x) => x.act), others: playing.filter((x) => x.kodi !== id).map((x) => x.act), ip });
     log.add('info', 'kodi', tn(n, 'Stop in Kodi: {n} IPTV stream cut off', 'Stop in Kodi: {n} IPTV streams cut off') + (cfg.kodiQuitOnStop && enabled.kodi ? t(', Kodi is being closed') : ''));
   },
   quit: (id) => cfg.kodiQuitOnStop && kodiOn(id),
@@ -1075,9 +1079,19 @@ route('POST', /^\/api\/iptv\/watch$/, async ({ body, user }) => {
   const season = optInt(body.season);
   const episode = optInt(body.episode);
   if (!!season !== !!episode) throw httpError(400, t('Give season and episode together'));
-  return sources.watchIptv(user, type, id, extId, season ? { season, episode } : null, optInt(body.source_id) || 0);
+  return sources.watchIptv(user, type, id, extId, season ? { season, episode } : null, optInt(body.source_id) || 0, body.takeover === true);
 });
-route('GET', /^\/api\/iptv\/watch$/, ({ user }) => iptvWatch.look(user.id));
+route('GET', /^\/api\/iptv\/watch$/, async ({ user }) => {
+  const out = await iptvWatch.look(user.id);
+  const by = iptv.stoppedBy(Number(user.id));
+  return by.length ? { ...out, stopped_by: by } : out;
+});
+// Who is watching through the IPTV that this user can use: names and sources, never titles. Stopping is for your own stream, or for who goes first.
+route('GET', /^\/api\/iptv\/now$/, ({ user }) => ({ streams: iptv.now(user) }));
+route('POST', /^\/api\/iptv\/stop$/, ({ body, user }) => {
+  iptv.stop(user, String(body?.id || ''));
+  return { streams: iptv.now(user) };
+});
 route('POST', /^\/api\/iptv\/watch\/done$/, ({ body, user }) => {
   iptvWatch.done(user.id, String(body?.id || ''));
   return { ok: true };
@@ -1616,12 +1630,17 @@ function serveLogo(req, res, pathname) {
 // player (Kodi, VLC) never gets to see the provider's login. Only addresses the app issued itself (signature) work.
 function serveIptv(req, res, url) {
   const m = /^\/iptv\/(\d{1,9})\/(movie|series)\/(\d{1,15})\.([a-z0-9]{2,5})$/.exec(url.pathname);
-  const src = m && iptv.verify(m[1], m[2], m[3], m[4], url.searchParams.get('e'), url.searchParams.get('t'));
-  if (!src) {
+  const q = url.searchParams;
+  const ok = m && iptv.verify(m[1], m[2], m[3], m[4], { e: q.get('e'), t: q.get('t'), u: q.get('u'), w: q.get('w') });
+  if (!ok) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end(t('Not found'));
     return;
   }
-  iptv.stream({ src, kind: m[2], id: m[3], ext: m[4], method: req.method, range: req.headers.range, res }).catch(() => {
+  const { src, user } = ok;
+  iptv.stream({
+    src, user, kind: m[2], id: m[3], ext: m[4], method: req.method, range: req.headers.range, res, ip: auth.clientIp(req),
+    elsewhere: () => sources.iptvElsewhere(user, q.get('w'), { src, kind: m[2], id: m[3] }), // the same title at another source
+  }).catch(() => {
     if (!res.writableEnded) res.destroy();
   });
 }

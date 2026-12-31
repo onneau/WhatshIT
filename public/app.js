@@ -2596,7 +2596,7 @@
         ['IPTV_USER', { ph: t("Your provider's username") }],
         ['IPTV_PASSWORD', { ph: t("Your provider's password"), hint: t("The password stays on {app}'s server. A player or Kodi only gets an address from {app}, never your provider's.") }],
         ['IPTV_REFRESH_AT', { soft: true, hint: t('Times are server time. The Sync button does not update IPTV: use the Update button here for that.') }],
-        ['IPTV_MAX_STREAMS', { ph: '1', soft: true, hint: t("How many titles your subscription lets you watch at the same time. {app} then refuses a title while that many are playing through it, offers to stop the other one, and does not read the list while something is playing. Empty or 0 = not watched. Only what plays through {app} is counted, not other apps.") }],
+        ['IPTV_MAX_STREAMS', { ph: '1', soft: true, hint: t("How many titles your subscription lets you watch at the same time. {app} then refuses a title while that many are playing through it, offers to stop the other one, and does not read the list while something is playing. Empty = one as soon as more people of the household use it, 0 = not watched. Only what plays through {app} is counted, not other apps.") }],
       ],
       help: [t('Your provider gives you an “Xtream” login: a server, a username and a password. If you only have an m3u link, they are in the link: the part after username= and password=.'),
         t('{app} reads the list of movies and series from your provider (no live TV) and shows on a title that it is available.'),
@@ -3697,6 +3697,44 @@
   }
 
   // My IPTV: an Xtream login of your own or m3u list. The login goes to the server and never comes back in the screen.
+  // Who is watching through IPTV now (names and sources, no titles), with a button to stop a stream for who may do that.
+  function iptvNowBox() {
+    const box = h('div', { class: 'appbox pubbox' }, h('p', { class: 'note' }, t('Loading…')));
+    let last = '';
+    const draw = (list) => {
+      const now = JSON.stringify(list);
+      if (now === last) return;
+      last = now;
+      fill(box, list.length ? h('ul', { class: 'suggs' }, list.map((s) => h('li', { class: 'sugg invite' },
+        h('div', { class: 'sinfo' }, h('b', {}, s.mine ? t('You') : s.name),
+          h('small', {}, t('{source}, since {time}', { source: s.source, time: new Date(s.since).toLocaleTimeString(i18n.locale, { hour: '2-digit', minute: '2-digit' }) }))),
+        s.may_stop ? h('div', { class: 'uact' }, h('button', { class: 'btn small', type: 'button', onclick: async (e) => {
+          const btn = e.currentTarget;
+          if (!s.mine && !(await askYesNo({ title: t('Stop the stream of {name}?', { name: s.name }), text: t('What they are watching stops at once.'), yes: t('Stop'), no: t('Cancel') }))) return;
+          btn.disabled = true;
+          try {
+            draw((await api('/api/iptv/stop', { id: s.id })).streams);
+          } catch (x) {
+            toast(x.message, 'error');
+            look();
+          }
+        } }, t('Stop'))) : null))) : h('p', { class: 'note' }, t('Nobody is watching through IPTV.')));
+    };
+    async function look() {
+      try {
+        draw((await api('/api/iptv/now')).streams);
+      } catch (e) {
+        if (!last) fill(box, h('p', { class: 'formerr' }, e.message));
+      }
+    }
+    look();
+    const timer = setInterval(() => {
+      if (!box.isConnected) clearInterval(timer);
+      else if (document.visibilityState === 'visible') look();
+    }, 5000);
+    return box;
+  }
+
   function iptvBox() {
     const box = h('div', { class: 'iptvbox' });
     let data = null;
@@ -3745,10 +3783,16 @@
       };
       kind.addEventListener('change', sync);
       sync();
+      const streams = inputRow('i-streams', t('Streams at the same time'), { value: src?.max_streams ?? '', max: '2', required: false, auto: 'off', ph: '1' });
+      streams.input.inputMode = 'numeric';
+      streams.row.append(h('span', { class: 'hint' }, t('What this subscription allows. Empty = one as soon as more people use it, 0 = do not watch it.')));
+      const share = h('input', { type: 'checkbox', id: 'i-share', checked: src ? src.shared : true });
+      const shareRow = { input: share, row: h('div', { class: 'check' }, share, h('label', { for: 'i-share' }, t('The whole household may use this source'))) };
       const plan = scheduleField('i-plan', src?.schedule || '', data.schedule);
       const planRow = { input: plan, row: h('div', { class: 'lbl' }, h('label', { for: 'i-plan' }, t('When is the list read?')), plan) };
-      return actionForm([kindRow, label, url, user, pass, planRow], isNew ? t('Add and test') : t('Save'), async () => {
-        const body = { label: label.input.value.trim(), schedule: plan.value };
+      return actionForm([kindRow, label, url, user, pass, streams, ...(S.me.admin ? [shareRow] : []), planRow], isNew ? t('Add and test') : t('Save'), async () => {
+        const body = { label: label.input.value.trim(), schedule: plan.value, max_streams: streams.input.value.trim() };
+        if (S.me.admin) body.shared = share.checked;
         if (isNew) body.kind = kind.value;
         if (url.input.value.trim()) body.url = url.input.value.trim();
         if (user.input.value.trim()) body.username = user.input.value.trim();
@@ -3795,7 +3839,7 @@
         await load();
       });
       return h('li', { class: 'urow' },
-        h('div', { class: 'isrchead' }, h('b', {}, s.label), h('span', { class: 'pill iptv' }, s.kind === 'm3u' ? 'm3u' : 'Xtream')),
+        h('div', { class: 'isrchead' }, h('b', {}, s.label), h('span', { class: 'pill iptv' }, s.kind === 'm3u' ? 'm3u' : 'Xtream'), s.shared ? h('span', { class: 'pill' }, t('Household')) : null),
         h('small', { class: 'isrcmeta' }, [s.host, counts, s.refreshed_at ? t('updated {when}', { when: when(s.refreshed_at) }) : null].filter(Boolean).join(' · ')),
         h('p', { class: s.ok === false && !s.refreshing ? 'formerr' : 'note' }, status),
         h('p', { class: 'note' }, t('Reading the list: {times}', { times: scheduleText(s.schedule || data.schedule) })),
@@ -3803,8 +3847,9 @@
     }
 
     function draw() {
-      if (!data.allowed) return void fill(box, h('p', { class: 'note' }, t('Own IPTV is not enabled on this server. Ask the admin.')));
       const kids = [];
+      if (data.household.length) kids.push(h('p', { class: 'note' }, t('From the household you can use: {names}.', { names: data.household.join(', ') })));
+      if (!data.allowed) return void fill(box, kids, h('p', { class: 'note' }, t('Own IPTV is not enabled on this server. Ask the admin.')));
       kids.push(data.sources.length
         ? h('ul', { class: 'ulist' }, data.sources.map((s) => (editing === s.id
           ? h('li', { class: 'urow' }, h('h3', { class: 'fh' }, t('Edit {label}', { label: s.label })), form(s))
@@ -3906,6 +3951,8 @@
       const adminBox = h('input', { type: 'checkbox', id: 'f-admin', checked: !!u?.admin, disabled: isMe });
       const canKodi = S.cfg.kodi ? h('input', { type: 'checkbox', id: 'f-ckodi', checked: u ? u.can_kodi : true }) : null;
       const canReq = (S.cfg.radarr || S.cfg.sonarr) ? h('input', { type: 'checkbox', id: 'f-creq', checked: u ? u.can_request : false }) : null;
+      const canIptv = h('input', { type: 'checkbox', id: 'f-iptv', checked: !!u?.can_iptv });
+      const iptvFirst = h('input', { type: 'checkbox', id: 'f-iptvfirst', checked: !!u?.iptv_priority });
       const canTv = S.cfg.tvs?.length ? h('input', { type: 'checkbox', id: 'f-ctv', checked: !!u?.can_tv }) : null;
       const offBox = u ? h('input', { type: 'checkbox', id: 'f-off', checked: !!u.disabled, disabled: isMe }) : null;
 
@@ -3920,7 +3967,7 @@
         copy.addEventListener('change', () => {
           copyNote.hidden = !copy.value;
           // Write back, Kodi and rights come from the original: those boxes do nothing while you copy.
-          for (const box of [wb, kodi, canKodi, canReq, canTv]) if (box) box.disabled = !!copy.value;
+          for (const box of [wb, kodi, canKodi, canReq, canTv, canIptv, iptvFirst]) if (box) box.disabled = !!copy.value;
         });
       }
 
@@ -3980,8 +4027,10 @@
         canKodi ? h('span', { class: 'check' }, canKodi, h('label', { for: 'f-ckodi' }, t('May watch via my Kodi'))) : null,
         canReq ? h('span', { class: 'check' }, canReq, h('label', { for: 'f-creq' }, t('May request movies and series from Radarr and Sonarr'))) : null,
         canTv ? h('span', { class: 'check' }, canTv, h('label', { for: 'f-ctv' }, t('May open titles on the TV'))) : null,
+        h('span', { class: 'check' }, canIptv, h('label', { for: 'f-iptv' }, t('Belongs to the household: may use its IPTV'))),
+        h('span', { class: 'check' }, iptvFirst, h('label', { for: 'f-iptvfirst' }, t("Goes first at IPTV: may stop somebody else's stream when nothing is free"))),
         offBox ? h('span', { class: 'check' }, offBox, h('label', { for: 'f-off' }, t('Disable account (logged out immediately, nothing is deleted)'))) : null,
-        h('span', { class: 'hint' }, t('An admin may always do everything. The IPTV under Settings stays with the admin.')),
+        h('span', { class: 'hint' }, t('An admin may always do everything, but only goes first at IPTV if that is ticked.')),
         err,
         h('div', { class: 'fbtn' }, submit, cancel, del));
 
@@ -3997,6 +4046,8 @@
           if (canKodi) body.can_kodi = canKodi.checked;
           if (canReq) body.can_request = canReq.checked;
           if (canTv) body.can_tv = canTv.checked;
+          body.can_iptv = canIptv.checked;
+          body.iptv_priority = iptvFirst.checked;
         }
         if (!isMe) body.role = adminBox.checked ? 'admin' : 'user';
         if (offBox && !isMe) body.disabled = offBox.checked;
@@ -4580,8 +4631,12 @@
           h('h2', {}, t('My IPTV')),
           h('p', { class: 'lead' },
             t("Do you have an IPTV subscription of your own? Add it here as an Xtream login or as an m3u list, and you'll see on a movie or series whether it's in there and you can play it. "),
-            t('Only you see your own list. Your login stays on the server and never reaches Kodi or your phone. {app} does not use live channels.')),
+            t('Only you see your own list, unless an admin shares it with the household. Your login stays on the server and never reaches Kodi or your phone. {app} does not use live channels.')),
           iptvBox()),
+        h('div', {},
+          h('h2', {}, t('Watching now')),
+          h('p', { class: 'lead' }, t('Who is using an IPTV connection. When a source is full, {app} goes to another one that has the title.')),
+          iptvNowBox()),
       ],
       app: () => [
         h('div', { hidden: true },
@@ -5289,6 +5344,21 @@
       noEpisode: t('The series is on your file server, but this episode was not found.'), nothing: t('No video was found in the folder on your file server.'),
     });
   }
+  // Starts something that can need an IPTV connection. When none is free the server says who has it, and whether that stream may be stopped:
+  // then we ask first. Returns the answer, or null if the answer was no. The server can also have found the title at another source.
+  async function claimStream(path, body, send = api) {
+    let r;
+    try {
+      r = await send(path, body);
+    } catch (e) {
+      if (!e.data?.busy) throw e;
+      if (!(await askYesNo({ title: t('IPTV is already in use'), text: e.message, yes: t('Stop it and play this'), no: t('Cancel') }))) return null;
+      r = await send(path, { ...body, takeover: true });
+    }
+    if (r.via) toast(t('The other IPTV source is in use, so this plays through {name}.', { name: r.via }));
+    return r;
+  }
+
   function streamRow(x, p, o) {
     if (!p) return null;
     if (p.error) return sourceRow(o.name, p.error);
@@ -5298,11 +5368,28 @@
     }
     const many = playable.length > 1;
     return playable.map((it) => {
-      const hint = o.hint(it, many).filter(Boolean).join(' · ') || null;
+      const hint = [...o.hint(it, many), it.in_use ? t('in use by {names}', { names: it.in_use }) : null].filter(Boolean).join(' · ') || null;
       const absolute = new URL(it.stream, location.origin).href;
       const watchBody = { type: x.type, tmdb_id: x.tmdb_id, ...o.body(it), ...(x.type === 'tv' && x.target ? { season: x.target.season, episode: x.target.episode } : {}) };
       // Playing it ourselves (in a player on this device): note that it is about to start, so that afterwards we can ask whether it was finished.
       const noteWatch = () => { api(o.watch, watchBody).then(() => iptvWatchCheck()).catch(() => {}); };
+      // With a limited number of connections: first ask for one, and only then open the player.
+      const askThen = async (open) => {
+        try {
+          if (!(await claimStream(o.watch, watchBody))) return;
+        } catch (e) {
+          return void toast(e.message, 'error');
+        }
+        open();
+        iptvWatchCheck();
+      };
+      const linkClick = (e) => {
+        if (!it.guarded) return noteWatch();
+        e.preventDefault();
+        const a = e.currentTarget;
+        // The browser may refuse a new tab after the waiting: then it opens in this one.
+        askThen(() => { if (a.target !== '_blank' || !window.open(a.href, '_blank')) location.href = a.href; });
+      };
       const buttons = [];
       // One button per Kodi (with one Kodi it is just "Play on the TV").
       for (const kd of p.kodis || []) {
@@ -5313,16 +5400,8 @@
         play.addEventListener('click', async () => {
           play.disabled = true;
           try {
-            const body = { kodi: kd.id, ...watchBody };
-            let r;
-            try {
-              r = await playOnKodi(o.play, body);
-            } catch (e) {
-              // The subscription allows one stream at a time and another title is playing: ask first whether that one may be stopped.
-              if (!e.data?.busy) throw e;
-              if (!(await askYesNo({ title: t('IPTV is already in use'), text: e.message, yes: t('Stop it and play this'), no: t('Cancel') }))) return;
-              r = await playOnKodi(o.play, { ...body, takeover: true });
-            }
+            const r = await claimStream(o.play, { kodi: kd.id, ...watchBody }, playOnKodi);
+            if (!r) return;
             toast(multi ? t('{label} is playing on {name} (Kodi)', { label: r.label, name: kd.name }) : t('{label} is playing on the TV (Kodi)', { label: r.label }));
             iptvWatchCheck(); // from now on we look at when it stops
           } catch (e) {
@@ -5334,15 +5413,16 @@
         buttons.push(play);
       }
       const here = [];
-      if (APP) here.push(h('button', { class: 'btn', type: 'button', title: t('Choose a player on this device (Kodi, VLC, ...); the stream comes from {app}'), onclick: () => {
+      if (APP) here.push(h('button', { class: 'btn', type: 'button', title: t('Choose a player on this device (Kodi, VLC, ...); the stream comes from {app}'), onclick: async () => {
         if (!dataOk(t('the stream'))) return;
+        if (it.guarded) return askThen(() => openNative({ video_url: absolute, chooser_title: t('Play with') }, ''));
         const res = openNative({ video_url: absolute, chooser_title: t('Play with') }, '');
         if (res === 'ok') noteWatch();
         // On the TV Kodi can be chosen from the list: then too we pay attention to Stop (see playOnKodi).
         const mine = kodiHere();
         if (res === 'ok' && mine && kodiOnThisTv(mine)) api('/api/kodi/watch', { kodi: mine }).catch(() => {});
       } }, t('Play on this device')));
-      else here.push(h('a', { class: 'btn', href: absolute, target: '_blank', rel: 'noopener noreferrer', onclick: noteWatch, title: t('Open the stream on this device or in a player you have there') }, t('Open stream here')));
+      else here.push(h('a', { class: 'btn', href: absolute, target: '_blank', rel: 'noopener noreferrer', onclick: linkClick, title: t('Open the stream on this device or in a player you have there') }, t('Open stream here')));
       // VLC tells the app where it stopped, so afterwards nothing needs to be asked. It also starts where you left off.
       // With a Kodi it is next to "Play on the TV": those are the two that start at once, without choosing a player first.
       const beside = vlcOk() && buttons.length > 0;
@@ -5350,13 +5430,13 @@
         const logo = beside ? playerLogo('VLC') : null;
         (beside ? buttons : here).push(h('button', {
           class: logo ? `svc svcbtn${bare(logo)}` : 'btn', type: 'button', title: t('Play in VLC on this device. {app} then knows where you stopped.'),
-          onclick: () => playInVlc(x, absolute, watchBody, p.resume_ms, o.watch),
+          onclick: () => playInVlc(x, absolute, watchBody, p.resume_ms, o.watch, it.guarded),
         }, logo, h('span', {}, t('Play in VLC'))));
       }
       // An iPhone or iPad cannot play every format in the browser (no MKV): there VLC and Infuse take over.
       if (!APP && window.Players?.isIos()) {
         for (const p of window.Players.links(absolute)) {
-          here.push(h('a', { class: 'btn', href: p.href, onclick: noteWatch, title: t('Opens the stream in {name}. You need that app on your iPhone or iPad.', { name: p.name }) }, t('Open in {name}', { name: p.name })));
+          here.push(h('a', { class: 'btn', href: p.href, onclick: linkClick, title: t('Opens the stream in {name}. You need that app on your iPhone or iPad.', { name: p.name }) }, t('Open in {name}', { name: p.name })));
         }
       }
       return sourceRow(o.name, hint, playGroup(beside ? 'both' : 'tv', manyKodis() ? null : (p.kodis || [])[0]?.id, ...buttons), playGroup('here', null, ...here));
@@ -6399,12 +6479,16 @@
   // in Kodi) it is watched, otherwise the point where you stopped is kept. What was started is noted in this browser or app, so that it also
   // works when the app was closed in between (Android may do that while VLC is open). If VLC says nothing, the question afterwards follows.
   const VLC_KEY = `${i18n.slug}.vlc`;
-  async function playInVlc(x, absolute, watchBody, resumeMs, watchPath) {
+  async function playInVlc(x, absolute, watchBody, resumeMs, watchPath, guarded) {
     if (!dataOk(t('the stream'))) return;
     let w = null;
     try {
-      w = await api(watchPath, watchBody); // noted first: that is what the question afterwards (if VLC says nothing) is based on
-    } catch { /* playing still works, only the question afterwards is missing */ }
+      w = await claimStream(watchPath, watchBody); // noted first: that is what the question afterwards (if VLC says nothing) is based on
+      if (!w) return;
+    } catch (e) {
+      if (guarded) return void toast(e.message, 'error'); // no connection free
+      /* otherwise playing still works, only the question afterwards is missing */
+    }
     const note = { type: x.type, tmdb_id: x.tmdb_id, label: w?.label || x.title, watch: w?.id || null, at: Date.now(), ...(x.type === 'tv' && x.target ? { season: x.target.season, episode: x.target.episode } : {}) };
     store.set(VLC_KEY, JSON.stringify(note));
     const res = openNative({ name: 'VLC', video_url: absolute, title: note.label, position_ms: resumeMs > 0 ? resumeMs : 0 }, '', 'vlcPlay');
@@ -6471,6 +6555,7 @@
       IW.timer = setTimeout(iptvWatchCheck, 10000); // no connection: try again later
       return;
     }
+    if (r.stopped_by?.length) toast(t('{names} needed the IPTV connection, so your stream was stopped.', { names: r.stopped_by.join(', ') }));
     // Played to the end: the server has marked it as Watched itself, no question needed.
     if (r.marked?.length) {
       for (const m of r.marked) toast(t('{label} is marked as watched', { label: m.label }));
