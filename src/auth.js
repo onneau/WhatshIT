@@ -239,6 +239,24 @@ export function createAuth({ db, cfg }) {
       return { user: byId.get(u.id), token: startSession(u.id, req), invite: row.purpose === 'invite' }; // invite: a new account (and not a recovery)
     },
 
+    // Is this an invitation that still works? Nothing changes (the code stays valid): it only lets somebody who has just opened the link of an
+    // invitation download the app before they have an account. Only invitations (no recovery codes), and a wrong guess counts like at redeem().
+    peekInvite(body, req) {
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      const code = normCode(body.code);
+      if (!name || name.length > 40 || code.length !== 12) throw httpError(400, t('Enter your name and the code you received'));
+      const keys = [`u:${name.toLowerCase()}`, `i:${clientIp(req)}`];
+      blocked(keys);
+      const u = byName.get(name);
+      const row = u ? db.prepare('SELECT * FROM auth_codes WHERE user_id = ?').get(u.id) : null;
+      const good = !!(u && row && row.purpose === 'invite' && !u.disabled && row.expires_at > Date.now() && tsEqual(row.code_hash, sha256(code)));
+      if (!good) {
+        failed(keys);
+        throw httpError(401, t('The name or the code is wrong, or the code has expired. Ask the admin for a new one.'));
+      }
+      return true;
+    },
+
     // Make a code for a user. The code is only stored here in the database as a hash; the administrator sees it once.
     issueCode(userId, purpose) {
       const code = newCode();

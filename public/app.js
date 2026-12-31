@@ -242,7 +242,7 @@
       data = await res.json();
     } catch { /* not JSON */ }
     // Session expired or logged out (on another device): back to the login screen.
-    if (res.status === 401 && S.session?.mode === 'accounts' && !/^\/api\/(login|redeem|setup|session|logout|tv\/(login|link))\b/.test(path)) {
+    if (res.status === 401 && S.session?.mode === 'accounts' && !/^\/api\/(login|redeem|setup|session|logout|app\/invited|tv\/(login|link))\b/.test(path)) {
       loggedOut();
       throw new Error(t("You've been logged out. Please log in again."));
     }
@@ -3142,13 +3142,41 @@
   // The link of an invitation. Name and code are behind the #, which never goes to the server and never ends up in a log.
   const joinLink = (name, code) => `${location.origin}/#join?${new URLSearchParams({ name, code })}`;
   // The same for the Android app: it takes over the address of this server and shows the login screen with the name filled in.
-  const appLink = (name) => `${i18n.slug}://join?${new URLSearchParams({ server: location.origin, name })}`;
+  const appLink = (name, code) => `${i18n.slug}://join?${new URLSearchParams({ server: location.origin, name, ...(code ? { code } : {}) })}`;
   // The arguments behind "#word?" in the address, or null.
   function hashArgs(word) {
     const m = new RegExp(`^#${word}\\?(.*)$`).exec(location.hash);
     return m ? new URLSearchParams(m[1]) : null;
   }
   const WELCOME_KEY = `${i18n.slug}.welcome`; // set after choosing a password from an invitation: then "Get started" opens by itself, once
+
+  // On the screen of an invitation, on an Android phone that has no app yet: offer to download it first (the invitation itself is the proof
+  // that this person may: the server hands out a ticket for the APK, see /api/app/invited). Not in the app, not on a TV, and nothing if the
+  // server has no APK ready or the code is wrong (then the form below simply works as it always did).
+  async function offerApp(box, join) {
+    if (APP || onTv() || !join?.name || !join?.code) return;
+    // An iPhone or iPad has no app of ours and needs none: the website does everything (Safari can put it on the home screen).
+    if (window.Players?.isIos()) {
+      fill(box,
+        h('h2', {}, t('Using an iPhone or iPad?')),
+        h('p', { class: 'lead' }, t('Then you can use {app} in Safari: there is no app to install. Choose a password below. Afterwards tap the Share button of Safari and choose Add to Home Screen, and {app} opens like an app.')));
+      box.hidden = false;
+      return;
+    }
+    if (!/Android/.test(navigator.userAgent)) return;
+    try {
+      const r = await api('/api/app/invited', { name: join.name, code: join.code });
+      if (!r.available || !box.isConnected) return;
+      const mb = (r.size / 1048576).toLocaleString(i18n.locale, { maximumFractionDigits: 1 });
+      fill(box,
+        h('h2', {}, t('Install the {app} app first')),
+        h('p', { class: 'lead' }, t('The app (version {version}, {mb} MB) works best on Android. Download it and install it (Android asks once for permission). Then come back to this page and tap Open the app: it connects to your server by itself. Or skip this and choose a password below to use the website.', { version: r.version_name, mb })),
+        h('div', { class: 'fbtn' },
+          h('a', { class: 'btn primary', href: r.url, download: `${i18n.app}.apk` }, t('Download the Android app')),
+          h('a', { class: 'btn', href: appLink(join.name, join.code) }, t('Open the app'))));
+      box.hidden = false;
+    } catch { /* no offer: the form below works anyway */ }
+  }
 
   // Somebody who is logged in has typed the code that a TV shows: first show which TV it is, then ask, and only then link it.
   async function confirmTv(raw) {
@@ -3183,11 +3211,13 @@
 
   // Apps that are good to have next to this one. A phone says which ones it has; elsewhere there is a link to where you get them.
   function basicApps() {
+    const ios = !!(window.Players && window.Players.isIos());
     return [
       { id: 'vlc', name: 'VLC', why: t('Plays almost any video or stream, and tells {app} where you stopped.'), pkgs: ['org.videolan.vlc'], web: 'https://www.videolan.org/vlc/' },
       S.cfg.plex ? { id: 'plex', name: 'Plex', why: t('To play what is on the Plex server.'), pkgs: ['com.plexapp.android'], web: 'https://www.plex.tv/media-server-downloads/#plex-app' } : null,
       jellyfinList().length ? { id: 'jellyfin', name: 'Jellyfin', why: t('To play what is on the Jellyfin server.'), pkgs: [onTv() ? 'org.jellyfin.androidtv' : 'org.jellyfin.mobile'], web: 'https://jellyfin.org/downloads/clients/' } : null,
-      S.cfg.kodi ? { id: 'kodi', name: 'Kodi', why: t('For the films and series that Kodi plays.'), pkgs: ['org.xbmc.kodi'], web: 'https://kodi.tv/download/' } : null,
+      S.cfg.kodi && !ios ? { id: 'kodi', name: 'Kodi', why: t('For the films and series that Kodi plays.'), pkgs: ['org.xbmc.kodi'], web: 'https://kodi.tv/download/' } : null, // (not for sale on an iPhone)
+      ios ? { id: 'infuse', name: 'Infuse', why: t('Another player for streams. {app} shows it next to VLC when you play an IPTV stream.'), pkgs: [], web: 'https://firecore.com/infuse' } : null,
     ].filter(Boolean);
   }
 
@@ -3550,8 +3580,11 @@
         const code = inputRow('l-code', t('Code from the admin'), { caps: 'characters', ph: 'XXXX-XXXX-XXXX', max: '20', value: j?.code || '' });
         const pw = inputRow('l-pw', t('Choose a password'), { type: 'password', auto: 'new-password', hint: PW_HINT, max: '200' });
         const pw2 = inputRow('l-pw2', t('Once more'), { type: 'password', auto: 'new-password', max: '200' });
+        const offer = h('div', { class: 'appoffer', hidden: true });
+        offerApp(offer, j);
         card(j?.name ? t('Welcome, {name}!', { name: j.name }) : t('I received a code'),
           j?.name ? t('Your name and code are filled in already. Choose a password and you are in.') : t('The admin gave you a code for a new account, or because you forgot your password. Choose your own password here.'),
+          offer,
           actionForm([name, code, pw, pw2], t('Choose a password and log in'), async () => {
             checkSame(pw, pw2);
             const r = await api('/api/redeem', { name: name.input.value, code: code.input.value, password: pw.input.value });

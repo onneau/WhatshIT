@@ -2924,6 +2924,9 @@ try {
     assert.match(js, /\/#join\?\$\{new URLSearchParams\(\{ name, code \}\)\}/, 'the link of an invitation: name and code behind the #, so never to the server');
     assert.match(js, /history\.replaceState\(null, '', location\.pathname \+ location\.search\)/, 'the name and the code leave the address bar at once');
     assert.match(js, /\$\{i18n\.slug\}:\/\/join\?/, 'the link for the app takes the name of the edition, not a fixed one');
+    assert.match(js, /api\('\/api\/app\/invited'/, 'on Android the invitation screen offers the app');
+    assert.match(js, /logout\|app\\\/invited\|tv/, 'a refused invitation is no reason to log out');
+    assert.match(js, /if \(window\.Players\?\.isIos\(\)\) \{[\s\S]*?return;\s*\}/, 'an iPhone or iPad is told to carry on in the browser, not offered an APK');
     const manifest = fs.readFileSync(path.join(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
     assert.ok(manifest.includes(`<data android:scheme="${BRAND_SLUG}" android:host="join" />`), `only the address ${BRAND_SLUG}://join`);
     assert.match(manifest, /android:launchMode="singleTop"/, 'a link while the app is open goes to the same window');
@@ -5755,8 +5758,34 @@ try {
       assert.equal((await b.anon.get('/api/app')).status, 401, 'only after logging in');
       assert.equal((await b.anon.get('/api/app/download')).status, 401);
 
+      // A new user who opens the link of an invitation on Android has no account and so no login: the invitation is the proof for the app.
+      const lisa = (await b.post('/api/users', { name: 'Lisa' })).data;
+      assert.ok(lisa.code, 'an invitation code');
+      assert.deepEqual((await b.anon.post('/api/app/invited', { name: 'Lisa', code: lisa.code })).data, { available: false }, 'valid, but no app ready yet: no offer');
+      assert.equal((await b.anon.post('/api/app/invited', { name: 'Lisa', code: 'AAAA-AAAA-AAAA' })).status, 401, 'a wrong code gets nothing');
+      assert.equal((await b.anon.post('/api/app/invited', { name: 'Nobody', code: lisa.code })).status, 401, 'the code belongs to Lisa');
+      assert.equal((await b.anon.post('/api/app/invited', { name: 'Lisa' })).status, 400);
+
       fs.writeFileSync(path.join(dist, `${brand.name}.apk`), apk);
       put(meta());
+      const offer = (await b.anon.post('/api/app/invited', { name: 'Lisa', code: lisa.code })).data;
+      assert.deepEqual([offer.available, offer.version_name, offer.size], [true, '1.4.0', 5000]);
+      assert.match(offer.url, /^\/api\/app\/invited\/[A-Za-z0-9_-]{32}$/);
+      assert.ok(!JSON.stringify(offer).includes(sha), 'no more than the offer itself');
+      const got = await fetch(`${b.base}${offer.url}`); // no cookie: the ticket is enough
+      assert.equal(got.status, 200);
+      assert.equal(got.headers.get('content-type'), 'application/vnd.android.package-archive');
+      assert.deepEqual(Buffer.from(await got.arrayBuffer()), apk);
+      assert.equal((await fetch(`${b.base}/api/app/invited/${'A'.repeat(32)}`)).status, 404, 'a made-up ticket');
+      assert.equal((await fetch(`${b.base}/api/app/invited/short`)).status, 404);
+      assert.equal((await b.anon.get('/api/app/download')).status, 401, 'the normal address stays behind the login');
+      assert.equal((await b.anon.get('/api/app')).status, 401);
+      // Asking does not use up the code: Lisa can still choose her password with it. A recovery code (an account that exists) gets no offer.
+      const ok = await b.anon.post('/api/redeem', { name: 'Lisa', code: lisa.code, password: 'een-lange-zin-voor-lisa' });
+      assert.equal(ok.status, 200);
+      assert.equal((await b.anon.post('/api/app/invited', { name: 'Lisa', code: lisa.code })).status, 401, 'used up now');
+      const reset = (await b.post(`/api/users/${lisa.id}/code`, {})).data;
+      assert.equal((await b.anon.post('/api/app/invited', { name: 'Lisa', code: reset.code })).status, 401, 'only an invitation, no recovery code');
       assert.deepEqual((await b.get('/api/app')).data, { available: true, version_code: 7, version_name: '1.4.0', size: 5000, sha256: sha });
       const res = await fetch(`${b.base}/api/app/download`, { headers: { Cookie: b.cookieFor() } });
       assert.equal(res.status, 200);

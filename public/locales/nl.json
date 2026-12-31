@@ -1912,5 +1912,11 @@
   "{name} can scan this with the camera of their phone. The link then opens with the name and the code filled in: only a password still has to be chosen.": "{name} kan dit scannen met de camera van de telefoon. De link opent dan met de naam en de code al ingevuld: alleen een wachtwoord moet nog gekozen worden.",
   "Valid until {until}. {name} chooses a password of their own; you never see it.": "Geldig tot {until}. {name} kiest zelf een wachtwoord; jij ziet het nooit.",
   "A few things so that everything works on your phone and on the TV. You can skip any of them.": "Een paar dingen zodat alles werkt op je telefoon en op de tv. Je mag alles overslaan.",
-  "You are already logged in as {name}. Log out first if you want to use this invitation.": "Je bent al ingelogd als {name}. Log eerst uit als je deze uitnodiging wilt gebruiken."
+  "You are already logged in as {name}. Log out first if you want to use this invitation.": "Je bent al ingelogd als {name}. Log eerst uit als je deze uitnodiging wilt gebruiken.",
+  "Install the {app} app first": "Installeer eerst de {app}-app",
+  "The app (version {version}, {mb} MB) works best on Android. Download it and install it (Android asks once for permission). Then come back to this page and tap Open the app: it connects to your server by itself. Or skip this and choose a password below to use the website.": "De app (versie {version}, {mb} MB) werkt het best op Android. Download hem en installeer hem (Android vraagt één keer om toestemming). Kom daarna terug naar deze pagina en tik op Open de app: hij maakt zelf verbinding met je server. Of sla dit over en kies hieronder een wachtwoord om de website te gebruiken.",
+  "This download link has expired. Open the invitation again.": "Deze downloadlink is verlopen. Open de uitnodiging opnieuw.",
+  "Using an iPhone or iPad?": "Een iPhone of iPad?",
+  "Then you can use {app} in Safari: there is no app to install. Choose a password below. Afterwards tap the Share button of Safari and choose Add to Home Screen, and {app} opens like an app.": "Dan gebruik je {app} gewoon in Safari: er is geen app om te installeren. Kies hieronder een wachtwoord. Tik daarna op de deelknop van Safari en kies Zet op beginscherm, dan opent {app} als een app.",
+  "Another player for streams. {app} shows it next to VLC when you play an IPTV stream.": "Nog een speler voor streams. {app} toont hem naast VLC als je een IPTV-stream afspeelt."
 }

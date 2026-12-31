@@ -589,7 +589,7 @@ route('GET', /^\/api\/app$/, async () => {
   return i ? { available: true, ...i } : { available: false };
 });
 
-route('GET', /^\/api\/app\/download$/, async ({ res }) => {
+async function sendApk(res) {
   const f = await appDist.open();
   if (!f) throw httpError(404, t('There is no app update ready on this server'));
   res.writeHead(200, {
@@ -600,7 +600,34 @@ route('GET', /^\/api\/app\/download$/, async ({ res }) => {
   });
   sendFile(res, f.fh.createReadStream({ autoClose: true }));
   return RAW;
-});
+}
+
+route('GET', /^\/api\/app\/download$/, async ({ res }) => sendApk(res));
+
+// Somebody who has just opened the link or the QR code of an invitation on an Android phone, and has no account yet (so no login either), is
+// offered the app. The APK stays behind the login, with one exception: whoever shows a valid invitation (name and code, which stays valid)
+// gets an address with a ticket that works for 15 minutes. The ticket is only in the memory of the server.
+const appTickets = new Map(); // hash of the ticket -> time that it expires
+const TICKET_MS = 15 * 60e3;
+route('POST', /^\/api\/app\/invited$/, async ({ body, req }) => {
+  needAccounts();
+  auth.peekInvite(body, req);
+  const i = appDist.info();
+  if (!i) return { available: false };
+  const now = Date.now();
+  for (const [k, exp] of appTickets) if (exp < now) appTickets.delete(k);
+  while (appTickets.size >= 200) appTickets.delete(appTickets.keys().next().value);
+  const ticket = crypto.randomBytes(24).toString('base64url');
+  appTickets.set(crypto.createHash('sha256').update(ticket).digest('hex'), now + TICKET_MS);
+  return { available: true, version_name: i.version_name, size: i.size, url: `/api/app/invited/${ticket}` };
+}, { access: 'public' });
+
+route('GET', /^\/api\/app\/invited\/([A-Za-z0-9_-]{32})$/, async ({ res, params }) => {
+  const key = crypto.createHash('sha256').update(params[0]).digest('hex');
+  const exp = appTickets.get(key);
+  if (!exp || exp < Date.now()) throw httpError(404, t('This download link has expired. Open the invitation again.'));
+  return sendApk(res);
+}, { access: 'public' });
 
 /* ---- my IPTV (Xtream or m3u). Login details go in and never come out of the API again. ---- */
 
