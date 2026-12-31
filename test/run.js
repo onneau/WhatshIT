@@ -3042,8 +3042,15 @@ try {
     assert.match(setup, /params\.get\('server'\)/);
     assert.match(setup, /id="joinnote"/, 'the person is asked to check the address first');
     const gradle = fs.readFileSync(path.join(root, 'android/app/build.gradle.kts'), 'utf8');
-    assert.match(gradle, /versionCode = 14/);
-    assert.match(gradle, /versionName = "1\.9\.0"/);
+    assert.match(gradle, /versionCode = 15/);
+    assert.match(gradle, /versionName = "1\.9\.1"/);
+    // The app icon is the first one again: a coral play button on the dark background, without a themed (monochrome) layer.
+    const icon = fs.readFileSync(path.join(root, 'android/app/src/main/res/drawable/ic_launcher_foreground.xml'), 'utf8');
+    assert.match(icon, /pathData="M43,34 L77,54 L43,74 Z"/);
+    assert.doesNotMatch(icon, /evenOdd|translateX/, 'no bookmark in the app icon');
+    const adaptive = fs.readFileSync(path.join(root, 'android/app/src/main/res/mipmap-anydpi/ic_launcher.xml'), 'utf8');
+    assert.match(adaptive, /<background android:drawable="@color\/ink" \/>/);
+    assert.doesNotMatch(adaptive, /monochrome/);
   });
 
   await step('Android TV: launcher icon, banner, TV recognition in the app and TV mode on the website', async () => {

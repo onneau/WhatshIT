@@ -372,7 +372,7 @@ You simply install a new version over the old one; your server address is kept.
 
 **Quitting.** In the app (from version 1.5.0) there is a button with a power sign in the header. Tap it and WhatshIT asks "Quit WhatshIT?" with the choices **Quit** and **Cancel**. The question stays until you choose (it does not disappear by itself): choose **Quit** to close the app completely. With Back or Escape you choose **Cancel**. On a TV you do the same with the arrows and OK. If the app does not quit, WhatshIT says so and you can close it with the Home button or from the list of recent apps. In the browser or in an older app the button is not there.
 
-**Logo.** The logo is a bookmark with a play button in it. It is in the website's header, on the login screen, as tab icon, as app icon (including Android 13's single-colour icon) and on the TV banner.
+**Logo.** The logo is a bookmark with a play button in it. It is in the website's header, on the login screen, as tab icon and on the TV banner. The app icon of the Android app is a coral play button on a dark background.
 
 **Wifi only.** In the app, **Wifi only** is on by default (Settings, Android app; on a phone with mobile data or a hotspot that counts as "mobile"). Then three things wait until you are on wifi: fetching a new app version, refreshing data (the **Sync now** and **Refresh now** buttons for your IPTV) and playing a stream in a video player (**Choose a player…**). Simply browsing WhatshIT always works, and so does **Play on the TV**: that goes through your server at home and costs your phone no data. Plex, Jellyfin and streaming apps that WhatshIT opens have their own setting for mobile data. If you turn the switch off, nothing is blocked.
 
