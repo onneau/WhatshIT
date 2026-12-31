@@ -319,12 +319,13 @@ export function createSync({ db, cfg, enabled, tmdb, arr, iptv, plex, jellyfins,
          ) k WHERE NOT EXISTS (SELECT 1 FROM titles t WHERE t.type = k.type AND t.tmdb_id = k.tmdb_id)`,
       )
       .all();
-    // Only titles that someone follows need to stay fresh: watchlist, Sonarr/Radarr, halfway, or a series of which something was watched.
+    // Only titles that someone follows need to stay fresh: watchlist, a list of their own, Sonarr/Radarr, halfway, or a series of which something was watched.
     const stale = db
       .prepare(
         `SELECT t.type, t.tmdb_id FROM titles t
          WHERE t.refresh_after < ? AND (
               EXISTS (SELECT 1 FROM watchlist w WHERE w.type = t.type AND w.tmdb_id = t.tmdb_id)
+           OR EXISTS (SELECT 1 FROM list_items i WHERE i.type = t.type AND i.tmdb_id = t.tmdb_id)
            OR EXISTS (SELECT 1 FROM arr a WHERE a.type = t.type AND a.tmdb_id = t.tmdb_id)
            OR EXISTS (SELECT 1 FROM progress p WHERE p.type = t.type AND p.tmdb_id = t.tmdb_id)
            OR (t.type = 'tv' AND EXISTS (SELECT 1 FROM watched w WHERE w.type = 'tv' AND w.tmdb_id = t.tmdb_id)))

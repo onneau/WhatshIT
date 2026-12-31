@@ -256,6 +256,21 @@ export function createTmdb({ cfg, db }) {
       if (kind === 'tv') return { results: list(await api('/tv/popular', { page }, 6 * H), 'tv') };
       return { results: list(await api('/trending/all/week', { page }, 6 * H)) };
     },
+    // The genres of films or series, with the names in the language of the titles: [{ id, name }].
+    async genres(kind) {
+      return ((await api(`/genre/${kind}/list`, {}, 7 * D))?.genres || []).filter((g) => g.id && g.name);
+    },
+    // Well-liked titles by genre (one of these numbers) and by the language they were made in (see suggest.js).
+    async suggest(kind, { genres = [], lang = '', page = 1 }) {
+      const small = lang && lang !== 'en'; // a film in Dutch never gets the number of votes of one from Hollywood
+      const r = await api(`/discover/${kind}`, {
+        include_adult: 'false', sort_by: 'popularity.desc', page,
+        'vote_average.gte': small ? 6 : 6.5, 'vote_count.gte': small ? 20 : 300,
+        ...(genres.length ? { with_genres: genres.join('|') } : {}),
+        ...(lang ? { with_original_language: lang === 'zh' ? 'zh|cn' : lang } : {}), // TMDB has a code of its own for Cantonese
+      }, 12 * H);
+      return { items: list(r, kind), more: page < (r?.total_pages || 1) };
+    },
     // Posters to choose from as a profile picture: what is trending, and what has the most votes ever (films, series, cartoons).
     async picks(group) {
       const withPoster = (items) => items.filter((x) => x.poster);

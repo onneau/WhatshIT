@@ -29,5 +29,7 @@ const brand = {
   wordmark,
   language: pick(envLang, pick(file.language, 'en')).toLowerCase().split(/[-_]/)[0],
   repo: pick(file.repo, ''),
+  // Who keeps the calendar of the whole house when an older installation is updated (names of users). Administrators always do.
+  houseCalendar: Array.isArray(file.houseCalendar) ? file.houseCalendar.map(String) : [],
 };
 export default brand;

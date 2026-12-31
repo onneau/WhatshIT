@@ -96,6 +96,8 @@ export function createCalendar(db) {
      WHERE type = ? AND tmdb_id = ? AND kind IN (${STREAM_KINDS.map((k) => `'${k}'`).join(',')})`,
   );
 
+  // scope "lists": only what this person put on a list: their watchlist, their own lists, lists shared with them, and what they are in the
+  // middle of (In progress). Nothing of the library, Sonarr or Radarr. A film they have already watched is left out.
   // scope "mine": watchlist, series of which you have watched something, titles you are halfway through and what Sonarr/Radarr wants. scope
   // "all": everything that is in the library, in Sonarr/Radarr or on a watchlist.
   function scopeClause(userId, scope) {
@@ -105,6 +107,15 @@ export function createCalendar(db) {
             OR EXISTS (SELECT 1 FROM watchlist w WHERE w.type = r.type AND w.tmdb_id = r.tmdb_id))`;
     }
     const u = Number(userId);
+    if (scope === 'lists') {
+      return `(EXISTS (SELECT 1 FROM watchlist w WHERE w.user_id = ${u} AND w.type = r.type AND w.tmdb_id = r.tmdb_id)
+            OR EXISTS (SELECT 1 FROM list_items i JOIN lists l ON l.id = i.list_id WHERE i.type = r.type AND i.tmdb_id = r.tmdb_id
+                       AND (l.user_id = ${u} OR EXISTS (SELECT 1 FROM list_shares s WHERE s.list_id = l.id AND s.user_id = ${u})))
+            OR EXISTS (SELECT 1 FROM progress p WHERE p.user_id = ${u} AND p.type = r.type AND p.tmdb_id = r.tmdb_id)
+            OR (r.type = 'tv' AND (SELECT COUNT(*) FROM watched w WHERE w.user_id = ${u} AND w.type = 'tv' AND w.tmdb_id = r.tmdb_id AND w.season > 0)
+                BETWEEN 1 AND COALESCE(t.total_episodes, 0) - 1))
+          AND NOT (r.type = 'movie' AND EXISTS (SELECT 1 FROM watched w WHERE w.user_id = ${u} AND w.type = 'movie' AND w.tmdb_id = r.tmdb_id))`;
+    }
     return `(EXISTS (SELECT 1 FROM watchlist w WHERE w.user_id = ${u} AND w.type = r.type AND w.tmdb_id = r.tmdb_id)
           OR (r.type = 'tv' AND EXISTS (SELECT 1 FROM watched w WHERE w.user_id = ${u} AND w.type = 'tv' AND w.tmdb_id = r.tmdb_id))
           OR EXISTS (SELECT 1 FROM progress p WHERE p.user_id = ${u} AND p.type = r.type AND p.tmdb_id = r.tmdb_id)

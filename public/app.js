@@ -75,6 +75,7 @@
     calendar: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
     tv: '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/>',
     phone: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>',
+    spark: '<path d="M12 3l2.2 6.3L20.5 12l-6.3 2.7L12 21l-2.2-6.3L3.5 12l6.3-2.7z"/>',
     folder: '<path d="M3 6h6l2 2h10v11H3z"/>',
     power: '<path d="M12 3v8"/><path d="M6.6 6.6a8 8 0 1 0 10.8 0"/>',
   };
@@ -1552,6 +1553,106 @@
     return root;
   }
 
+  // "What shall I watch?": one title at a time, large, with the next ones as cards below it. Type, genre and language are kept with your
+  // account, so they are the same on the phone and the TV.
+  function suggestView() {
+    const root = h('div', { class: 'suggest' });
+    const st = { type: '', genre: 'auto', lang: '', ...(S.me?.suggest || {}) };
+    const chips = h('div', { class: 'suggpick' });
+    const why = h('p', { class: 'note' });
+    const big = h('div');
+    const rest = h('div');
+    let genres = [];
+    let items = [];
+    let at = 0;
+    let next = 1;
+    let more = false;
+    let seq = 0;
+
+    const LANG_FIRST = ['nl', 'en', 'de', 'fr', 'es', 'it', 'da', 'sv', 'no', 'ko', 'ja'];
+    const select = (id, label, options, value, set) => {
+      const s = h('select', { class: 'field', id }, options.map(([v, text]) => h('option', { value: v, selected: v === value }, text)));
+      s.addEventListener('change', () => { set(s.value); save(); load(); });
+      return h('label', { class: 'lbl', for: id }, label, s);
+    };
+    function drawChoices() {
+      const langs = [...LANG_FIRST, ...LANGS.filter((c) => !LANG_FIRST.includes(c)).sort((a, b) => langName(a).localeCompare(langName(b)))];
+      if (st.lang && !langs.includes(st.lang)) langs.push(st.lang);
+      fill(chips,
+        select('sg-type', t('Type'), [['', t('Movies and series')], ['movie', t('Movies')], ['tv', t('Series')]], st.type, (v) => { st.type = v; }),
+        select('sg-genre', t('Genre'), [['auto', t('What I watch a lot')], ['', t('All genres')], ...genres.filter((g) => st.type !== 'tv' || g.tv || g.key === st.genre).map((g) => [g.key, g.name]).sort((a, b) => a[1].localeCompare(b[1], i18n.lang))], st.genre, (v) => { st.genre = v; }),
+        select('sg-lang', t('Language it was made in'), [['', t('Every language')], ...langs.map((c) => [c, langName(c)])], st.lang, (v) => { st.lang = v; }));
+    }
+    const save = () => api('/api/me', { suggest: { type: st.type, genre: st.genre, lang: st.lang } }, 'PUT').then((me) => { S.me = me; }, () => {});
+
+    async function fetchMore(my) {
+      const p = new URLSearchParams({ type: st.type, genre: st.genre, lang: st.lang, page: next });
+      const r = await api(`/api/suggest?${p}`);
+      if (my !== seq) return false;
+      const have = new Set(items.map((x) => `${x.type}:${x.tmdb_id}`));
+      items.push(...r.results.filter((x) => !have.has(`${x.type}:${x.tmdb_id}`)));
+      next = r.next;
+      more = r.more;
+      why.textContent = st.genre !== 'auto' ? '' : r.because.length ? t('Because you often watch {genres}.', { genres: r.because.join(', ') }) : t('You have not watched much here yet, so these are well-liked titles. Choose a genre for something more to your taste.');
+      why.hidden = !why.textContent;
+      return true;
+    }
+
+    async function show(focus) {
+      const my = seq;
+      while (at + 12 >= items.length && more) if (!(await fetchMore(my))) return; // also enough for the cards below it
+      const x = items[at];
+      if (!x) {
+        return fill(big, empty(items.length ? t('Those were all of them') : t('No suggestion found'), t('Choose another genre or language.')),
+          items.length ? h('button', { class: 'btn', type: 'button', onclick: () => { at = 0; show(true); } }, t('Start again')) : null), fill(rest);
+      }
+      const other = h('button', { class: 'btn', type: 'button', onclick: () => step() }, t('Something else'));
+      fill(big, h('article', { class: 'suggcard' },
+        h('div', { class: 'frame' }, posterEl(x, 'w342')),
+        h('div', { class: 'suggtext' },
+          h('h2', {}, x.title),
+          h('p', { class: 'meta' }, [TYPE_LABEL[x.type], x.year, x.rating ? t('score {n}', { n: x.rating.toLocaleString(i18n.locale) }) : null, x.lang ? langName(langKey(x)) : null].filter(Boolean).join(' · ')),
+          x.overview ? h('p', { class: 'plot' }, x.overview) : null,
+          h('div', { class: 'fbtn' },
+            h('button', { class: 'btn primary', type: 'button', onclick: () => navigateToTitle(x.type, x.tmdb_id) }, t('Open details')),
+            other,
+            h('button', { class: 'btn', type: 'button', onclick: async (e) => {
+              e.currentTarget.disabled = true;
+              try {
+                await api('/api/dismiss', { type: x.type, tmdb_id: x.tmdb_id });
+                items.splice(at, 1);
+                show(true);
+              } catch (err) { toast(err.message, 'error'); show(); }
+            } }, t('Not interested'))))));
+      const later = items.slice(at + 1, at + 13);
+      fill(rest, later.length ? [h('h2', { class: 'part-h' }, t('Also something for you')), h('div', { class: 'grid' }, later.map((it) => card(it)))] : null);
+      if (focus) other.focus({ preventScroll: true });
+    }
+    const step = () => { at++; show(true).catch(failed); };
+    const failed = (e) => fill(big, h('div', { class: 'empty' }, h('h2', {}, t('Loading failed')), h('p', {}, e.message),
+      h('button', { class: 'btn', type: 'button', style: 'margin-top:12px', onclick: load }, t('Try again'))));
+
+    async function load() {
+      seq++;
+      items = [];
+      at = 0;
+      next = 1;
+      more = true;
+      why.hidden = true;
+      fill(rest);
+      fill(big, h('p', { class: 'note' }, t('Loading…')));
+      try {
+        await show();
+      } catch (e) { failed(e); }
+    }
+
+    root.append(h('h1', { class: 'h' }, t('What shall I watch?')), chips, why, big, rest);
+    drawChoices();
+    api('/api/suggest/genres').then((r) => { genres = r.genres; drawChoices(); }, () => {});
+    load();
+    return root;
+  }
+
   function discoverView() {
     if (S.colId) return collectionView(S.colId);
     if (S.personId) return personView(S.personId);
@@ -1578,7 +1679,7 @@
       show();
       return root;
     }
-    const kinds = [['trending', t('Trending this week')], ['movies', t('Popular movies')], ['tv', t('Popular series')], ['new', t('New on streaming')]];
+    const kinds = [['trending', t('Trending this week')], ['movies', t('Popular movies')], ['tv', t('Popular series')], ['new', t('New on streaming')], ['suggest', t('What shall I watch?')]];
     if (!kinds.some(([k]) => k === S.kind)) S.kind = 'trending';
     const hint = h('p', { class: 'note' });
     const pick = (key) => (v) => { S[key] = v; saveFilters(); renderView(); };
@@ -1601,6 +1702,12 @@
       ],
     });
     root.append(bar.el);
+    if (S.kind === 'suggest') {
+      root.append(suggestView());
+      return root;
+    }
+    root.append(h('button', { class: 'suggbtn', type: 'button', onclick: () => pick('kind')('suggest') }, icon('spark', 20),
+      h('span', {}, h('b', {}, t('What shall I watch?')), h('small', {}, t('A suggestion by genre and language')))));
     if (S.kind === 'new') {
       root.append(hint);
       if (!S.services) {
@@ -2607,6 +2714,9 @@
 
   function calendarView() {
     const c = S.cal;
+    // The calendar of the house is for who may see it. Everybody else has one of their own lists, and nothing to choose.
+    const house = !!S.me?.house_calendar;
+    if (!house) c.scope = 'lists';
     const root = h('section');
     const list = h('div');
     let items = [];
@@ -2627,6 +2737,8 @@
       if (!shown.length) {
         fill(list, c.service
           ? empty(t('Nothing on this service'), t('Choose another service or “All services”.'))
+          : c.scope === 'lists'
+            ? empty(t('Nothing scheduled yet'), t('Here you see when something from your own lists comes out: your watchlist, your lists, lists shared with you and what you are in the middle of. Put a title on your watchlist and it shows up here by itself.'))
           : c.scope === 'mine'
             ? empty(t('Nothing scheduled yet'), t("New seasons, episodes and movies from your watchlist, from series you're watching and from what Sonarr or Radarr follows will show up here. Add a title to your watchlist, or choose “All in library”."))
             : empty(t('Nothing scheduled yet'), t("TMDB knows of no upcoming releases for your library. After a sync you'll see what's coming here.")));
@@ -2644,7 +2756,7 @@
 
     const bar = filterBar({
       groups: () => [
-        { label: t('Whose'), options: [['mine', t('For me')], ['all', t('All in library')]], value: c.scope, standard: 'mine', set: (v) => { c.scope = v; c.service = ''; load(); }, pill: true },
+        ...(house ? [{ label: t('Whose'), options: [['mine', t('For me')], ['lists', t('Only my lists')], ['all', t('All in library')]], value: c.scope, standard: 'mine', set: (v) => { c.scope = v; c.service = ''; load(); }, pill: true }] : []),
         { label: t('Type'), options: [['', t('All')], ['movie', t('Movies')], ['tv', t('Series')]], value: c.type, standard: '', set: (v) => { c.type = v; load(); } },
         { label: t('Streaming service'), options: [['', t('All services')], ...serviceNames().map((n) => [n, n])], value: c.service, standard: '', set: (v) => { c.service = v; saveFilters(); drawList(); } },
       ],
@@ -2672,7 +2784,8 @@
       }
     }
 
-    root.append(h('h1', { class: 'h' }, t('Release calendar')), bar.el, list);
+    root.append(h('h1', { class: 'h' }, house ? t('Release calendar') : t('My calendar')),
+      ...(house ? [] : [h('p', { class: 'note' }, t('When something from your lists comes out.'))]), bar.el, list);
     load();
     return root;
   }
@@ -3210,10 +3323,53 @@
   }
 
   // Apps that are good to have next to this one. A phone says which ones it has; elsewhere there is a link to where you get them.
+  const VLC = { name: 'VLC', pkgs: ['org.videolan.vlc'], web: 'https://www.videolan.org/vlc/', ios: 'https://apps.apple.com/app/vlc-media-player/id650377962' };
+  const installed = (a) => {
+    try {
+      return !!APP && !!String(APP.installed(JSON.stringify({ name: a.name, packages: a.pkgs })) || '');
+    } catch { return false; } // an older app that cannot look
+  };
+  // VLC is needed: streams of the IPTV and the file server play in it. The app sees whether it is there; a browser cannot, so there you say so
+  // yourself (kept on this device).
+  const OWN_VLC_KEY = `${i18n.slug}.vlc`;
+  const canLook = () => !!APP && typeof APP.installed === 'function';
+  const hasVlc = () => (canLook() ? installed(VLC) : store.get(OWN_VLC_KEY) === '1');
+
+  // The TVs that the household already uses: one tap and you are on it, without a code. Empty for whoever does not belong to the household.
+  // onLoad gets the list, also after every change.
+  function houseTvBox(onLoad = () => {}) {
+    const box = h('div', { hidden: true });
+    const act = async (btn, tv, method) => {
+      btn.disabled = true;
+      try {
+        draw((await api(`/api/tv/household/${tv.id}`, method === 'POST' ? {} : undefined, method)).tvs);
+        toast(method === 'POST' ? t('You are now on {tv}. Choose yourself there at “Who’s watching?”.', { tv: tv.name }) : t('You are no longer on {tv}.', { tv: tv.name }));
+      } catch (e) {
+        btn.disabled = false;
+        toast(e.message, 'error');
+      }
+    };
+    function draw(tvs) {
+      box.hidden = !tvs.length;
+      onLoad(tvs);
+      if (!tvs.length) return;
+      fill(box,
+        h('p', { class: 'note' }, t('These TVs are already used in your household. Choose the one you want to use as well: no code needed.')),
+        h('ul', { class: 'wlist wapps' }, tvs.map((tv) => h('li', { class: tv.mine ? 'ok' : '' },
+          h('div', {}, h('b', {}, tv.name), ' ', h('small', {}, [tv.people.length ? t('with {names}', { names: tv.people.join(', ') }) : null, t('last used {when}', { when: ago(tv.last_seen) })].filter(Boolean).join(' · '))),
+          tv.mine
+            ? h('button', { class: 'btn small', type: 'button', onclick: (e) => act(e.currentTarget, tv, 'DELETE') }, t('Remove me'))
+            : h('button', { class: 'btn small primary', type: 'button', onclick: (e) => act(e.currentTarget, tv, 'POST') }, t('Use this TV'))))),
+        !S.me.has_pin && !S.me.admin ? h('p', { class: 'note' }, t('Everybody who uses that TV can then choose you there. You prevent that with a PIN (Settings, Account).')) : null,
+        S.me.admin && !S.me.has_pin ? h('p', { class: 'note' }, t('As an admin you still need a code on the TV, unless you set a PIN (Settings, Account).')) : null);
+    }
+    api('/api/tv/household').then((r) => draw(r.tvs), () => {});
+    return box;
+  }
+
   function basicApps() {
     const ios = !!(window.Players && window.Players.isIos());
     return [
-      { id: 'vlc', name: 'VLC', why: t('Plays almost any video or stream, and tells {app} where you stopped.'), pkgs: ['org.videolan.vlc'], web: 'https://www.videolan.org/vlc/' },
       S.cfg.plex ? { id: 'plex', name: 'Plex', why: t('To play what is on the Plex server.'), pkgs: ['com.plexapp.android'], web: 'https://www.plex.tv/media-server-downloads/#plex-app' } : null,
       jellyfinList().length ? { id: 'jellyfin', name: 'Jellyfin', why: t('To play what is on the Jellyfin server.'), pkgs: [onTv() ? 'org.jellyfin.androidtv' : 'org.jellyfin.mobile'], web: 'https://jellyfin.org/downloads/clients/' } : null,
       S.cfg.kodi && !ios ? { id: 'kodi', name: 'Kodi', why: t('For the films and series that Kodi plays.'), pkgs: ['org.xbmc.kodi'], web: 'https://kodi.tv/download/' } : null, // (not for sale on an iPhone)
@@ -3223,9 +3379,23 @@
 
   // "Get started": the things that make it work on the phone and the TV, one by one. Everything can be skipped and the page can be opened
   // again at any time (Settings, Account).
+  // For a new account (me.setup) VLC is needed first: until it is there, the rest of the app stays closed (see onRoute).
   function welcomeBox() {
     const me = S.me;
     const box = h('div', { class: 'welcome' });
+    const tvs = h('div'); // made once, so that it is not asked again every time the steps are drawn
+    let tvDone = false;
+    const more = h('div');
+    if (S.session?.tv_profiles) {
+      const code = h('div', {}, h('p', { class: 'lead' }, t('Install the app on the TV once (Settings, App, shows how). Then choose Log in with your phone on the TV: it shows a code, and you enter it here.')), tvCodeBox());
+      fill(more, code);
+      append(tvs, [houseTvBox((list) => {
+        // With a TV of the household to choose from, the code is only for another TV.
+        if (list.length && code.parentElement === more) fill(more, h('details', { class: 'help' }, h('summary', {}, t('Another TV? Link it with a code')), code));
+        const done = list.some((x) => x.mine);
+        if (done !== tvDone) { tvDone = done; if (box.childElementCount) draw(); }
+      }), more]);
+    }
     const android = /Android/.test(navigator.userAgent);
     const ios = !!(window.Players && window.Players.isIos());
     const step = (done, title, lead, ...kids) => h('section', { class: `wstep${done ? ' done' : ''}` },
@@ -3252,6 +3422,21 @@
         steps.push(step(false, t('{app} on your phone'), t('Open this address on your phone and add it to the home screen (in the browser menu). Scanning this code does that for you:'),
           qr ? h('div', { class: 'qrline' }, qr, h('code', {}, location.origin)) : h('p', {}, h('code', {}, location.origin))));
       }
+
+      // VLC: the only one that is needed
+      const vlc = hasVlc();
+      const store1 = ios ? VLC.ios : android || APP ? `https://play.google.com/store/apps/details?id=${VLC.pkgs[0]}` : VLC.web;
+      steps.push(step(vlc, ['VLC', h('span', { class: 'pill need' }, t('Needed'))],
+        vlc ? t('VLC is installed. {app} plays streams in it and remembers where you stopped.')
+          : t('{app} plays films and series in VLC, a free video player. You need it to go on.'),
+        vlc ? null : h('div', { class: 'fbtn' },
+          canLook() ? h('button', { class: 'btn primary', type: 'button', onclick: () => APP.open(JSON.stringify({ url: store1 })) }, t('Install VLC'))
+            : h('a', { class: 'btn primary', href: store1, target: '_blank', rel: 'noopener' }, t('Install VLC')),
+          h('button', { class: 'btn', type: 'button', onclick: () => {
+            if (!canLook()) store.set(OWN_VLC_KEY, '1');
+            else if (!hasVlc()) toast(t('VLC is not on this device yet. Install it and come back here.'), 'error');
+            draw();
+          } }, canLook() ? t('Check again') : t('VLC is installed')))));
 
       // 2. Who you are in Plex and Jellyfin
       const rows = [];
@@ -3284,20 +3469,121 @@
 
       // 4. The TV
       if (S.session?.tv_profiles) {
-        steps.push(step(false, t('Your TV'),
-          t('Install the app on the TV once (Settings, App, shows how). Then choose Log in with your phone on the TV: it shows a code, and you enter it here.'),
-          tvCodeBox()));
+        steps.push(step(tvDone, t('Your TV'), null, tvs));
       }
 
       fill(box, steps,
         h('div', { class: 'fbtn wfoot' },
-          h('a', { class: 'btn primary', href: '#discover' }, t('Go to Discover')),
-          h('span', { class: 'hint' }, t('You can open this page again under Settings, Account.'))));
+          me.setup
+            ? h('button', { class: 'btn primary', type: 'button', disabled: !vlc, onclick: finish }, t('Done, show me around'))
+            : h('a', { class: 'btn primary', href: '#discover' }, t('Go to Discover')),
+          h('span', { class: 'hint' }, me.setup && !vlc ? t('Install VLC first, then you can go on.') : t('You can open this page again under Settings, Account.'))));
     }
+    async function finish(e) {
+      e.currentTarget.disabled = true;
+      try {
+        S.me = await api('/api/me', { setup: false }, 'PUT');
+      } catch (x) {
+        toast(x.message, 'error');
+        return draw();
+      }
+      location.hash = 'discover';
+      openTour();
+    }
+    // Back from the Play Store: look again whether VLC is there now.
+    let had = hasVlc();
+    const back = () => {
+      if (!box.isConnected) return document.removeEventListener('visibilitychange', back);
+      if (!document.hidden && hasVlc() !== had) { had = !had; draw(); }
+    };
+    document.addEventListener('visibilitychange', back);
     draw();
     if (!APP && !appInfo.data) loadAppInfo().then(() => { if (box.isConnected) draw(); });
     return box;
   }
+
+  /* ----------------------------------- a tour of the menus ----------------------------------- */
+
+  // What every menu is for, one at a time: the page itself is behind it and the button you press for it is lit. After "Get started" it opens by
+  // itself; later it is under Settings (Android app, and Account).
+  function tourSteps() {
+    const me = S.me;
+    const phone = matchMedia('(max-width: 719px)').matches && !onTv();
+    return [
+      { at: 'discover', mark: '.tabs a[data-view="discover"]', title: t('Discover'), text: t('Here you find something new: what is popular and what is new at the streaming services. What you have already watched or put on a list is left out. Tap a title to see what it is about and where you can watch it.') },
+      { at: 'discover', mark: '.suggbtn', title: t('What shall I watch?'), text: t('No idea? Choose a genre and the language you like to watch in, and {app} suggests something. Your choice is remembered.') },
+      { at: 'discover', mark: phone ? '#searchbtn' : '#q', title: t('Search'), text: t('Looking for something in particular? Search for a movie, a series or an actor.') },
+      { at: 'mine/watchlist', mark: '.tabs a[data-view="mine"]', title: t('Personal'), text: t('Your own overview. Watchlist: what you still want to watch. In progress: what you are in the middle of, so that you go on where you stopped. Watched: what you have seen. Nobody else changes this.') },
+      { at: 'lists', mark: '.tabs a[data-view="lists"]', title: t('Lists'), text: t('Make lists of your own, for example for a movie night, and share them. Others can then add titles or suggest them. A number here means that something is waiting for your approval.') },
+      { at: 'calendar', mark: '.tabs a[data-view="calendar"]', title: t('Calendar'), text: me?.house_calendar
+        ? t('When new seasons, episodes and movies come out, for you or for everything in the library.')
+        : t('When something from your own lists comes out: a new season, the next episode or a movie. Put a title on your watchlist and it appears here by itself.') },
+      { at: 'settings/account', mark: '#userlabel', title: t('Settings'), text: t('Tap your picture for your own settings: your picture, password and PIN, and linking a TV.') },
+      APP && !onTv() ? { at: 'settings/app', mark: '.subnav a[aria-current="page"]', title: t('Android app'), text: t('Here you choose whether the app may only use wifi, and whether you get a notification when somebody suggests a title for your list. You can also start this tour again here.') } : null,
+    ].filter(Boolean);
+  }
+  function openTour() {
+    if ($('#dlg')) return;
+    SHEET?.close();
+    const steps = tourSteps();
+    let n = 0;
+    let lit = null;
+    const unlight = () => { lit?.classList.remove('tourmark'); lit = null; };
+    const panel = h('div', { class: 'tour', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'dlgt', 'aria-describedby': 'dlgd' });
+    const wrap = h('div', { id: 'dlg', class: 'tourwrap' }, panel);
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    };
+    function close() {
+      document.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('hashchange', light);
+      unlight();
+      wrap.remove();
+      $('#shell').inert = false;
+      location.hash = 'discover';
+      $('.tabs a[data-view="discover"]')?.focus({ preventScroll: true });
+    }
+    // The page is drawn after the address changes; only then is the button there.
+    function light() {
+      setTimeout(() => {
+        if (!wrap.isConnected) return;
+        unlight();
+        lit = $(steps[n].mark);
+        lit?.classList.add('tourmark');
+        lit?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      }, 60);
+    }
+    function go(i) {
+      n = i;
+      const s = steps[n];
+      const last = n === steps.length - 1;
+      const nextBtn = h('button', { class: 'btn primary', type: 'button', onclick: () => (last ? close() : go(n + 1)) }, last ? t('Done') : t('Next'));
+      fill(panel,
+        h('p', { class: 'tourn' }, t('{n} of {total}', { n: n + 1, total: steps.length })),
+        h('h2', { id: 'dlgt', class: 'qt' }, s.title), h('p', { id: 'dlgd', class: 'qs' }, s.text),
+        h('div', { class: 'dlgbtns' },
+          last ? null : h('button', { class: 'btn quiet', type: 'button', onclick: close }, t('Skip')),
+          n ? h('button', { class: 'btn', type: 'button', onclick: () => go(n - 1) }, t('Back')) : null, nextBtn));
+      if (location.hash.replace(/^#/, '') !== s.at) location.hash = s.at;
+      light();
+      nextBtn.focus({ preventScroll: true });
+    }
+    document.body.append(wrap);
+    $('#shell').inert = true;
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('hashchange', light);
+    if (S.kind !== 'trending') S.kind = 'trending'; // the button for a suggestion is not there while you are looking at one
+    if (S.q) { S.q = ''; $('#q').value = ''; }
+    if (S.view === 'discover') renderView();
+    go(0);
+  }
+  const tourBlock = () => h('div', {},
+    h('h2', {}, t('Tour of the menus')),
+    h('p', { class: 'lead' }, t('In a minute you see what every menu is for.')),
+    h('button', { class: 'btn', type: 'button', onclick: () => openTour() }, t('Start the tour')));
 
   /* ----------------------------------- logging in and own account ----------------------------------- */
 
@@ -3400,7 +3686,23 @@
       }
     }
 
+    // On a TV the list grows by itself when somebody of the household puts themselves on it with their phone.
+    let pickTimer = null;
+    function watchPick() {
+      clearInterval(pickTimer);
+      if (!onTv() || !tvp.on) return;
+      pickTimer = setInterval(async () => {
+        if (screen !== 'pick' || !root.isConnected || root.hidden) return clearInterval(pickTimer);
+        if (document.hidden) return;
+        const list = (await api('/api/tv/profiles').catch(() => null))?.profiles;
+        if (!list || screen !== 'pick' || list.map((p) => p.id).join() === tvp.list.map((p) => p.id).join()) return;
+        tvp.list = list;
+        draw();
+      }, 6000);
+    }
+
     function drawPick() {
+      watchPick();
       const tile = (name, sub, letter, onclick, cls, who) => h('button', { class: `ptile${cls ? ` ${cls}` : ''}`, type: 'button', onclick },
         cls === 'more' ? h('span', { class: 'pavatar', 'aria-hidden': 'true' }, letter) : avatarEl(who || { name }, 76),
         h('span', { class: 'pname' }, name), sub ? h('small', {}, sub) : null);
@@ -3814,7 +4116,7 @@
     part(t('My details'), me.name, () => profile);
     if (accounts) part(t('Password'), t('Set'), () => change);
     if (accounts && S.session?.tv_profiles) {
-      part(t('Link a TV'), t('Log in on a TV with your phone'), () => h('div', {},
+      part(t('Link a TV'), t('Log in on a TV with your phone'), () => h('div', {}, houseTvBox(),
         h('p', { class: 'note' }, t('Choose Log in with your phone on the TV. It shows a code: enter it here.')), tvCodeBox()));
     }
     if (accounts && S.session?.tv_profiles) {
@@ -3825,7 +4127,8 @@
     append(box, [
       rights.length ? h('div', { class: 'pills' }, rights) : null,
       rows,
-      h('p', {}, h('a', { class: 'btn small', href: '#settings/welcome' }, t('Get started: app, apps and TV'))),
+      h('div', { class: 'fbtn' }, h('a', { class: 'btn small', href: '#settings/welcome' }, t('Get started: app, apps and TV')),
+        h('button', { class: 'btn small', type: 'button', onclick: () => openTour() }, t('Tour of the menus'))),
       accounts ? h('div', { class: 'fbtn' },
         h('button', {
           class: 'btn', type: 'button',
@@ -3861,7 +4164,9 @@
   }
 
   // The add-on for Kodi: how to install it, the code when a Kodi asks to be linked, and which ones are linked. Everybody links their own account.
-  function kodiAddonBox() {
+  // full = with how to install it, for the administrator. Somebody else sees nothing at all until a Kodi asks something or is linked.
+  function kodiAddonBox(full = true) {
+    const outer = h('div', { hidden: !full });
     const box = h('div', { class: 'appbox pubbox' }, h('p', { class: 'note' }, t('Loading…')));
     const codes = new Map(); // request -> code, only kept on this screen
     let last = '';
@@ -3903,10 +4208,11 @@
         h('div', { class: 'uact' },
           h('button', { class: 'btn small', type: 'button', onclick: () => { naming = l.id; draw(d); $('#kodi-name', box)?.focus(); } }, t('Change name')),
           button(t('Unlink'), () => api(`/api/kodi-addon/links/${l.id}`, undefined, 'DELETE'))))));
+      outer.hidden = !full && !requests.length && !links.length;
       fill(box,
         requests.length ? h('ul', { class: 'suggs' }, requests) : null,
         links.length ? h('ul', { class: 'suggs' }, links) : null,
-        h('details', { class: 'help', open: !links.length && !requests.length },
+        !full ? null : h('details', { class: 'help', open: !links.length && !requests.length },
           h('summary', {}, t('Install the add-on in Kodi 21')),
           h('ol', {},
             h('li', {}, t('In Kodi: Settings, System, Add-ons. Switch on Unknown sources.')),
@@ -3937,8 +4243,8 @@
       if (!box.isConnected) clearInterval(timer);
       else if (document.visibilityState === 'visible') look();
     }, 3000);
-    return h('div', {}, h('h2', {}, t('Add-on for Kodi')),
-      h('p', { class: 'lead' }, t('With the add-on for Kodi you open your lists on the TV with the remote control, and what you watch in Kodi is kept up to date for your own account. Each person links their own account.')), box);
+    return append(outer, [h('h2', {}, full ? t('Add-on for Kodi') : t('Kodi on the TV')),
+      h('p', { class: 'lead' }, !full ? t('What you watch in this Kodi is kept up to date for your own account.') : t('With the add-on for Kodi you open your lists on the TV with the remote control, and what you watch in Kodi is kept up to date for your own account. Each person links their own account.')), box]), outer;
   }
 
   // Cards per row: Automatic or 3 up to and including 8. Works right away, without saving.
@@ -4259,7 +4565,11 @@
             h('span', { class: 'check' }, nb, h('label', { for: 'a-notify' }, t('Notification when something in a list is waiting for your approval'))),
             h('p', { class: `note${ns === 'blocked' ? ' warn' : ''}` }, ns === 'blocked'
               ? t('Android is blocking the notifications of {app}. Tick the box to allow them in the settings of your phone.')
-              : t('The app checks about every 15 minutes, also when it is closed. To save battery Android sometimes waits longer.')));
+              : t('The app checks about every 15 minutes, also when it is closed. To save battery Android sometimes waits longer.')),
+            h('details', { class: 'help' }, h('summary', {}, t('What is the use of this?')),
+              h('p', {}, t('Do you share a list with friends or family? They can suggest titles for it. A suggestion is only in your list after you approve it, so until then nobody sees it there.')),
+              h('p', {}, t('With this notification you hear that somebody suggested something without opening the app, for example “Anna suggests a movie”. You tap it, look at the title and approve or decline it. Without it you only see the number at Lists the next time you open the app.')),
+              h('p', {}, t('You also get it when a list that you follow from somebody else has changed. Do you share or follow no lists? Then nothing ever comes in and you can leave it off.'))));
         }
         if (info && appNewer(info)) {
           const busy = ['checking', 'downloading', 'installing'].includes(upd.state);
@@ -4472,7 +4782,8 @@
   // Android app, or a browser where the app can be downloaded).
   function settingsSubs(admin) {
     const subs = [{ id: 'account', label: t('Account') }, { id: 'display', label: t('View') }, { id: 'iptv', label: 'IPTV' }];
-    if (S.session.mode === 'accounts' || admin) subs.push({ id: 'kodi', label: t('Kodi and TV') });
+    // For an ordinary user there is only something here on a device with several Kodi's to choose from.
+    if (admin || (APP && manyKodis())) subs.push({ id: 'kodi', label: t('Kodi and TV') });
     if (APP || appInfo.data?.available) subs.push({ id: 'app', label: isTvMode() ? 'App' : t('Android app') }); // on the TV it does not fit on one row otherwise
     if (admin) subs.push({ id: 'users', label: t('Users') }, { id: 'connections', label: t('Connections') }, { id: 'log', label: t('Log') });
     subs.push({ id: 'about', label: t('About') });
@@ -4556,6 +4867,7 @@
       const canReq = (S.cfg.radarr || S.cfg.sonarr) ? h('input', { type: 'checkbox', id: 'f-creq', checked: u ? u.can_request : false }) : null;
       const canIptv = h('input', { type: 'checkbox', id: 'f-iptv', checked: !!u?.can_iptv });
       const iptvFirst = h('input', { type: 'checkbox', id: 'f-iptvfirst', checked: !!u?.iptv_priority });
+      const houseCal = h('input', { type: 'checkbox', id: 'f-cal', checked: !!u?.house_calendar });
       const canTv = S.cfg.tvs?.length ? h('input', { type: 'checkbox', id: 'f-ctv', checked: !!u?.can_tv }) : null;
       const offBox = u ? h('input', { type: 'checkbox', id: 'f-off', checked: !!u.disabled, disabled: isMe }) : null;
 
@@ -4570,7 +4882,7 @@
         copy.addEventListener('change', () => {
           copyNote.hidden = !copy.value;
           // Write back, Kodi and rights come from the original: those boxes do nothing while you copy.
-          for (const box of [wb, kodi, canKodi, canReq, canTv, canIptv, iptvFirst]) if (box) box.disabled = !!copy.value;
+          for (const box of [wb, kodi, canKodi, canReq, canTv, canIptv, iptvFirst, houseCal]) if (box) box.disabled = !!copy.value;
         });
       }
 
@@ -4630,7 +4942,8 @@
         canKodi ? h('span', { class: 'check' }, canKodi, h('label', { for: 'f-ckodi' }, t('May watch via my Kodi'))) : null,
         canReq ? h('span', { class: 'check' }, canReq, h('label', { for: 'f-creq' }, t('May request movies and series from Radarr and Sonarr'))) : null,
         canTv ? h('span', { class: 'check' }, canTv, h('label', { for: 'f-ctv' }, t('May open titles on the TV'))) : null,
-        h('span', { class: 'check' }, canIptv, h('label', { for: 'f-iptv' }, t('Belongs to the household: may use its IPTV'))),
+        h('span', { class: 'check' }, canIptv, h('label', { for: 'f-iptv' }, t('Belongs to the household: may use its IPTV and its TVs'))),
+        h('span', { class: 'check' }, houseCal, h('label', { for: 'f-cal' }, t('Sees the calendar of the house (library, Sonarr and Radarr), not only that of their own lists'))),
         h('span', { class: 'check' }, iptvFirst, h('label', { for: 'f-iptvfirst' }, t("Goes first at IPTV: may stop somebody else's stream when nothing is free"))),
         offBox ? h('span', { class: 'check' }, offBox, h('label', { for: 'f-off' }, t('Disable account (logged out immediately, nothing is deleted)'))) : null,
         h('span', { class: 'hint' }, t('An admin may always do everything, but only goes first at IPTV if that is ticked.')),
@@ -4651,6 +4964,7 @@
           if (canTv) body.can_tv = canTv.checked;
           body.can_iptv = canIptv.checked;
           body.iptv_priority = iptvFirst.checked;
+          body.house_calendar = houseCal.checked;
         }
         if (!isMe) body.role = adminBox.checked ? 'admin' : 'user';
         if (offBox && !isMe) body.disabled = offBox.checked;
@@ -5219,6 +5533,7 @@
           h('h2', {}, t('My account')),
           h('p', { class: 'lead' }, t('You are logged in as {name}. Your watchlist, watch history, resume points and lists are yours.', { name: S.me.name })),
           accountBox()),
+        !admin && S.session.mode === 'accounts' ? kodiAddonBox(false) : null,
       ],
       kodi: () => [
         admin ? h('div', {},
@@ -5229,7 +5544,7 @@
           h('h2', {}, t('Kodi on this device')),
           h('p', { class: 'lead' }, t("You have set up several Kodi's. Which of them runs on this device itself? On a TV, {app} then starts that Kodi for you and brings you back after Stop. This only applies to this device.")),
           kodiHereBox()) : null,
-        S.session.mode === 'accounts' ? kodiAddonBox() : null,
+        admin && S.session.mode === 'accounts' ? kodiAddonBox() : null,
         admin ? openTvBox() : null,
       ],
       iptv: () => [
@@ -5249,6 +5564,7 @@
           iptvNowBox()),
       ],
       app: () => [
+        tourBlock(),
         h('div', { hidden: true },
           h('h2', {}, t('Updates and wifi')),
           appBox()),
@@ -5307,7 +5623,7 @@
     const section = Object.hasOwn(sections, sub) ? sections[sub] : sections.display;
     if (guide || welcome) root.subnav = null;
     append(root, [guide ? h('div', { class: 'guide' }, guideHead, connBox, guideFoot)
-      : welcome ? h('div', { class: 'guide' }, h('div', { class: 'ghead' }, h('h1', { class: 'h' }, t('Welcome, {name}!', { name: S.me.name })), h('p', { class: 'lead' }, t('A few things so that everything works on your phone and on the TV. You can skip any of them.'))), welcomeBox())
+      : welcome ? h('div', { class: 'guide' }, h('div', { class: 'ghead' }, h('h1', { class: 'h' }, t('Welcome, {name}!', { name: S.me.name })), h('p', { class: 'lead' }, S.me.setup ? t('A few things so that everything works on your phone and on the TV. You need VLC; the rest you can skip.') : t('A few things so that everything works on your phone and on the TV.'))), welcomeBox())
         : section()]);
     return root;
   }
@@ -5336,6 +5652,8 @@
       if (a.dataset.view === S.view) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
+    // During "Get started" there is nowhere to go yet, so the menus are not there either.
+    document.documentElement.classList.toggle('insetup', !!S.me?.setup && !onTv());
     $('#userlabel').classList.toggle('here', S.view === 'settings'); // on a phone your picture is the way to Settings
     let node;
     if (S.view === 'settings') node = settingsView();
@@ -7036,6 +7354,12 @@
       view = to;
       history.replaceState(null, '', `#${[view, ...parts].join('/')}`);
     }
+    // A new account first finishes "Get started" (VLC is needed). Its own account page is open, because a step of it leads there.
+    if (S.me?.setup && !onTv() && !(view === 'settings' && ['welcome', 'account'].includes(parts[0]))) {
+      history.replaceState(null, '', '#settings/welcome');
+      view = 'settings';
+      parts.splice(0, parts.length, 'welcome');
+    }
     const v = VIEWS.includes(view) ? view : 'discover';
     let listId = null;
     if (v === 'lists' && /^\d+$/.test(parts[0] || '')) listId = Number(parts.shift());
@@ -7892,6 +8216,18 @@
 
   function tvDevicesBox() {
     const box = h('div', { class: 'tvdev' });
+    // A name such as Living room, so that the household knows which TV is meant.
+    const rename = (d) => openSheet({
+      title: t('Change name'),
+      draw: (close) => {
+        const name = inputRow('tvd-name', t('Name'), { max: '40', value: d.name || '', ph: t('For example Living room') });
+        return actionForm([name], t('Save'), async () => {
+          await api(`/api/tv/devices/${d.id}`, { name: name.input.value }, 'PUT');
+          close();
+          load();
+        });
+      },
+    });
     async function load() {
       let list;
       try {
@@ -7911,6 +8247,7 @@
             load();
           },
         }, `${p.name} ×`))),
+        h('div', { class: 'fbtn' }, h('button', { class: 'btn small', type: 'button', onclick: () => rename(d) }, t('Change name')),
         h('button', {
           class: 'btn small',
           type: 'button',
@@ -7918,7 +8255,7 @@
             await api(`/api/tv/devices/${d.id}`, undefined, 'DELETE').catch((e) => toast(e.message, 'error'));
             load();
           },
-        }, t('Forget this device')))));
+        }, t('Forget this device'))))));
     }
     load();
     return box;

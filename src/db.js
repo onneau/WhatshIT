@@ -599,6 +599,20 @@ function ensureColumns(db) {
     db.exec('ALTER TABLE titles ADD COLUMN collection_id INTEGER; ALTER TABLE titles ADD COLUMN collection_name TEXT; ALTER TABLE titles ADD COLUMN collection_poster TEXT;');
     if (hasColumn(db, 'titles', 'refresh_after')) db.exec("UPDATE titles SET refresh_after = 0 WHERE type = 'movie' AND tmdb_id IN (SELECT tmdb_id FROM watchlist WHERE type = 'movie')");
   }
+  // The calendar of the house (3.36.0): with what is in the library and with Sonarr and Radarr. Everybody else has one of their own lists.
+  if (!hasColumn(db, 'users', 'house_calendar')) {
+    db.exec('ALTER TABLE users ADD COLUMN house_calendar INTEGER NOT NULL DEFAULT 0');
+    const keep = db.prepare('UPDATE users SET house_calendar = 1 WHERE name = ? COLLATE NOCASE');
+    for (const name of brand.houseCalendar) keep.run(name);
+  }
+  // What somebody chose at "What shall I watch?" (3.36.0): JSON, { type, genre, lang }. See suggest.js.
+  if (!hasColumn(db, 'users', 'suggest')) db.exec('ALTER TABLE users ADD COLUMN suggest TEXT');
+  // 1 = a new account that still has to go through "Get started" (3.36.0).
+  if (!hasColumn(db, 'users', 'setup')) db.exec('ALTER TABLE users ADD COLUMN setup INTEGER NOT NULL DEFAULT 0');
+  // A TV, or a phone or computer that several people share (3.36.0)? Until then only the name told them apart, in one of two languages.
+  if (!hasColumn(db, 'tv_devices', 'is_tv')) {
+    db.exec("ALTER TABLE tv_devices ADD COLUMN is_tv INTEGER NOT NULL DEFAULT 1; UPDATE tv_devices SET is_tv = 0 WHERE name IN ('iPhone', 'iPad', 'Android phone', 'Android-telefoon', 'Computer')");
+  }
   if (!hasColumn(db, 'users', 'can_kodi')) db.exec('ALTER TABLE users ADD COLUMN can_kodi INTEGER NOT NULL DEFAULT 1');
   if (!hasColumn(db, 'users', 'can_request')) {
     db.exec('ALTER TABLE users ADD COLUMN can_request INTEGER NOT NULL DEFAULT 0');

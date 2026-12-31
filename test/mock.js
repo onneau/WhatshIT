@@ -335,6 +335,15 @@ export async function startMocks() {
       if (url.searchParams.get('page') !== '1') return json(res, { results: [] });
       return json(res, { results: p.endsWith('movie') ? [{ ...movieItem(603), release_date: '2026-01-05' }, { ...movieItem(155), release_date: '2026-03-01' }] : [{ ...tvItem(1396), first_air_date: '2026-02-01' }] });
     }
+    // Suggestions by genre and language (they ask for a minimum score; the posters to choose from do not).
+    if (p === '/genre/movie/list') return json(res, { genres: [{ id: 878, name: 'Sci-Fi' }, { id: 18, name: 'Drama' }] });
+    if (p === '/genre/tv/list') return json(res, { genres: [{ id: 18, name: 'Drama' }, { id: 35, name: 'Comedy' }] });
+    if (/^\/discover\/(movie|tv)$/.test(p) && url.searchParams.get('vote_average.gte')) {
+      const q = (k) => url.searchParams.get(k) || '';
+      state.suggestCalls = [...(state.suggestCalls || []), `${p}?${q('with_genres')}|${q('with_original_language')}|${q('vote_count.gte')}`];
+      const items = p.endsWith('movie') ? [movieItem(603), movieItem(155), movieItem(4242)] : [tvItem(1399), tvItem(1396)];
+      return json(res, { page: 1, total_pages: 1, results: items.map(({ media_type, ...r }) => r) });
+    }
     // Posters to choose from: the most voted films and series; with genre 16 (animation) one of each, plus an entry without a poster.
     if (p === '/discover/movie') {
       state.discoverCalls = [...(state.discoverCalls || []), `${p}?${url.searchParams.get('with_genres') || ''}|${url.searchParams.get('sort_by')}`];

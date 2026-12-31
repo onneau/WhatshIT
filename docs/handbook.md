@@ -10,7 +10,8 @@ Everything you see comes from a local database. That is why it is fast: with 500
 
 - **Multiple users.** Each person has their own watchlist, watched status and resume point. The library, Sonarr and Radarr are shared.
 - **Writing back.** Marking a movie or episode as watched in WhatshIT also marks it on Plex, Jellyfin and Kodi, for that person. The same goes for the place where you left off.
-- **Release calendar.** New seasons, next episodes and movies (digital, and in cinemas for one country), with for each title which streaming service in which country.
+- **Release calendar.** New seasons, next episodes and movies (digital, and in the cinema for one country), with for each title on which streaming service in which country. Everyone has a calendar of their own lists; the calendar of the whole house is a permission that the admin gives.
+- **What shall I watch?** A suggestion by genre and by the language you like, for movies, series or both. See *A suggestion* below.
 - **Where to watch.** For every title you see the services per country: streaming, free, with ads, rent and buy. Your own country is open; the other countries are folded, also under **Watch**.
 - **Watch.** The **Watch** button finds out where you can start a movie or episode: in your own Plex or Jellyfin, or on a streaming service. For a series, WhatshIT picks the episode where you left off, or the next one. In the **Android app** that button opens Plex, Jellyfin or the streaming app straight away. With **Play on the TV**, the movie or episode starts on your Kodi, at the place where you left off (see Kodi below). The options appear per source as soon as they are there: what is known immediately (the streaming services, the episode) is shown at once, and Plex, Jellyfin, Kodi, your IPTV provider and the direct links join in as they respond. A source that does not respond does not hold up the rest: after a few seconds there is a message. Clicking **Watch** (and Lists, Trailer or Recap) jumps straight to the panel that opens. If there is a resume point, the button shows where you left off, for example *continue at S01E03 · 10:00*.
 - **IPTV.** If you have an IPTV subscription with an Xtream login, WhatshIT reads your provider's movie and series list and shows on a title that it is there (label **In IPTV**). With **Watch** you play it on Kodi or in a video player on your phone (see IPTV below). The IPTV from Settings belongs to the admin; each user can add their own Xtream login or m3u list next to it, which only they see.
@@ -37,7 +38,7 @@ Everything you see comes from a local database. That is why it is fast: with 500
 - **Actors.** For a movie or series, the main actors (name, role and photo, from TMDB) are shown in a row under the description.
 - **Buttons.** In the detail screen, **Watch** spans the full width. Below it are **Watched**, **Watchlist**, **List** and **More**. Under **More** you find the episodes (for a series: it jumps to the season you are in), the trailer, the recap, clearing the resume point, requesting from Radarr or Sonarr, Watched together and Not interested. When you tap **Watch**, the streaming services are in that panel and not a second time below it.
 - **Trailer and recap.** Under **More**, a title has a **Trailer** (the best YouTube video, in your language if there is one) with **Share link**, and for a series you partly watched **Recap**: a short summary of the last episodes you saw, without spoilers, plus a search for a recap video.
-- **Settings in submenus.** At the top of Settings is a bar with sections: **Account** (name, password, PIN, profile picture, Plex token), **View** (cards per row, and for the admin the logos), **IPTV** (the provider of the household, your own sources and who is watching), **Kodi and TV** (your Kodi's, the add-on and Open on the TV), **Android app** (wifi, updating, server address; only in the app or if there is an app to download), and for the admin **Users** (with the TVs) and **Connections**, and **About**. Each section has its own address (for example `#settings/koppelingen`), so Back and refresh bring you to the same section again.
+- **Settings in submenus.** At the top of Settings is a bar with sections: **Account** (name, password, PIN, profile picture, Plex token), **View** (cards per row, and for the admin the logos), **IPTV** (the provider of the household, your own sources and who is watching), **Kodi and TV** (for the admin: your Kodi's, the add-on and Open on the TV), **Android app** (wifi, updating, server address; only in the app or if there is an app to download), and for the admin **Users** (with the TVs) and **Connections**, and **About**. Each section has its own address (for example `#settings/koppelingen`), so Back and refresh bring you to the same section again.
 - **Logos.** Under Settings, View, Logos you choose a logo for IMDb, Rotten Tomatoes, Metacritic and Kodi yourself (svg, png or webp, at most 300 kB). The ratings and the Kodi buttons then show that logo; without a logo a rating shows the name of the service. WhatshIT contains no logos itself. For Kodi and VLC, and for Plex, Jellyfin, Sonarr and Radarr if you use them, your server fetches the icon from their website and keeps it. You see them on the buttons and at the labels on the page of a title; if that fails, you see the first letter. The files are in the `logos` folder in your data folder (so also in your backup). Choosing files works in your phone's browser, not in the Android app.
 - **Inviting people to a list.** You invite someone by name, with a link of their own and a one-time code. That person sees the list, adds titles and marks what they watched. If they have WhatshIT of their own, the list stays the same on both servers (see [Inviting people to a list](#inviting-people-to-a-list)).
 - **Switching users.** Tap your name or picture at the top right and choose who is watching. The first time you log in on that device with name and password; after that switching is one tap. If you do not want everyone on that device to be able to choose your profile, set a **PIN** of four digits under Settings, Account. After five wrong attempts the profile disappears from that device and you log in there with your password again. The admin always needs a PIN or a code.
@@ -202,12 +203,13 @@ In the link, the name and the code are behind a `#`. That part never goes to the
 
 ### Getting started: the welcome screen
 
-Whoever has chosen a password from an invitation lands on **Welcome**. It is a short list, and you may skip all of it. You open it again later with **Get started: app, apps and TV** under **Settings**, **Account**.
+Whoever chose their password with an invitation lands on **Welcome**. That is a short list. **VLC** is needed: as long as it is not there, you get no further than this screen. The rest you can skip. After that comes a tour of the menus. You open the list again later with **Get started: app, apps and TV** under **Settings**, **Account**; the tour is there too, and under **Settings**, **Android app**.
 
 1. **The app on your phone.** In an Android browser there is a button to download the app and a button **Open the app**; it opens the app with the address of this server already filled in. On an iPhone it explains how to put WhatshIT on the home screen. On a computer there is a QR code with the address. If you are using the app already, this tick is set already.
-2. **Who you are in Plex and Jellyfin.** Per server you see whether you are linked. An admin can fill this in under **Settings**, **Users**; you can also enter a Plex token yourself under **Account**.
-3. **Apps that are good to have.** A selection of apps that go well with WhatshIT: VLC (always), and Plex, Jellyfin and Kodi if they belong to your WhatshIT. In the app you see which ones are installed already and you can open the rest in the Play Store; on other devices there is a link to the official download page.
-4. **Your TV.** See **Log in with your phone** below. This is only there if you have TV profiles switched on (`TV_PROFILES`).
+2. **VLC.** In the Android app WhatshIT sees by itself whether VLC is there. A browser cannot see that: there you tap **VLC is installed**.
+3. **Who you are in Plex and Jellyfin.** Per server you see whether you are linked. An admin can fill this in under **Settings**, **Users**; you can also enter a Plex token yourself under **Account**.
+4. **Apps that are good to have.** A selection of apps that go well with WhatshIT: Plex, Jellyfin and Kodi if they belong to your WhatshIT. In the app you see which ones are installed already and you can open the rest in the Play Store; on other devices there is a link to the official download page.
+5. **Your TV.** If you belong to the household, you see the TVs that others there already use. Tap **Use this TV** and you are listed at **Who's watching?**, without a code. The admin decides under **Users** who belongs to the household, and gives a TV a name there with **Change name**. Everybody who uses the TV can then choose you there; a PIN prevents that. An admin without a PIN still needs a code on the TV. For another TV: see **Log in with your phone** below. This is only there if you have TV profiles switched on (`TV_PROFILES`).
 
 For each person you also fill in:
 
@@ -217,7 +219,7 @@ For each person you also fill in:
 | Plex token | That person's own token, so WhatshIT reads and writes their own Plex history. See below. A user can also fill this in themselves under **Settings, Account**. |
 | Jellyfin user | Choose the user from the list. No password or token is needed for that. |
 | Write back | On: changes also go to Plex and Jellyfin. On by default. |
-| Permissions | Admin, may watch via my Kodi, may request, disable account. |
+| Permissions | Admin, may watch via my Kodi, may request, belongs to the household (IPTV and TVs), sees the calendar of the house, disable account. |
 | Begin with a copy of | Only for a new user: choose an existing user to start from (default **Nobody, start empty**). |
 
 With **Test connection** you check per person whether Plex and Jellyfin work.
@@ -434,7 +436,7 @@ With the add-on you open your own lists in Kodi 21 with the remote control, and 
 1. **Allow unknown sources.** In Kodi: Settings, System, Add-ons, **Unknown sources** on.
 2. **Add your server as a source.** In Kodi: Settings, File manager, **Add source**, **Browse**, **Add network location**. Choose **Web server directory (HTTP)** as the protocol, the IP address of your server as the server address, `kodi` as the remote path and `8686` as the port; the user name and password stay empty. Choose OK, select the new address in the list and choose OK again. What exactly to fill in is in WhatshIT under **Settings**, **Kodi**. On a phone you can also download the file there.
 3. **Install.** In Kodi: Settings, Add-ons, **Install from zip file**, choose the source and the file.
-4. **Link.** Open WhatshIT under the video add-ons. On your phone a request appears under **Settings**, **Kodi**. Tap **Show code** and enter the 6 digits in Kodi. Everybody in the house links their own account this way.
+4. **Link.** Open WhatshIT under the video add-ons. On your phone a request appears: for the admin under **Settings**, **Kodi and TV**, for somebody else under **Settings**, **Account**. Tap **Show code** and enter the 6 digits in Kodi. Everybody in the house links their own account this way.
 
 What you do with it then:
 
@@ -579,9 +581,22 @@ This older way only works where WhatshIT itself can be reached, not through the 
 
 **Security.** The link only works for that one list and without your password. A list that you received through a link cannot be shared again through a link by you. The address in a link that you paste yourself is checked in the same way as the addresses of IPTV providers: an address on your own network or a reserved address is refused. If the two installations are in the same network (for example at two family members' homes), set `SHARE_LINKS_ALLOW_PRIVATE=1` in the recipient's `.env`. The link itself is not in the log and not in answers of the server to anyone but the owner. Keeping two lists fully in sync in both directions is not (yet) part of it: you always decide for yourself what you take over.
 
+## A suggestion
+
+In **Discover** tap **What shall I watch?** Choose movies, series or both, a genre and the language you like (the language something was made in). You then see one title with a short description; **Something else** gives you the next one. Your choice is kept with your account, so it also applies on your TV.
+
+- With **What I watch a lot** WhatshIT takes the three genres you watched most.
+- What you watched or started, what is on your watchlist or in a list and what you hid is not in it. What the house has and you did not watch yet is: that you can watch right away.
+- The titles come from TMDB and have enough votes and a good score. TMDB has some genres, such as horror and thriller, only for movies.
+
 ## Release calendar
 
-Choose **Calendar**. You see per day what is coming and what appeared in the past week:
+Choose **Calendar**. You see per day what is coming and what came out in the past week. There are two calendars:
+
+- **My calendar**, for everyone: only what is on your own lists. Those are your watchlist, your own lists, lists shared with you and what you are in the middle of. Movies you have already watched are not in it. What is only in the library or with Sonarr and Radarr is not either.
+- **The calendar of the house**, for admins and for whoever has that permission (under **Users**, **Edit**). With **Filter** you can also choose **Only my lists** there.
+
+The calendar of the house has:
 
 - **Season starts** and **episodes**, for series on your watchlist, series of which you saw something, titles you are halfway through and everything Sonarr follows.
 - **Movie digital** per country (by default US, UK, NL) and **in cinemas** for one country (by default the US), for movies on your watchlist, in Radarr (not arrived yet) or that you are halfway through.
@@ -612,7 +627,7 @@ When adding, WhatshIT uses the first quality profile and the first root folder t
 ## Good to know
 
 - **Logging in is required.** Only an admin can manage users, connections and logos; requesting at Sonarr and Radarr and watching via Kodi are permissions the admin gives per person.
-- **What Sonarr and Radarr follow applies to everyone**, also in the "For me" calendar.
+- **What Sonarr and Radarr follow applies to everyone** who sees the calendar of the house, also under "For me".
 - **Deleting a user** takes their watch history, watchlist and resume points with it. The last user cannot be deleted.
 - **Titles without a TMDB link.** If Plex, Jellyfin or Kodi passes on no usable number, WhatshIT searches by name and year itself (exactly the same name, at most a year apart, and only one candidate). If that does not work, the title is under **Settings**, **Connections**, below **Not recognised**. There the administrator chooses the right film or series with **Choose title**. That choice counts for all your servers and is kept. A film on your server can only be linked to a film, and a series only to a series.
 - **Titles that disappear from your media server** also disappear from the library, but the watch history stays.
@@ -632,7 +647,9 @@ Everything the site does can also be done through JSON. Always send `Content-Typ
 | `POST /api/progress` with `{"type":"movie","tmdb_id":603,"position_seconds":2700}` | Set a resume point (`position_ms` also works). For a series also `season` and `episode`. A position of 0 clears it. |
 | `POST /api/watchlist` with `{"type":"movie","tmdb_id":603,"on":true}` | Watchlist on or off |
 | `POST /api/add` with `{"type":"movie","tmdb_id":603}` | Add to Radarr (movie) or Sonarr (series); the title also goes on the requester's watchlist |
-| `GET /api/calendar?scope=mine\|all&type=movie\|tv&from=2026-11-01&to=2026-12-31` | Release calendar with streaming services |
+| `GET /api/calendar?scope=lists\|mine\|all&type=movie\|tv&from=2026-11-01&to=2026-12-31` | Release calendar with streaming services. Without the permission for the calendar of the house it is always `lists` |
+| `GET /api/suggest?type=movie\|tv&genre=drama&lang=nl&page=1`, `GET /api/suggest/genres` | A suggestion by genre and language. Without `type` movies and series, without `genre` what you watch a lot, with an empty `genre` everything |
+| `GET /api/tv/household`, `POST` and `DELETE /api/tv/household/{id}` | The TVs of the household, and putting yourself on one or taking yourself off |
 | `GET /api/search?q=` and `GET /api/discover?kind=trending\|movies\|tv` | Search and discover via TMDB |
 | `POST /api/bulk` with `{"action":"watched"\|"dismiss","on":true,"items":[{"type":"movie","tmdb_id":603}]}` | Several titles at once to watched or not interested (`on: false` undoes it); answers with `done` and `failed` |
 | `GET /api/person/{id}` | An actor from TMDB, with the movies and series and the roles |

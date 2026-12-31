@@ -21,6 +21,7 @@ import { createSources, PARTS } from './src/sources.js';
 import { createStreamLinks } from './src/streamlinks.js';
 import { createSettings } from './src/settings.js';
 import { createCalendar, iso } from './src/releases.js';
+import { createSuggest, genreList } from './src/suggest.js';
 import { createRecap } from './src/recap.js';
 import { createExtras } from './src/extras.js';
 import { createKodi } from './src/kodi.js';
@@ -145,6 +146,7 @@ const writeback = createWriteback({ db, enabled, plex, jellyfins, kodis, users }
 const userSync = createUserSync({ db, enabled, plex, jellyfins, kodis, writeback, users });
 const watch = createWatch({ db, tmdb, queries, writeback });
 const calendar = createCalendar(db);
+const suggest = createSuggest({ db, tmdb });
 const recap = createRecap({ db, tmdb });
 const lists = createLists({ db, tmdb });
 // Inviting people to a list and keeping lists the same on two servers. The port for the internet is made further on, with the server.
@@ -438,6 +440,7 @@ route('POST', /^\/api\/redeem$/, async ({ body, req, setCookie }) => {
   needAccounts();
   const { user, token, invite } = await tracked(t('Use code and choose password'), req, () => auth.redeem(body, req));
   setCookie(auth.cookieFor(token, req));
+  if (invite) users.setSetup(user.id, true); // until they finish "Get started" (PUT /api/me with setup: false)
   return { user: users.pub(user), welcome: invite }; // welcome: it was a new account, so the app walks them through getting started
 }, { access: 'public' });
 
@@ -546,6 +549,20 @@ route('POST', /^\/api\/tv\/code\/approve$/, async ({ body, user, req }) => {
   return out;
 });
 
+// The TVs that the household already uses: whoever belongs to it puts themselves on one without a code.
+route('GET', /^\/api\/tv\/household$/, async ({ user }) => ({ tvs: AUTH_MODE === 'accounts' ? tvLogin.household(user) : [] }));
+route('POST', /^\/api\/tv\/household\/(\d+)$/, async ({ params, user, req }) => {
+  needAccounts();
+  const tv = tvLogin.useHousehold(user, params[0], true);
+  log.add('info', 'login', t('{name} joined a TV of the household: {tv} (from {v1})', { name: user.name, tv, v1: auth.clientIp(req) }));
+  return { tvs: tvLogin.household(user) };
+});
+route('DELETE', /^\/api\/tv\/household\/(\d+)$/, async ({ params, user }) => {
+  needAccounts();
+  tvLogin.useHousehold(user, params[0], false);
+  return { tvs: tvLogin.household(user) };
+});
+
 route('GET', /^\/api\/tv\/requests$/, async () => ({ requests: tvLogin.pending() }), { access: 'admin' });
 route('POST', /^\/api\/tv\/requests\/([0-9a-f]{32})\/approve$/, async ({ params, user }) => {
   const out = tvLogin.approve(params[0], user);
@@ -556,6 +573,10 @@ route('DELETE', /^\/api\/tv\/requests\/([0-9a-f]{32})$/, async ({ params, user }
   tvLogin.deny(params[0], user);
   log.add('info', 'login', t('TV request declined by the admin'));
   return { ok: true };
+}, { access: 'admin' });
+route('PUT', /^\/api\/tv\/devices\/(\d+)$/, async ({ params, body }) => {
+  tvLogin.renameDevice(Number(params[0]), body?.name);
+  return { devices: tvLogin.devices() };
 }, { access: 'admin' });
 route('GET', /^\/api\/tv\/devices$/, async () => ({ devices: tvLogin.devices() }), { access: 'admin' });
 route('DELETE', /^\/api\/tv\/devices\/(\d+)$/, async ({ params }) => {
@@ -578,6 +599,8 @@ route('PUT', /^\/api\/me$/, async ({ user, body }) => {
   for (const k of ['name', 'plex_token', 'writeback']) if (body[k] !== undefined) own[k] = body[k];
   users.update(user.id, own);
   if (body.hide_langs !== undefined) users.setHideLangs(user.id, body.hide_langs);
+  if (body.suggest !== undefined) users.setSuggest(user.id, body.suggest);
+  if (body.setup === false) users.setSetup(user.id, false); // "Get started" is done; it never starts again by itself
   return users.pub(users.get(user.id));
 });
 
@@ -953,6 +976,18 @@ route('GET', /^\/api\/discover$/, async ({ query, user }) => {
     const { results: items } = await tmdb.discover(kind, page);
     return { items, more: items.length > 0 };
   }, (items) => queries.decorate(user.id, items.filter((x) => !skip(x))).filter((x) => !isProcessed(x.state)));
+});
+
+// "What shall I watch?": by genre and language. Left out: what you watched or started, what is on your watchlist or in a list, and what you hid. What the house
+// has and you did not watch stays in: that you can watch right away. A language you choose here goes before the ones you hide.
+route('GET', /^\/api\/suggest\/genres$/, async () => ({ genres: genreList() }));
+route('GET', /^\/api\/suggest$/, async ({ query, user }) => {
+  const choice = { type: query.get('type') || '', genre: query.get('genre') ?? 'auto', lang: query.get('lang') || '' };
+  const from = await suggest.reader(user.id, choice);
+  const hidden = queries.dismissedKeys(user.id);
+  const r = await fullPage(query.get('page'), (page) => from.page(page), (items) => queries.decorate(user.id,
+    items.filter((x) => !hidden.has(`${x.type}:${x.tmdb_id}`) && (choice.lang || !unwantedLang(user, x)))).filter(({ state: s }) => s.status === 'unseen' && !s.watchlist && !(s.lists > 0)));
+  return { ...r, because: from.because };
 });
 
 // One answer for Discover: always the same number of titles, however many are left out. It reads on through the pages of the source until
@@ -1556,7 +1591,10 @@ route('GET', /^\/api\/calendar$/, async ({ query, user }) => {
   const now = Date.now();
   const from = dateParam(query.get('from'), iso(now - 7 * 86400e3));
   const to = dateParam(query.get('to'), iso(now + 180 * 86400e3));
-  const scope = query.get('scope') === 'all' ? 'all' : 'mine';
+  // The calendar of the house (library, Sonarr, Radarr) is for who may see it; everybody else gets the one of their own lists.
+  const house = users.pub(user).house_calendar;
+  const asked = query.get('scope');
+  const scope = !house || asked === 'lists' ? 'lists' : asked === 'all' ? 'all' : 'mine';
   const type = query.get('type');
   return { today: iso(now), from, to, scope, items: calendar.list({ userId: user.id, scope, from, to, type }) };
 });

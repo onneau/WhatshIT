@@ -763,7 +763,75 @@ try {
     assert.equal((await onno.get('/api/calendar?from=tomorrow')).status, 400);
   });
 
+  let annaMain;
+  await step('calendar: somebody who does not see the one of the house has one of their own lists', async () => {
+    annaMain = (await onno.get('/api/users')).data.users.find((u) => u.name === 'Anna').id;
+    assert.equal((await anna.get('/api/me')).data.house_calendar, false);
+    assert.equal((await onno.get('/api/me')).data.house_calendar, true, 'an administrator always sees it');
+    const titles = async (who, q = '') => [...new Set((await who.get(`/api/calendar${q}`)).data.items.map((e) => e.title))].sort();
+    // Her watchlist (Toekomstfilm) and the series she is in the middle of; not Inception, which only Radarr follows.
+    assert.equal((await anna.get('/api/calendar')).data.scope, 'lists');
+    assert.deepEqual(await titles(anna), ['Game of Thrones', 'Toekomstfilm']);
+    for (const s of ['mine', 'all']) {
+      assert.equal((await anna.get(`/api/calendar?scope=${s}`)).data.scope, 'lists', 'asking for the calendar of the house does not help');
+      assert.equal((await titles(anna, `?scope=${s}`)).includes('Inception'), false);
+    }
+    // A title in a list of her own, and in a list that is shared with her.
+    const own = (await anna.post('/api/lists', { name: 'Kalenderproef' })).data.list;
+    await anna.post(`/api/lists/${own.id}/items`, { type: 'movie', tmdb_id: 27205 });
+    assert.equal((await titles(anna)).includes('Inception'), false, 'a movie she has already watched is left out');
+    const db = new DatabaseSync(path.join(app.dir, DB_FILE));
+    const was = db.prepare("SELECT * FROM watched WHERE user_id = ? AND type = 'movie' AND tmdb_id = 27205").get(annaMain);
+    db.prepare("DELETE FROM watched WHERE user_id = ? AND type = 'movie' AND tmdb_id = 27205").run(annaMain);
+    assert.ok((await titles(anna)).includes('Inception'));
+    assert.equal((await onno.get('/api/calendar?scope=lists')).data.scope, 'lists', 'who has the calendar of the house can also choose this one');
+    await anna.del(`/api/lists/${own.id}`);
+    assert.equal((await titles(anna)).includes('Inception'), false);
+    const shared = (await onno.post('/api/lists', { name: 'Kalender samen' })).data.list;
+    await onno.post(`/api/lists/${shared.id}/items`, { type: 'movie', tmdb_id: 27205 });
+    assert.equal((await titles(anna)).includes('Inception'), false, 'a list of somebody else does not count');
+    await onno.put(`/api/lists/${shared.id}/shares`, { shares: [{ user_id: annaMain, can_edit: false }] });
+    assert.ok((await titles(anna)).includes('Inception'), 'a list that is shared with her does');
+    await onno.del(`/api/lists/${shared.id}`);
+    db.prepare('INSERT INTO watched(user_id, type, tmdb_id, season, episode, watched_at, source) VALUES(?, ?, ?, ?, ?, ?, ?)').run(was.user_id, was.type, was.tmdb_id, was.season, was.episode, was.watched_at, was.source);
+    db.close();
+  });
+
+  await step('suggestions: by genre and language, or by what you watched', async () => {
+    const calls = () => { const c = S.suggestCalls || []; S.suggestCalls = []; return c; };
+    calls();
+    const genres = (await anna.get('/api/suggest/genres')).data.genres;
+    assert.ok(genres.some((g) => g.key === 'horror' && g.movie && !g.tv), 'TMDB has no horror for series');
+    let r = (await anna.get('/api/suggest?genre=drama&lang=nl')).data;
+    assert.deepEqual(calls().sort(), ['/discover/movie?18|nl|20', '/discover/tv?18|nl|20'], 'fewer votes are enough for a small language');
+    const keys = r.results.map((x) => `${x.type}:${x.tmdb_id}`);
+    assert.equal(keys.includes('tv:1399'), false, 'a series she already started is left out');
+    assert.ok(keys.includes('movie:603'), 'what the house has and she did not watch stays in');
+    assert.equal(new Set(keys).size, keys.length);
+    await anna.get('/api/suggest?type=tv&genre=horror');
+    assert.deepEqual(calls(), [], 'nothing to ask');
+    await anna.get('/api/suggest?genre=scifi&lang=en');
+    assert.deepEqual(calls().sort(), ['/discover/movie?878|en|300', '/discover/tv?10765|en|300'], 'the numbers for series are different');
+    // auto: Anna watched something of Game of Thrones (Drama).
+    r = (await anna.get('/api/suggest?type=tv')).data;
+    assert.deepEqual(r.because, ['Drama']);
+    assert.deepEqual(calls(), ['/discover/tv?18||300']);
+    // Hidden languages count, unless you ask for that language yourself.
+    await anna.put('/api/me', { hide_langs: { movie: ['ko'], tv: ['ko'] } });
+    const has = async (q) => (await anna.get(`/api/suggest?genre=&${q}`)).data.results.some((x) => x.lang === 'ko');
+    assert.equal(await has(''), false);
+    assert.equal(await has('lang=ko'), true);
+    await anna.put('/api/me', { hide_langs: { movie: [], tv: [] } });
+    // The choice is kept with the account; nonsense becomes the standard choice.
+    assert.deepEqual((await anna.get('/api/me')).data.suggest, { type: '', genre: 'auto', lang: '' });
+    assert.deepEqual((await anna.put('/api/me', { suggest: { type: 'movie', genre: 'comedy', lang: 'nl' } })).data.suggest, { type: 'movie', genre: 'comedy', lang: 'nl' });
+    assert.deepEqual((await anna.put('/api/me', { suggest: { type: 'x', genre: '18|35', lang: 'nl|en' } })).data.suggest, { type: '', genre: 'auto', lang: '' });
+    assert.equal((await anna.get('/api/suggest?genre=bogus&lang=xx%7Cyy&page=abc')).status, 200);
+  });
+
   await step('calendar for Anna and the library view', async () => {
+    assert.equal((await onno.put(`/api/users/${annaMain}`, { house_calendar: true })).data.house_calendar, true);
+    assert.equal((await anna.put('/api/me', { house_calendar: false })).data.house_calendar, true, 'a right: not for the user to change');
     // Anna: her own watchlist, plus what Sonarr/Radarr follows for the whole household (that was added above).
     const mine = (await anna.get('/api/calendar')).data.items.map((e) => `${e.title}|${e.kind}|${e.regions.join('+')}`);
     assert.deepEqual(mine.sort(), [
@@ -5911,7 +5979,11 @@ try {
     assert.equal(ok.status, 200);
     annaCookie = cookieHeader(ok);
     assert.equal(JSON.parse(await ok.text()).welcome, true, 'an invitation is a new account: the website then shows "Get started"');
-    assert.equal((await auth.anon.get('/api/me', { Cookie: annaCookie })).data.name, 'Anna');
+    const meNew = (await auth.anon.get('/api/me', { Cookie: annaCookie })).data;
+    assert.equal(meNew.name, 'Anna');
+    assert.equal(meNew.setup, true, 'the getting started has to be finished first');
+    assert.equal((await auth.anon.put('/api/me', { setup: false }, { Cookie: annaCookie })).data.setup, false);
+    assert.equal((await auth.anon.put('/api/me', { setup: true }, { Cookie: annaCookie })).data.setup, false, 'it does not start again');
     assert.equal((await auth.anon.post('/api/redeem', { name: 'Anna', code: r.data.code, password: PW.fresh })).status, 401, 'the code has been used');
     assert.equal((await auth.anon.post('/api/login', { name: 'Anna', password: PW.anna })).status, 200);
     // an expired code does not work
@@ -6079,6 +6151,35 @@ try {
     assert.equal((await auth.anon.get(`/api/avatar/${annaId}`)).status, 401, 'without the cookie of the TV: no');
     assert.equal((await auth.anon.get(`/api/avatar/${adminPic}`, { Cookie: tvCookie })).status, 401, 'not a profile on this TV');
     await auth.put(`/api/users/${annaId}/avatar`, { kind: 'default' });
+    // A TV of the household: whoever belongs to it puts themselves on it without a code, nobody else.
+    const house = (h) => auth.anon.get('/api/tv/household', h);
+    assert.equal((await house()).status, 401);
+    assert.deepEqual((await house(A)).data.tvs, [], 'Anna does not belong to the household');
+    assert.deepEqual((await house(H)).data.tvs, [], 'and a TV that only she uses is not one of the household');
+    assert.equal((await auth.put(`/api/users/${annaId}`, { can_iptv: true })).status, 200);
+    const seenTv = (await house(H)).data.tvs;
+    assert.deepEqual(seenTv.map((x) => [x.name, x.people, x.mine]), [['Woonkamer', ['Anna'], false]]);
+    const tvId = seenTv[0].id;
+    const joined = await auth.anon.post(`/api/tv/household/${tvId}`, {}, H);
+    assert.equal(joined.data.tvs[0].mine, true);
+    assert.deepEqual((await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie })).data.profiles.map((p) => [p.name, p.needs_code]), [['Anna', false], ['Onno', true]], 'the administrator still needs a code there');
+    assert.equal((await auth.anon.post(`/api/tv/household/${tvId}`, {}, H)).status, 200, 'twice does no harm');
+    assert.equal((await auth.anon.del(`/api/tv/household/${tvId}`, H)).data.tvs[0].mine, false);
+    assert.equal((await auth.anon.post('/api/tv/household/99999', {}, H)).status, 404);
+    // Only the administrator changes the name, and a phone or computer is not a TV.
+    assert.equal((await auth.anon.put(`/api/tv/devices/${tvId}`, { name: 'Zolder' }, A)).status, 403);
+    assert.equal((await auth.put(`/api/tv/devices/${tvId}`, { name: '' })).status, 400);
+    assert.equal((await auth.put(`/api/tv/devices/${tvId}`, { name: 'Zolder' })).status, 200);
+    assert.equal((await house(A)).data.tvs[0].name, 'Zolder');
+    await auth.put(`/api/tv/devices/${tvId}`, { name: 'Woonkamer' });
+    const pc = new DatabaseSync(path.join(auth.dir, DB_FILE));
+    pc.prepare('UPDATE tv_devices SET is_tv = 0').run();
+    assert.deepEqual((await house(A)).data.tvs, []);
+    assert.equal((await auth.anon.post(`/api/tv/household/${tvId}`, {}, H)).status, 404);
+    pc.prepare('UPDATE tv_devices SET is_tv = 1').run();
+    pc.close();
+    await auth.put(`/api/users/${annaId}`, { can_iptv: false });
+    assert.equal((await auth.anon.post(`/api/tv/household/${tvId}`, {}, A)).status, 403);
     // Anna chooses herself without a password
     const pick = await auth.anon.post('/api/tv/login', { user_id: annaId }, { Cookie: tvCookie });
     assert.equal(pick.status, 200);

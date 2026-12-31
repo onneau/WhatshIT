@@ -24,6 +24,8 @@ const DEVICE_TTL = 365 * DAY;
 const MAX_DEVICES = 50;
 const MAX_PROFILES = 12;
 const MAX_PIN_TRIES = 5;
+// A device tells its own name. These are not a TV; everything else is (see the column is_tv in db.js).
+const NOT_A_TV = ['iPhone', 'iPad', 'Android phone', 'Android-telefoon', 'Computer'];
 const CODE_TTL = 5 * 60e3; // a code on the TV is valid for five minutes
 const MAX_CODES = 8; // codes on TVs that nobody has entered yet, at the same time
 
@@ -57,7 +59,7 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
   function newDevice(name) {
     const token = crypto.randomBytes(32).toString('base64url');
     const tt = now();
-    const r = db.prepare('INSERT INTO tv_devices(token_hash, name, created_at, last_seen) VALUES(?, ?, ?, ?)').run(sha256(token), cleanName(name), tt, tt);
+    const r = db.prepare('INSERT INTO tv_devices(token_hash, name, created_at, last_seen, is_tv) VALUES(?, ?, ?, ?, ?)').run(sha256(token), cleanName(name), tt, tt, NOT_A_TV.includes(cleanName(name)) ? 0 : 1);
     // Do not keep endless numbers of devices: the longest unused one goes.
     db.prepare('DELETE FROM tv_devices WHERE id NOT IN (SELECT id FROM tv_devices ORDER BY last_seen DESC LIMIT ?)').run(MAX_DEVICES);
     return { token, id: Number(r.lastInsertRowid) };
@@ -67,6 +69,21 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
   const profileRows = (deviceId) => db.prepare(
     'SELECT u.* FROM tv_profiles p JOIN users u ON u.id = p.user_id WHERE p.device_id = ? AND u.disabled = 0 AND u.password_hash IS NOT NULL ORDER BY p.added_at',
   ).all(deviceId);
+
+  // Belongs to the household: an administrator decides that (Users).
+  const inHousehold = (u) => !u.disabled && (u.role === 'admin' || !!u.can_iptv);
+  // The TVs that somebody of the household already uses.
+  const houseTvs = () => db.prepare('SELECT * FROM tv_devices WHERE is_tv = 1 ORDER BY last_seen DESC').all()
+    .map((d) => ({ d, people: profileRows(d.id) }))
+    .filter((x) => x.people.some(inHousehold));
+
+  function addProfile(deviceId, userId) {
+    if (db.prepare('SELECT 1 FROM tv_profiles WHERE device_id = ? AND user_id = ?').get(deviceId, userId)) return;
+    if (db.prepare('SELECT COUNT(*) AS n FROM tv_profiles WHERE device_id = ?').get(deviceId).n >= MAX_PROFILES) {
+      throw httpError(409, t('There are already too many profiles on this TV. The admin can remove a few under Settings.'));
+    }
+    db.prepare('INSERT INTO tv_profiles(device_id, user_id, added_at) VALUES(?, ?, ?)').run(deviceId, userId, now());
+  }
 
   const api = {
     enabled,
@@ -241,7 +258,35 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
       return { ok: true };
     },
 
+    /* ---- a TV that the household already uses: no code needed ---- */
+
+    // Somebody of the household sees the TVs of the others and puts themselves on one of them; on the TV they then choose themselves. Nobody
+    // is logged in there by this. Whoever does not belong to the household sees nothing and links a TV with the code.
+    household(user) {
+      if (!enabled() || !inHousehold(user)) return [];
+      return houseTvs().map(({ d, people }) => ({
+        id: Number(d.id), name: d.name, last_seen: d.last_seen,
+        people: people.filter((u) => Number(u.id) !== Number(user.id)).map((u) => u.name),
+        mine: people.some((u) => Number(u.id) === Number(user.id)),
+      }));
+    },
+    useHousehold(user, id, on) {
+      needOn();
+      if (!inHousehold(user)) throw httpError(403, t('Only who belongs to the household can do this. Ask the admin, or link the TV with a code.'));
+      if (!user.password_hash) throw httpError(403, t('This person can no longer log in.'));
+      const hit = houseTvs().find((x) => Number(x.d.id) === Number(id));
+      if (!hit) throw httpError(404, t('This TV does not exist (any more).'));
+      if (on) addProfile(hit.d.id, user.id);
+      else db.prepare('DELETE FROM tv_profiles WHERE device_id = ? AND user_id = ?').run(hit.d.id, user.id);
+      return hit.d.name;
+    },
+
     /* ---- beheer ---- */
+
+    renameDevice(id, name) {
+      if (typeof name !== 'string' || !name.trim() || name.trim().length > 40) throw httpError(400, t('Give a name of 1 to 40 characters'));
+      if (!db.prepare('UPDATE tv_devices SET name = ? WHERE id = ?').run(name.trim(), id).changes) throw httpError(404, t('This TV does not exist (any more).'));
+    },
 
     devices() {
       return db.prepare('SELECT * FROM tv_devices ORDER BY last_seen DESC').all().map((d) => ({

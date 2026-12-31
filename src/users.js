@@ -4,6 +4,7 @@ import { tx } from './db.js';
 import { t } from './i18n.js';
 import { parseAvatar } from './avatars.js';
 import { JELLYFIN_IDS } from './jellyfin-ids.js';
+import { cleanChoice } from './suggest.js';
 
 const clean = (v) => (typeof v === 'string' ? v.trim() : v);
 
@@ -82,6 +83,9 @@ export function createUsers({ db, cfg }) {
     iptv_priority: !!u.iptv_priority, // goes first at IPTV: may stop somebody else's stream
     can_tv: u.role === 'admin' || !!u.can_tv, // may open titles on a TV of the house
     can_request: u.role === 'admin' || !!u.can_request, // may request movies and series from Radarr and Sonarr
+    house_calendar: u.role === 'admin' || !!u.house_calendar, // sees the calendar of the house, not only the one of their own lists
+    suggest: cleanChoice(u.suggest), // what they chose at "What shall I watch?": { type, genre, lang }
+    setup: !!u.setup, // a new account that still has to go through "Get started"
     hide_langs: hideLangs(u), // languages left out of Discover: { movie: [], tv: [] }
     avatar: u.avatar || null, // 'icon:<name>:<colour>' or 'img:<number>', empty = the standard picture
   });
@@ -181,7 +185,7 @@ export function createUsers({ db, cfg }) {
       const r = tx(db, () => {
         const ins = db
           .prepare(
-            'INSERT INTO users(name, plex_token, jellyfin_user_id, jellyfin_name, writeback, kodi, role, can_kodi, can_request, can_tv, can_iptv, iptv_priority, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            'INSERT INTO users(name, plex_token, jellyfin_user_id, jellyfin_name, writeback, kodi, role, can_kodi, can_request, can_tv, can_iptv, iptv_priority, house_calendar, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           )
           .run(
             name,
@@ -196,6 +200,7 @@ export function createUsers({ db, cfg }) {
             body.can_tv === undefined && from ? (from.can_tv ? 1 : 0) : body.can_tv ? 1 : 0,
             body.can_iptv === undefined && from ? (from.can_iptv ? 1 : 0) : body.can_iptv ? 1 : 0,
             body.iptv_priority ? 1 : 0, // never copied: going first is something to choose
+            body.house_calendar ? 1 : 0, // never copied either: a new user begins with a calendar of their own
             Date.now(),
           );
         const id = Number(ins.lastInsertRowid);
@@ -215,6 +220,13 @@ export function createUsers({ db, cfg }) {
       db.prepare('UPDATE users SET hide_langs = ? WHERE id = ?').run(JSON.stringify(hideLangs({ hide_langs: v })), id);
     },
 
+    setSuggest(id, v) {
+      db.prepare('UPDATE users SET suggest = ? WHERE id = ?').run(JSON.stringify(cleanChoice(v)), id);
+    },
+    setSetup(id, on) {
+      db.prepare('UPDATE users SET setup = ? WHERE id = ?').run(on ? 1 : 0, id);
+    },
+
     update(id, body) {
       const u = byId.get(id);
       if (!u) throw httpError(404, t('User not found'));
@@ -231,6 +243,7 @@ export function createUsers({ db, cfg }) {
         can_tv: u.can_tv,
         can_iptv: u.can_iptv,
         iptv_priority: u.iptv_priority,
+        house_calendar: u.house_calendar,
         disabled: u.disabled,
       };
       if (body.role !== undefined) next.role = body.role === 'admin' ? 'admin' : 'user';
@@ -239,6 +252,7 @@ export function createUsers({ db, cfg }) {
       if (body.can_tv !== undefined) next.can_tv = body.can_tv ? 1 : 0;
       if (body.can_iptv !== undefined) next.can_iptv = body.can_iptv ? 1 : 0;
       if (body.iptv_priority !== undefined) next.iptv_priority = body.iptv_priority ? 1 : 0;
+      if (body.house_calendar !== undefined) next.house_calendar = body.house_calendar ? 1 : 0;
       if (body.disabled !== undefined) next.disabled = body.disabled ? 1 : 0;
       if (u.role === 'admin' && !u.disabled && (next.role !== 'admin' || next.disabled) && !otherActiveAdmins(id)) {
         throw httpError(409, t('At least one admin who can log in must remain.'));
@@ -264,8 +278,8 @@ export function createUsers({ db, cfg }) {
       tx(db, () => {
         for (const [server, l] of links) setLink(id, server, l.id, l.name);
         db.prepare(
-          'UPDATE users SET name = ?, plex_token = ?, jellyfin_user_id = ?, jellyfin_name = ?, writeback = ?, kodi = ?, role = ?, can_kodi = ?, can_request = ?, can_tv = ?, can_iptv = ?, iptv_priority = ?, disabled = ? WHERE id = ?',
-        ).run(next.name, next.plex_token, next.jellyfin_user_id, next.jellyfin_name, next.writeback, next.kodi, next.role, next.can_kodi, next.can_request, next.can_tv, next.can_iptv, next.iptv_priority, next.disabled, id);
+          'UPDATE users SET name = ?, plex_token = ?, jellyfin_user_id = ?, jellyfin_name = ?, writeback = ?, kodi = ?, role = ?, can_kodi = ?, can_request = ?, can_tv = ?, can_iptv = ?, iptv_priority = ?, house_calendar = ?, disabled = ? WHERE id = ?',
+        ).run(next.name, next.plex_token, next.jellyfin_user_id, next.jellyfin_name, next.writeback, next.kodi, next.role, next.can_kodi, next.can_request, next.can_tv, next.can_iptv, next.iptv_priority, next.house_calendar, next.disabled, id);
         if (next.disabled) {
           db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id); // disabled: logged out everywhere right away
           db.prepare('DELETE FROM tv_profiles WHERE user_id = ?').run(id);
