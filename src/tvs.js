@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import { httpError } from './http.js';
 import { PORTS, makeCertificate, openOnTv, startPairing } from './atvremote.js';
 import { onTv } from './sources.js';
@@ -125,25 +126,36 @@ export function createTvs({ db, sources, log, brand, ports = PORTS, allowAny = f
     return { tv: tv.name, name, sure: r.link >= 0, direct: direct && (r.link === 0 || r.link === -1) };
   }
 
-  // The TV where a Kodi runs: the one with the same address as Kodi, or the only TV when there is just one Kodi. null: no such TV.
-  const forKodi = (kodiHost, onlyKodi) => {
+  // The TV where a Kodi runs: the one with the same address as Kodi (also when Kodi is reached by a name that leads to the address of the TV),
+  // or the only TV when there is just one Kodi. null: no such TV.
+  const forKodi = async (kodiHost, onlyKodi) => {
     const rows = all.all();
-    return rows.find((x) => x.host === kodiHost) || (onlyKodi && rows.length === 1 ? rows[0] : null);
+    let found = rows.find((x) => x.host === kodiHost);
+    if (!found && kodiHost && rows.length) {
+      const ips = await dns.lookup(kodiHost, { all: true, family: 4 }).then((r) => r.map((x) => x.address), () => []);
+      found = rows.find((x) => ips.includes(x.host));
+    }
+    return found || (onlyKodi && rows.length === 1 ? rows[0] : null);
   };
+  const count = () => all.all().length;
 
-  // Starts Kodi on that TV (and wakes the TV if it is off). Whether Kodi then answers is for the caller to wait for.
+  // Starts Kodi on that TV (and wakes the TV if it is off). Whether Kodi then answers is for the caller to wait for. Says in the log whether
+  // the TV confirmed that Kodi is in front.
   async function startKodi(kodiHost, onlyKodi) {
-    const tv = forKodi(kodiHost, onlyKodi);
+    const tv = await forKodi(kodiHost, onlyKodi);
     if (!tv) return null;
     const links = [{ uri: 'market://launch?id=org.xbmc.kodi', apps: ['org.xbmc.kodi'] }];
+    let r;
     try {
-      await openOnTv({ host: tv.host, port: ports.remote, ...identity(), links, waitMs });
+      r = await openOnTv({ host: tv.host, port: ports.remote, ...identity(), links, waitMs });
     } catch (e) {
-      log.add('warn', 'app', t('Starting Kodi on the TV failed: {message}', { message: e.message }));
+      log.add('warn', 'kodi', t('Starting Kodi on the TV failed: {message}', { message: e.message }));
       throw e;
     }
+    if (r.link >= 0) log.add('info', 'kodi', t('The TV says that Kodi is open'));
+    else log.add('warn', 'kodi', r.app ? t('The TV did not open Kodi (it shows another app): is Kodi installed on the TV?') : t('The TV did not say whether Kodi opened; waiting for Kodi to answer'));
     return tv.name;
   }
 
-  return { list, listAdmin, pair, finish, rename, remove, open, forKodi, startKodi };
+  return { list, listAdmin, pair, finish, rename, remove, open, forKodi, startKodi, count };
 }

@@ -271,8 +271,8 @@
 
   // Up and down in the detail panel: always the next row, and there the part on the left. "Nearest" made the focus swing from left to right on
   // the way down, because a wide button, a row of actors and a row of small buttons each have their middle somewhere else. A row with only
-  // something on the right (All options, Close) is passed by: right goes there. Within one block of several rows (episodes) you stay in
-  // your own column.
+  // something on the right (All options, Show all, Close) is a stop of its own, just as long as it lies before the next row on the left.
+  // Within one block of several rows (episodes) you stay in your own column.
   function nextRow(list, cur, dir) {
     const r = cur.getBoundingClientRect();
     const down2 = dir === 'down';
@@ -291,7 +291,10 @@
     rows.sort((a, b) => (down2 ? a.q.top - b.q.top : b.q.bottom - a.q.bottom));
     // What slides sideways is judged by the row, not by where its first part is now.
     const start = (el, q) => el.closest('.castrow, .chips')?.getBoundingClientRect().left ?? q.left;
-    const first = rows.find((x) => start(x.el, x.q) < middle && usable(x.el));
+    // A row with only something on the right (All options, Show all) is a stop of its own, otherwise it cannot be reached with up and down.
+    const first = rows.find((x) => start(x.el, x.q) < middle && usable(x.el)) || null;
+    const side = rows.find((x) => start(x.el, x.q) >= middle && usable(x.el) && (!first || (down2 ? x.q.top < first.q.top : x.q.bottom > first.q.bottom)));
+    if (side) return side.el;
     if (!first) return null;
     const x = r.left + r.width / 2;
     const off = ({ el, q }) => (el.parentElement === cur.parentElement ? Math.max(0, q.left - x, x - q.right) : q.left);
@@ -327,6 +330,15 @@
       const left = dir === 'down' ? panel.scrollHeight - panel.clientHeight - panel.scrollTop : panel.scrollTop;
       if (left > 4) {
         panel.scrollBy({ top: (dir === 'down' ? 1 : -1) * Math.round(panel.clientHeight * 0.5), behavior: smooth && !hurry ? 'smooth' : 'auto' });
+        return true;
+      }
+    }
+    // The text of the tour is a card with its own scroll: up and down read on before the buttons are chosen.
+    const tourText = (dir === 'up' || dir === 'down') && cur.closest('.tour')?.querySelector('.tourbody');
+    if (tourText) {
+      const left = dir === 'down' ? tourText.scrollHeight - tourText.clientHeight - tourText.scrollTop : tourText.scrollTop;
+      if (left > 4) {
+        tourText.scrollBy({ top: (dir === 'down' ? 1 : -1) * Math.round(tourText.clientHeight * 0.7), behavior: smooth && !hurry ? 'smooth' : 'auto' });
         return true;
       }
     }

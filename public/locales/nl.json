@@ -2021,5 +2021,18 @@
   "Starting Kodi on the TV failed: {message}": "Kodi starten op de tv is niet gelukt: {message}",
   "{name} does not answer: Kodi is started on the TV first": "{name} antwoordt niet: Kodi wordt eerst op de tv gestart",
   "Kodi is not running, and starting it on the TV failed: {message}": "Kodi draait niet en starten op de tv is niet gelukt: {message}",
-  "To let {app} start Kodi for you, pair the TV under Settings, Kodi and TV.": "Wil je dat {app} Kodi voor je start, koppel dan de tv bij Instellingen, Kodi en tv."
+  "To let {app} start Kodi for you, pair the TV under Settings, Kodi and TV.": "Wil je dat {app} Kodi voor je start, koppel dan de tv bij Instellingen, Kodi en tv.",
+  "The TV says that Kodi is open": "De tv meldt dat Kodi open is",
+  "The TV did not open Kodi (it shows another app): is Kodi installed on the TV?": "De tv opende Kodi niet (er staat een andere app voor): is Kodi op de tv geïnstalleerd?",
+  "The TV did not say whether Kodi opened; waiting for Kodi to answer": "De tv zei niet of Kodi openging; we wachten tot Kodi antwoordt",
+  "None of the paired TVs has the address of this Kodi: pair the TV that runs it under Settings, Kodi and TV.": "Geen van de gekoppelde tv's heeft het adres van deze Kodi: koppel de tv waar Kodi op draait bij Instellingen, Kodi en tv.",
+  "Back to top": "Terug naar boven",
+  "Themes": "Thema's",
+  "Theme": "Thema",
+  "Documentaries": "Documentaires",
+  "True crime": "True crime",
+  "Based on a true story": "Gebaseerd op een waargebeurd verhaal",
+  "Nature": "Natuur",
+  "Format": "Vorm",
+  "Documentaries only": "Alleen documentaires"
 }

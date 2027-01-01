@@ -22,6 +22,7 @@ import { createStreamLinks } from './src/streamlinks.js';
 import { createSettings } from './src/settings.js';
 import { createCalendar, iso } from './src/releases.js';
 import { createSuggest, genreList } from './src/suggest.js';
+import { cleanTheme, createThemes } from './src/themes.js';
 import { createRecap } from './src/recap.js';
 import { createExtras } from './src/extras.js';
 import { createKodi } from './src/kodi.js';
@@ -147,6 +148,7 @@ const userSync = createUserSync({ db, enabled, plex, jellyfins, kodis, writeback
 const watch = createWatch({ db, tmdb, queries, writeback });
 const calendar = createCalendar(db);
 const suggest = createSuggest({ db, tmdb });
+const themes = createThemes({ tmdb });
 const recap = createRecap({ db, tmdb });
 const lists = createLists({ db, tmdb });
 // Inviting people to a list and keeping lists the same on two servers. The port for the internet is made further on, with the server.
@@ -968,14 +970,20 @@ route('GET', /^\/api\/discover$/, async ({ query, user }) => {
     }, (items) => queries.decorate(user.id, items.filter((x) => !skip(x))).filter((x) => !x.state.watchlist && !(x.state.lists > 0) && (x.type === 'tv' || x.state.status !== 'seen')));
     return { ...r, exact };
   }
-  const kind = ['movies', 'tv'].includes(query.get('kind')) ? query.get('kind') : 'trending';
   // The recommended lists only show what has not been "handled" yet: nothing that is already in your library (Plex, Jellyfin or Kodi), with
   // Radarr or Sonarr (requested or in), on your watchlist or in a list of your own, nothing you already watched or started, or are not
   // interested in. Searching still shows everything.
+  const unhandled = (items) => queries.decorate(user.id, items.filter((x) => !skip(x))).filter((x) => !isProcessed(x.state));
+  // A theme: documentaries, true crime, history, and so on (src/themes.js).
+  if (query.get('kind') === 'theme') {
+    const choice = cleanTheme({ theme: query.get('theme'), type: query.get('type'), doc: query.get('doc') });
+    return fullPage(query.get('page'), (page) => themes.page(choice, page), unhandled);
+  }
+  const kind = ['movies', 'tv'].includes(query.get('kind')) ? query.get('kind') : 'trending';
   return fullPage(query.get('page'), async (page) => {
     const { results: items } = await tmdb.discover(kind, page);
     return { items, more: items.length > 0 };
-  }, (items) => queries.decorate(user.id, items.filter((x) => !skip(x))).filter((x) => !isProcessed(x.state)));
+  }, unhandled);
 });
 
 // "What shall I watch?": by genre and language. Left out: what you watched or started, what is on your watchlist or in a list, and what you hid. What the house
@@ -1168,7 +1176,7 @@ async function kodiStart(body) {
   if (body?.wait === true || !enabled.kodi) return;
   const id = kodiOf(body);
   const only = kodiIds().length === 1;
-  if (!tvs.forKodi(kodiHost(id), only)) return;
+  if (!await tvs.forKodi(kodiHost(id), only)) return;
   const up = await Promise.race([kodis[id].ready(0).catch(() => false), new Promise((r) => { setTimeout(r, 2500, false).unref(); })]);
   if (up) return;
   log.add('info', 'kodi', t('{name} does not answer: Kodi is started on the TV first', { name: kodiName(id) }));
@@ -1191,7 +1199,9 @@ async function kodiPlay(what, body, fn) {
   } catch (e) {
     log.add('warn', 'kodi', t('{what}: failed: {message}', { what, message: e.message }));
     // Kodi does not answer and there is no TV that could start it: say what would make that possible.
-    if (e.unreachable && !tvs.forKodi(kodiHost(kodiOf(body)), kodiIds().length === 1)) e.message += ` ${t('To let {app} start Kodi for you, pair the TV under Settings, Kodi and TV.')}`;
+    if (e.unreachable && !await tvs.forKodi(kodiHost(kodiOf(body)), kodiIds().length === 1)) {
+      e.message += ` ${tvs.count() ? t('None of the paired TVs has the address of this Kodi: pair the TV that runs it under Settings, Kodi and TV.') : t('To let {app} start Kodi for you, pair the TV under Settings, Kodi and TV.')}`;
+    }
     throw e;
   }
 }

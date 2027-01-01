@@ -59,6 +59,7 @@
     sync: '<path d="M20 11a8 8 0 0 0-14.5-4.5M4 13a8 8 0 0 0 14.5 4.5M5 3v4h4M19 21v-4h-4"/>',
     close: '<path d="M6 6l12 12M18 6L6 18"/>',
     chevron: '<path d="M9 6l6 6-6 6"/>',
+    up: '<path d="M6 15l6-6 6 6"/>',
     play: '<path d="M8 5l11 7-11 7z"/>',
     eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
     rewind: '<path d="M11 6l-7 6 7 6zM20 6l-7 6 7 6z"/>',
@@ -188,7 +189,7 @@
   function saveFilters() {
     if (!S.userId) return;
     const lists = Object.fromEntries(Object.entries(S.filters).map(([k, { q, ...f }]) => [k, f]));
-    store.set(filterKey(), JSON.stringify({ lists, kind: S.kind, service: S.service, seenMode: S.seenMode, cal: S.cal }));
+    store.set(filterKey(), JSON.stringify({ lists, kind: S.kind, service: S.service, theme: S.theme, themeType: S.themeType, themeDoc: S.themeDoc, seenMode: S.seenMode, cal: S.cal }));
   }
   function loadFilters() {
     let d = null;
@@ -207,8 +208,14 @@
     take(S.cal, d.cal);
     if (typeof d.kind === 'string') S.kind = d.kind;
     if (typeof d.service === 'string') S.service = d.service;
+    if (THEMES.some(([k]) => k === d.theme)) S.theme = d.theme;
+    if (['', 'movie', 'tv'].includes(d.themeType)) S.themeType = d.themeType;
+    if (['', '1'].includes(d.themeDoc)) S.themeDoc = d.themeDoc;
     if (['titles', 'days'].includes(d.seenMode)) S.seenMode = d.seenMode;
   }
+
+  // The themes of Discover (the server knows the same keys, src/themes.js).
+  const THEMES = [['documentary', t('Documentaries')], ['truecrime', t('True crime')], ['history', t('History')], ['truestory', t('Based on a true story')], ['nature', t('Nature')]];
 
   // Number of cards side by side: a choice for this device (Settings, Display). Empty = automatic, by screen width.
   const COLS = [3, 4, 5, 6, 7, 8];
@@ -418,6 +425,9 @@
     q: '',
     kind: 'trending',
     service: '', // New on streaming: the chosen service, empty = all
+    theme: 'documentary', // Themes: the chosen theme, whether films or series (empty = both) and whether only documentaries ('1')
+    themeType: '',
+    themeDoc: '',
     mine: 'watchlist', // the chosen list in Personal
     seenMode: 'titles', // for Watched: 'titles' or 'days' (the timeline per day)
     counts: null, // counts per default list, for the tabs under Personal
@@ -1434,7 +1444,7 @@
       row.classList.toggle('has', on.length > 0 || !!query);
       const off = (text, run) => h('button', { class: 'chip fon', type: 'button', 'aria-pressed': 'true', 'aria-label': t('Remove filter {name}', { name: text }), onclick: () => { run(); button.focus({ preventScroll: true }); } }, text, icon('close', 12));
       fill(chosen,
-        h('span', { class: 'fsum' }, groups().filter((g) => g.pill).map(textOf).filter(Boolean).join(' · ')),
+        h('span', { class: groups().some((g) => g.pill && g.keep) ? 'fsum keep' : 'fsum' }, groups().filter((g) => g.pill).map(textOf).filter(Boolean).join(' · ')), // keep: also visible next to the chips on a phone
         on.map((g) => off(textOf(g), () => change(g, g.standard))),
         query ? off(`“${query}”`, () => search('')) : null);
     }
@@ -1568,6 +1578,8 @@
     let next = 1;
     let more = false;
     let seq = 0;
+    let shownLater = 0;
+    const SUGG_LATER = 12;
 
     const LANG_FIRST = ['nl', 'en', 'de', 'fr', 'es', 'it', 'da', 'sv', 'no', 'ko', 'ja'];
     const select = (id, label, options, value, set) => {
@@ -1600,14 +1612,17 @@
 
     async function show(focus) {
       const my = seq;
-      while (at + 12 >= items.length && more) if (!(await fetchMore(my))) return; // also enough for the cards below it
+      while (at + 1 + SUGG_LATER >= items.length && more) if (!(await fetchMore(my))) return; // also enough for the cards below it
       const x = items[at];
       if (!x) {
         return fill(big, empty(items.length ? t('Those were all of them') : t('No suggestion found'), t('Choose another genre or language.')),
           items.length ? h('button', { class: 'btn', type: 'button', onclick: () => { at = 0; show(true); } }, t('Start again')) : null), fill(rest);
       }
+      const leave = () => { S.kind = 'trending'; saveFilters(); renderView(); };
       const other = h('button', { class: 'btn', type: 'button', onclick: () => step() }, t('Something else'));
       fill(big, h('article', { class: 'suggcard' },
+        // The cross leaves "What shall I watch?" and goes back to the lists of Discover.
+        h('button', { class: 'qclose suggx', type: 'button', title: t('Close'), 'aria-label': t('Close'), onclick: leave }, icon('close', 18)),
         h('div', { class: 'frame' }, posterEl(x, 'w342')),
         h('div', { class: 'suggtext' },
           h('h2', {}, x.title),
@@ -1616,6 +1631,7 @@
           h('div', { class: 'fbtn' },
             h('button', { class: 'btn primary', type: 'button', onclick: () => navigateToTitle(x.type, x.tmdb_id) }, t('Open details')),
             other,
+            h('button', { class: 'btn suggclose', type: 'button', onclick: leave }, t('Close')), // the cross is for touch; on the TV this is where the arrow keys get to it
             h('button', { class: 'btn', type: 'button', onclick: async (e) => {
               e.currentTarget.disabled = true;
               try {
@@ -1624,9 +1640,25 @@
                 show(true);
               } catch (err) { toast(err.message, 'error'); show(); }
             } }, t('Not interested'))))));
-      const later = items.slice(at + 1, at + 13);
-      fill(rest, later.length ? [h('h2', { class: 'part-h' }, t('Also something for you')), h('div', { class: 'grid' }, later.map((it) => card(it)))] : null);
+      shownLater = SUGG_LATER;
+      drawRest();
       if (focus) other.focus({ preventScroll: true });
+    }
+    // The cards below the big one: twelve at a time, and "Load more" for the next twelve.
+    function drawRest() {
+      const later = items.slice(at + 1, at + 1 + shownLater);
+      const moreBtn = items.length > at + 1 + shownLater || more
+        ? h('button', { class: 'btn more', type: 'button', onclick: async (e) => {
+          const b = e.currentTarget;
+          b.disabled = true;
+          const my = seq;
+          try {
+            shownLater += SUGG_LATER;
+            while (at + 1 + shownLater >= items.length && more) if (!(await fetchMore(my))) return;
+            drawRest();
+          } catch (err) { b.disabled = false; toast(err.message, 'error'); }
+        } }, t('Load more')) : null;
+      fill(rest, later.length ? [h('h2', { class: 'part-h' }, t('Also something for you')), h('div', { class: 'grid' }, later.map((it) => card(it))), moreBtn] : null);
     }
     const step = () => { at++; show(true).catch(failed); };
     const failed = (e) => fill(big, h('div', { class: 'empty' }, h('h2', {}, t('Loading failed')), h('p', {}, e.message),
@@ -1679,7 +1711,7 @@
       show();
       return root;
     }
-    const kinds = [['trending', t('Trending this week')], ['movies', t('Popular movies')], ['tv', t('Popular series')], ['new', t('New on streaming')], ['suggest', t('What shall I watch?')]];
+    const kinds = [['trending', t('Trending this week')], ['movies', t('Popular movies')], ['tv', t('Popular series')], ['new', t('New on streaming')], ['theme', t('Themes')], ['suggest', t('What shall I watch?')]];
     if (!kinds.some(([k]) => k === S.kind)) S.kind = 'trending';
     const hint = h('p', { class: 'note' });
     const pick = (key) => (v) => { S[key] = v; saveFilters(); renderView(); };
@@ -1698,6 +1730,11 @@
       onClose: () => { langs?.flush().then(() => renderView()); },
       groups: () => [
         { label: t('Show'), options: kinds, value: S.kind, standard: 'trending', set: pick('kind'), pill: true },
+        ...(S.kind === 'theme' ? [
+          { label: t('Theme'), options: THEMES, value: S.theme, standard: 'documentary', set: pick('theme'), pill: true, keep: true },
+          { label: t('Type'), options: [['', t('Movies and series')], ['movie', t('Movies')], ['tv', t('Series')]], value: S.themeType, standard: '', set: pick('themeType') },
+          ...(S.theme !== 'documentary' ? [{ label: t('Format'), options: [['', t('All')], ['1', t('Documentaries only')]], value: S.themeDoc, standard: '', set: pick('themeDoc') }] : []),
+        ] : []),
         ...(S.kind === 'new' ? [{ label: t('Streaming service'), fold: 13, options: [['', t('Well-known services')], ...(S.services || []).map((x) => [x.key, x.name, serviceLogo(x)])], value: S.service, standard: '', set: pick('service') }] : []),
       ],
     });
@@ -1723,7 +1760,7 @@
     const have = new Set(); // what is popular moves while you look: the same title can come by on the next page
     root.append(pagedGrid(
       async () => {
-        const r = await api(`/api/discover?kind=${S.kind}&page=${cursor}${S.kind === 'new' ? `&service=${encodeURIComponent(S.service)}` : ''}`);
+        const r = await api(`/api/discover?kind=${S.kind}&page=${cursor}${S.kind === 'new' ? `&service=${encodeURIComponent(S.service)}` : ''}${S.kind === 'theme' ? `&theme=${S.theme}&type=${S.themeType}&doc=${S.themeDoc}` : ''}`);
         if (S.kind === 'new' && cursor === 1) {
           hint.textContent = r.exact ? t('First what the services added last, also new seasons. After that the newest titles that they have.')
             : t('The newest titles that these services have, by the date they came out. With a key for Streaming links (Settings, Connections) you see what was really added.');
@@ -3590,6 +3627,7 @@
       document.body.style.paddingBottom = '';
       document.removeEventListener('keydown', onKey, true);
       window.removeEventListener('hashchange', onHash);
+      window.removeEventListener('resize', fade);
       unlight();
       wrap.remove();
       $('#shell').inert = false;
@@ -3609,23 +3647,35 @@
         // On a small screen the card can sit right over what is lit: then the page goes up a little, until it is above the card.
         // The page gets room under it as high as the card, otherwise a short page cannot go up far enough.
         document.body.style.paddingBottom = `${panel.offsetHeight}px`;
+        fade();
         const card = panel.getBoundingClientRect();
         const under = lit.map((el) => el.getBoundingClientRect()).filter((r) => r.bottom > card.top && r.top < card.bottom);
         if (under.length) window.scrollBy(0, Math.ceil(Math.max(...under.map((r) => r.bottom)) - card.top) + 16);
       }, tries ? 150 : 60);
+    }
+    // Whether there is more to read below: then the text fades out at the bottom and can be reached with the keys.
+    function fade() {
+      const body = panel.querySelector('.tourbody');
+      if (!body) return;
+      const more = body.scrollHeight - body.scrollTop - body.clientHeight > 4;
+      panel.classList.toggle('scrolls', more);
+      body.tabIndex = !onTv() && body.scrollHeight > body.clientHeight + 4 ? 0 : -1; // on the TV the arrow keys scroll it (tv.js)
     }
     function go(i) {
       n = i;
       const s = steps[n];
       const last = n === steps.length - 1;
       const nextBtn = h('button', { class: 'btn primary', type: 'button', onclick: () => (last ? close() : go(n + 1)) }, last ? t('Done') : t('Next'));
-      fill(panel,
+      // The text scrolls inside the card, the buttons stay in view. A fade at the bottom shows that there is more to read.
+      const body = h('div', { class: 'tourbody' },
         h('p', { class: 'tourn' }, t('{n} of {total}', { n: n + 1, total: steps.length })),
         h('h2', { id: 'dlgt', class: 'qt' }, s.title), h('p', { id: 'dlgd', class: 'qs' }, s.text),
         s.list ? h('ul', { class: 'tourlist' }, s.list.map((x) => h('li', {},
           x.badge ? h('span', { class: 'tourbadge', 'aria-hidden': 'true' }, x.badge) : null,
           h('span', {}, h('b', {}, `${x.name}:`), ' ', x.text)))) : null,
-        s.foot ? h('p', { class: 'qs tourfoot' }, s.foot) : null,
+        s.foot ? h('p', { class: 'qs tourfoot' }, s.foot) : null);
+      body.addEventListener('scroll', fade, { passive: true });
+      fill(panel, body,
         h('div', { class: 'dlgbtns' },
           last ? null : h('button', { class: 'btn quiet', type: 'button', onclick: close }, t('Skip')),
           n ? h('button', { class: 'btn', type: 'button', onclick: () => go(n - 1) }, t('Back')) : null, nextBtn));
@@ -3637,6 +3687,7 @@
     $('#shell').inert = true;
     document.addEventListener('keydown', onKey, true);
     window.addEventListener('hashchange', onHash);
+    window.addEventListener('resize', fade);
     if (S.kind !== 'trending') S.kind = 'trending'; // the button for a suggestion is not there while you are looking at one
     if (S.q) { S.q = ''; $('#q').value = ''; }
     if (S.view === 'discover') renderView();
@@ -7934,7 +7985,22 @@
   // The tabs with an icon: on a phone they are at the bottom of the screen (style.css).
   const TAB_ICONS = { discover: 'compass', mine: 'bookmark', lists: 'list', calendar: 'calendar' };
 
+  // A round button at the bottom right that takes you to the top in one tap. It shows once you have scrolled a good way down. Not on the TV.
+  function wireToTop() {
+    if (onTv()) return;
+    const btn = h('button', { id: 'totop', class: 'totop', type: 'button', hidden: true, title: t('Back to top'), 'aria-label': t('Back to top') }, icon('up', 24));
+    btn.addEventListener('click', () => {
+      window.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+      document.querySelector('.tabs a[aria-current="page"]')?.focus?.({ preventScroll: true });
+    });
+    document.body.append(btn);
+    const sync = () => { btn.hidden = window.scrollY < Math.max(500, innerHeight * 0.8); };
+    window.addEventListener('scroll', sync, { passive: true });
+    window.addEventListener('resize', sync);
+  }
+
   function wire() {
+    wireToTop();
     for (const a of document.querySelectorAll('.tabs a')) if (TAB_ICONS[a.dataset.view]) a.prepend(icon(TAB_ICONS[a.dataset.view], 23));
     wireSearchAndExit();
     $('#scrim').addEventListener('click', closeDrawer);

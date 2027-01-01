@@ -786,6 +786,8 @@ html.tv .svcbtn:focus, html.tv a.svc:focus { outline: none; border-color: var(--
 html.tv .sact .btn { min-height: 32px; padding: 0 12px; font-size: 12px; }
 html.tv .drawer .btn { font-size: 12px; }
 html.tv .card, html.tv .btn, html.tv .chip, html.tv .fr, html.tv .shead, html.tv .tabs a, html.tv .subnav a, html.tv .drawer a[href] { scroll-margin: 24vh 0; }
+/* everything else that can get the focus leaves some room too, so that it does not end up under the bar at the top (suggestion button, folding parts, links) */
+html.tv :where(#content, #drawer) :where(a[href], button, summary, input, select, textarea, [tabindex]) { scroll-margin: 16vh 0; }
 
 /* Number of cards side by side (Settings, Display). Without a choice the width of the screen decides the number. */
 html[data-cols] .grid { grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); }
@@ -1288,7 +1290,7 @@ a.cm:hover b { text-decoration: underline; }
 .pill.serv::before { content: none; }
 .pill.serv img, .pill.serv .svcph { width: 18px; height: 18px; border-radius: 5px; font-size: 11px; }
 .ptile.more { display: grid; margin: 0; }
-@media (max-width: 719px) { .fbar.has .fsum { display: none; } }
+@media (max-width: 719px) { .fbar.has .fsum:not(.keep) { display: none; } }
 .avpick > .avgroups .chip { padding: 0 11px; }
 /* On a page with sections the main tabs stay out of view while another section loads: the page does not become too short for that. */
 html.tv .tabwrap.has-sub + #content { min-height: 100vh; }
@@ -1336,6 +1338,11 @@ html.tv .qopt { padding-top: 7px; padding-bottom: 7px; }
 .suggpick .field { width: 100%; }
 .suggcard { display: grid; grid-template-columns: minmax(110px, 200px) minmax(0, 1fr); gap: 16px; align-items: start; max-width: 860px; padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); }
 .suggest > .note { margin: 0 0 12px; }
+.suggcard { position: relative; }
+.suggcard .suggx { position: absolute; top: 10px; right: 10px; z-index: 1; }
+.suggcard h2 { padding-right: 44px; }
+.suggcard .suggclose, html.tv .suggcard .suggx { display: none; }
+html.tv .suggcard .suggclose { display: inline-flex; }
 .suggcard h2 { margin: 0; }
 .suggcard .meta { margin: 6px 0 0; color: var(--muted); }
 .suggcard .plot { margin: 10px 0 0; line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 7; overflow: hidden; }
@@ -1359,14 +1366,44 @@ html.tv .qopt { padding-top: 7px; padding-bottom: 7px; }
 .tour .tourn { margin: 0 0 4px; color: var(--muted); font-size: 13px; }
 .tourmark { outline: 3px solid var(--coral) !important; outline-offset: -2px; border-radius: 12px; }
 .xbtn.tourmark { border-radius: 50%; outline-offset: 2px; }
-.tour { max-height: calc(100dvh - 200px); overflow-y: auto; }
+/* the text scrolls inside the card and the buttons stay in view, also on a small screen or a TV */
+.tour { --tour-reserve: 200px; display: flex; flex-direction: column; max-height: calc(100dvh - var(--tour-reserve)); overflow: hidden; }
+.tourbody { min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.tourbody:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; border-radius: 8px; }
+.tour.scrolls .tourbody { -webkit-mask-image: linear-gradient(#000 calc(100% - 30px), transparent); mask-image: linear-gradient(#000 calc(100% - 30px), transparent); }
+.tour .dlgbtns { flex: none; margin-top: 12px; }
+@media (max-width: 380px) {
+  .tour .dlgbtns { gap: 6px; }
+  .tour .dlgbtns .btn { flex: 1 1 auto; min-width: 0; padding: 0 10px; font-size: 14px; }
+}
+@media (max-height: 700px) {
+  .tour { --tour-reserve: 150px; padding: 12px 14px; }
+  .tour .qt { font-size: 17px; }
+  .tour .qs { font-size: 14px; line-height: 1.4; }
+  .tourlist { gap: 5px; font-size: 13px; }
+  .tourbadge { width: 26px; height: 26px; }
+  .tour .dlgbtns .btn { min-height: 40px; padding: 0 16px; }
+}
 .tourlist { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 7px; font-size: 14px; line-height: 1.4; }
 .tourlist li { display: flex; gap: 10px; align-items: flex-start; }
 .tourlist b { color: var(--text); }
 .tourbadge { flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--panel-2); border: 1px solid var(--line); color: var(--text); }
 .tour .tourfoot { margin-top: 10px; color: var(--muted); font-size: 14px; }
 .appnote[hidden] { display: none; }
-@media (max-width: 719px) { .tour { bottom: calc(var(--nav-h, 0px) + 14px); max-height: calc(100dvh - var(--nav-h, 0px) - 200px); } }
+@media (max-width: 719px) { .tour { bottom: calc(var(--nav-h, 0px) + 14px); max-height: calc(100dvh - var(--nav-h, 0px) - var(--tour-reserve)); } }
 
 /* a new account that is still busy with "Get started" */
 html.insetup :is(.tabs, .subbar, #searchbtn, #searchform) { display: none !important; }
+
+/* the round button that scrolls to the top in one tap */
+.totop {
+  position: fixed; z-index: 30; right: 16px; bottom: calc(18px + env(safe-area-inset-bottom)); display: grid; place-items: center; width: 48px; height: 48px; padding: 0;
+  border: 1px solid var(--line); border-radius: 50%; background: var(--panel-2); color: var(--text); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  animation: totop-in 0.18s ease-out;
+}
+.totop[hidden], html.tv .totop, .selecting .totop, body:has(#dlg) .totop { display: none; }
+.totop:hover { border-color: var(--coral); color: var(--coral); }
+.totop:focus-visible { outline: 3px solid var(--coral); outline-offset: 2px; }
+@media (max-width: 719px) { html:not(.tv) .totop { bottom: calc(var(--nav-h, 62px) + 14px); } }
+@keyframes totop-in { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .totop { animation: none; } }

@@ -271,6 +271,21 @@ export function createTmdb({ cfg, db }) {
       }, 12 * H);
       return { items: list(r, kind), more: page < (r?.total_pages || 1) };
     },
+    // Titles of a theme (see themes.js): all of the genres (AND) and one of the keywords. The most popular first, with a few votes so that
+    // there is something to see.
+    async theme(kind, { genres = [], keys = [], page = 1 }) {
+      const r = await api(`/discover/${kind}`, {
+        include_adult: 'false', sort_by: 'popularity.desc', 'vote_count.gte': 15, page,
+        ...(genres.length ? { with_genres: genres.join(',') } : {}),
+        ...(keys.length ? { with_keywords: keys.join('|') } : {}),
+      }, 12 * H);
+      return { items: list(r, kind), more: page < (r?.total_pages || 1) };
+    },
+    // The number of a keyword by its exact name (the first that fits), or null.
+    async keywordId(name) {
+      const r = await api('/search/keyword', { query: name }, 30 * D);
+      return (r?.results || []).find((x) => String(x.name).toLowerCase() === name)?.id || null;
+    },
     // Posters to choose from as a profile picture: what is trending, and what has the most votes ever (films, series, cartoons).
     async picks(group) {
       const withPoster = (items) => items.filter((x) => x.poster);

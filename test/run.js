@@ -829,6 +829,43 @@ try {
     assert.equal((await anna.get('/api/suggest?genre=bogus&lang=xx%7Cyy&page=abc')).status, 200);
   });
 
+  await step('themes in Discover: documentaries, true crime, history, true story, nature', async () => {
+    const calls = () => { const c = S.themeCalls || []; S.themeCalls = []; return c.sort(); };
+    calls();
+    const get = async (q) => (await anna.get(`/api/discover?kind=theme&${q}`)).data;
+    await get('theme=documentary');
+    assert.deepEqual(calls(), ['/discover/movie?g=99|k=', '/discover/tv?g=99|k='], 'documentaries are a genre, for films and series');
+    await get('theme=truecrime');
+    assert.deepEqual(calls(), ['/discover/movie?g=|k=33722', '/discover/tv?g=|k=33722'], 'true crime is a keyword');
+    await get('theme=history');
+    assert.deepEqual(calls(), ['/discover/movie?g=36|k=', '/discover/tv?g=|k=7777'], 'history: a genre for films, a keyword (looked up by its name) for series');
+    await get('theme=truestory&type=tv');
+    assert.deepEqual(calls(), ['/discover/tv?g=|k=9672'], 'only series');
+    await get('theme=nature&type=movie');
+    assert.deepEqual(calls(), ['/discover/movie?g=|k=221355|5647'], 'one of these keywords is enough');
+    await get('theme=history&doc=1');
+    assert.deepEqual(calls(), ['/discover/movie?g=36,99|k=', '/discover/tv?g=99|k=7777'], 'only documentaries: the genre documentary as well');
+    await get('theme=documentary&doc=1&type=movie');
+    assert.deepEqual(calls(), [], 'the genre is not given twice: the same question as before, and TMDB answers are kept');
+    await get('theme=bogus&type=x');
+    assert.deepEqual(calls(), [], 'nonsense becomes the standard choice: the same questions as for documentaries');
+    const r = await get('theme=documentary');
+    const keys = r.results.map((x) => `${x.type}:${x.tmdb_id}`);
+    assert.equal(new Set(keys).size, keys.length);
+    assert.equal(keys.includes('tv:1399'), false, 'what she already started is left out, as everywhere in Discover');
+    assert.equal(typeof r.more, 'boolean');
+  });
+
+  await step('the tour text scrolls inside its card, a round button goes to the top, the suggestion has a cross', async () => {
+    const js = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+    const css = fs.readFileSync(path.join(root, 'public/style.css'), 'utf8');
+    const tv = fs.readFileSync(path.join(root, 'public/tv.js'), 'utf8');
+    assert.ok(js.includes("class: 'tourbody'") && /\.tourbody \{[^}]*overflow-y: auto/.test(css), 'the text of the tour scrolls, the buttons stay in view');
+    assert.ok(tv.includes("'.tourbody'"), 'on the TV the arrow keys scroll the text of the tour');
+    assert.ok(js.includes("id: 'totop'") && /\.totop \{[^}]*position: fixed/.test(css) && /html\.tv \.totop/.test(css), 'round button to the top, not on the TV');
+    assert.ok(js.includes("class: 'qclose suggx'"), 'a cross on the big suggestion');
+  });
+
   await step('calendar for Anna and the library view', async () => {
     assert.equal((await onno.put(`/api/users/${annaMain}`, { house_calendar: true })).data.house_calendar, true);
     assert.equal((await anna.put('/api/me', { house_calendar: false })).data.house_calendar, true, 'a right: not for the user to change');
