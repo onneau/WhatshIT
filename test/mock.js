@@ -344,8 +344,7 @@ export async function startMocks() {
       const items = p.endsWith('movie') ? [movieItem(603), movieItem(155), movieItem(4242)] : [tvItem(1399), tvItem(1396)];
       return json(res, { page: 1, total_pages: 1, results: items.map(({ media_type, ...r }) => r) });
     }
-    // Themes in Discover (documentaries, true crime, ...): with a minimum number of votes of 15. Every call is kept, with genres and keywords.
-    // Keywords are found by their name (the first with exactly this name counts); most names are not known here.
+    // Themes at "What shall I watch?" (true crime, history, ...). Keywords are found by their name (the first with exactly this name counts); most names are not known here.
     if (p === '/search/keyword') {
       const KEYWORDS = {
         history: [{ id: 2133, name: 'history of something' }, { id: 7777, name: 'History' }],
@@ -354,12 +353,6 @@ export async function startMocks() {
         sports: [{ id: 6076, name: 'sports' }],
       };
       return json(res, { page: 1, total_pages: 1, results: KEYWORDS[url.searchParams.get('query')] || [] });
-    }
-    if (/^\/discover\/(movie|tv)$/.test(p) && url.searchParams.get('vote_count.gte') === '15') {
-      const q = (k) => url.searchParams.get(k) || '';
-      state.themeCalls = [...(state.themeCalls || []), `${p}?g=${q('with_genres')}|k=${q('with_keywords')}`];
-      const items = p.endsWith('movie') ? [movieItem(603), movieItem(155)] : [tvItem(1399), tvItem(1396)];
-      return json(res, { page: 1, total_pages: 1, results: items.map(({ media_type, ...r }) => r) });
     }
     // Posters to choose from: the most voted films and series; with genre 16 (animation) one of each, plus an entry without a poster.
     if (p === '/discover/movie') {

@@ -820,6 +820,8 @@ try {
     calls();
     const genres = (await anna.get('/api/suggest/genres')).data.genres;
     assert.ok(genres.some((g) => g.key === 'horror' && g.movie && !g.tv), 'TMDB has no horror for series');
+    assert.deepEqual(genres.map((g) => g.name), [...genres.map((g) => g.name)].sort((a, b) => a.localeCompare(b)), 'the genres are sorted by name');
+    assert.ok(!genres.some((g) => ['documentary', 'history', 'music'].includes(g.key)), 'documentaries are a type, history and music are themes: no choice is in two lists');
     let r = (await anna.get('/api/suggest?genre=drama&lang=nl')).data;
     assert.deepEqual(calls().sort(), ['/discover/movie?18|nl|20', '/discover/tv?18|nl|20'], 'fewer votes are enough for a small language');
     const keys = r.results.map((x) => `${x.type}:${x.tmdb_id}`);
@@ -841,10 +843,17 @@ try {
     assert.equal(await has('lang=ko'), true);
     await anna.put('/api/me', { hide_langs: { movie: [], tv: [] } });
     // The choice is kept with the account; nonsense becomes the standard choice.
-    assert.deepEqual((await anna.get('/api/me')).data.suggest, { type: '', genre: 'auto', lang: '', theme: '' });
-    assert.deepEqual((await anna.put('/api/me', { suggest: { type: 'movie', genre: 'comedy', lang: 'nl' } })).data.suggest, { type: 'movie', genre: 'comedy', lang: 'nl', theme: '' });
-    assert.deepEqual((await anna.put('/api/me', { suggest: { type: 'tv', genre: '', lang: '', theme: 'heist' } })).data.suggest, { type: 'tv', genre: '', lang: '', theme: 'heist' }, 'the theme is kept with the account');
-    assert.deepEqual((await anna.put('/api/me', { suggest: { type: 'x', genre: '18|35', lang: 'nl|en', theme: 'bogus|heist' } })).data.suggest, { type: '', genre: 'auto', lang: '', theme: '' });
+    assert.deepEqual((await anna.get('/api/me')).data.suggest, { type: '', genre: 'auto', lang: '', theme: '', wide: false });
+    assert.deepEqual((await anna.put('/api/me', { suggest: { type: 'movie', genre: 'comedy', lang: 'nl' } })).data.suggest, { type: 'movie', genre: 'comedy', lang: 'nl', theme: '', wide: false });
+    assert.deepEqual((await anna.put('/api/me', { suggest: { type: 'tv', genre: '', lang: '', theme: 'heist' } })).data.suggest, { type: 'tv', genre: '', lang: '', theme: 'heist', wide: false }, 'the theme is kept with the account');
+    assert.deepEqual((await anna.put('/api/me', { suggest: { type: 'doc', genre: 'drama', lang: '', theme: '', wide: true } })).data.suggest, { type: 'doc', genre: 'drama', lang: '', theme: '', wide: true }, 'documentaries are a type, and popular or not is kept too');
+    assert.deepEqual((await anna.put('/api/me', { suggest: { type: 'x', genre: '18|35', lang: 'nl|en', theme: 'bogus|heist', wide: 'yes' } })).data.suggest, { type: '', genre: 'auto', lang: '', theme: '', wide: false });
+    // What was saved before documentaries became a type and history and music a theme keeps working.
+    assert.deepEqual((await anna.put('/api/me', { suggest: { type: 'movie', genre: 'documentary', lang: '', theme: '' } })).data.suggest, { type: 'doc', genre: '', lang: '', theme: '', wide: false }, 'the genre documentary is the type documentaries');
+    assert.deepEqual((await anna.put('/api/me', { suggest: { type: '', genre: '', lang: '', theme: 'documentary' } })).data.suggest, { type: 'doc', genre: '', lang: '', theme: '', wide: false }, 'and so is the theme documentaries');
+    assert.deepEqual((await anna.put('/api/me', { suggest: { type: '', genre: 'history', lang: '', theme: '' } })).data.suggest, { type: '', genre: '', lang: '', theme: 'history', wide: false }, 'the genre history is the theme history');
+    assert.deepEqual((await anna.put('/api/me', { suggest: { type: '', genre: 'music', lang: '', theme: 'heist' } })).data.suggest, { type: '', genre: '', lang: '', theme: 'heist', wide: false }, 'with a theme already chosen the genre is dropped');
+    await anna.put('/api/me', { suggest: {} });
     assert.equal((await anna.get('/api/suggest?genre=bogus&lang=xx%7Cyy&page=abc')).status, 200);
   });
 
@@ -854,17 +863,32 @@ try {
     const get = async (q) => (await anna.get(`/api/suggest?${q}`)).data;
     await get('genre=&theme=heist');
     assert.deepEqual(calls(), ['/discover/movie?||300|k=10051', '/discover/tv?||300|k=10051'], 'a theme by its keyword, for films and series');
-    await get('genre=comedy&theme=documentary&lang=nl');
-    assert.deepEqual(calls(), ['/discover/movie?35,99|nl|20', '/discover/tv?35,99|nl|20'], 'the genre and the genre of the theme: both count');
-    await get('type=tv&theme=documentary');
-    assert.deepEqual(calls(), ['/discover/tv?99||300'], 'with a theme "what I watch a lot" does not count: the theme is the choice');
-    const r = await get('type=tv&theme=documentary');
+    await get('genre=comedy&type=doc&lang=nl');
+    assert.deepEqual(calls(), ['/discover/movie?35,99|nl|20', '/discover/tv?35,99|nl|20'], 'documentaries: films and series, the genre you chose and the genre documentary, both count');
+    await get('type=doc');
+    assert.deepEqual(calls(), ['/discover/movie?99||300', '/discover/tv?99||300'], 'with documentaries "what I watch a lot" does not count: the type is the choice');
+    const r = await get('type=doc&lang=it');
     calls();
     assert.deepEqual(r.because, [], 'and nothing is said about what she watched');
+    await get('genre=&theme=history&type=doc');
+    assert.deepEqual(calls(), ['/discover/movie?36,99||300', '/discover/tv?99||300|k=7777'], 'a theme and documentaries go together');
+    await get('genre=&theme=heist&type=doc&lang=hu');
+    assert.deepEqual(calls(), ['/discover/movie?99|hu|20|k=10051', '/discover/tv?99|hu|20|k=10051'], 'a theme by keyword and documentaries');
+    await get('type=movie&genre=&theme=truecrime&lang=fi');
+    assert.deepEqual(calls(), ['/discover/movie?|fi|20|k=33722'], 'a theme with the type films');
+    await get('type=tv&genre=drama&theme=truecrime&lang=fi');
+    assert.deepEqual(calls(), ['/discover/tv?18|fi|20|k=33722'], 'a genre and a theme complement each other: both must fit');
+    // What an older phone still sends keeps working (documentary, history and music used to be a genre).
+    await get('genre=documentary&lang=pl');
+    assert.deepEqual(calls(), ['/discover/movie?99|pl|20', '/discover/tv?99|pl|20'], 'the genre documentary is the type documentaries');
+    await get('genre=history&lang=no');
+    assert.deepEqual(calls(), ['/discover/movie?36|no|20', '/discover/tv?|no|20|k=7777'], 'the genre history is the theme history, for series too');
     await get('genre=&theme=timetravel&type=movie');
     assert.deepEqual(calls(), ['/discover/movie?||300|k=4379'], 'a keyword that is looked up by its name');
     await get('genre=&theme=sports&type=movie');
     assert.deepEqual(calls(), ['/discover/movie?||300|k=6075|6076'], 'several names: one of them is enough');
+    await get('genre=&theme=music&type=movie&lang=tr');
+    assert.deepEqual(calls(), ['/discover/movie?10402|tr|20'], 'music is a theme now: a genre for films');
     await get('genre=&theme=zombie');
     assert.deepEqual(calls(), [], 'a keyword that TMDB does not know gives nothing, and no question');
     await get('genre=horror&theme=history&type=tv');
@@ -881,53 +905,33 @@ try {
     assert.deepEqual(calls(), ['/discover/movie?37||30'], 'wide: thirty votes instead of three hundred');
     await get('genre=western&theme=&lang=&type=movie');
     assert.deepEqual(calls(), ['/discover/movie?37||300'], 'without wide everything is as before');
-    // The website offers the same themes as the server knows, at Discover and at "What shall I watch?".
+    // The website offers the same themes as the server knows, at "What shall I watch?".
     const { themeKeys } = await import(new URL('../src/themes.js', import.meta.url));
     const js = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
     const list = js.slice(js.indexOf('  const THEMES = [['), js.indexOf(']];', js.indexOf('  const THEMES = [[')) + 2);
     assert.deepEqual([...list.matchAll(/\['(\w+)', t\('/g)].map((m) => m[1]), themeKeys(), 'the same themes, in the same order');
-    assert.match(js, /select\('sg-theme', t\('Theme'\), \[\['', t\('No theme'\)\], \.\.\.THEMES\]/, 'a theme can be chosen at "What shall I watch?"');
+    assert.match(js, /select\('sg-theme', t\('Theme'\), \[\['', t\('No theme'\)\], \.\.\.\[\.\.\.THEMES\]\.sort\(byName\)\]/, 'a theme can be chosen at "What shall I watch?", sorted by name');
+    assert.match(js, /\.sort\(byName\)\], fixed && st\.genre === 'auto'/, 'and so are the genres');
+    assert.match(js, /\['doc', t\('Documentaries'\)\]\], st\.type/, 'documentaries are a type, next to films and series');
+    assert.match(js, /select\('sg-wide', t\('Popularity'\), \[\['', t\('Popular titles'\)\], \['1', t\('Also lesser-known titles'\)\]\]/, 'popular titles or also the lesser-known ones is a choice');
+    assert.match(js, /suggest: \{ type: st\.type, genre: st\.genre, lang: st\.lang, theme: st\.theme, wide: st\.wide \}/, 'which is kept with the account');
+    assert.match(js, /const SUGG_LATER = 24;/, 'more titles are shown at once');
     assert.match(js, /theme: st\.theme, page: next/, 'and is sent with the question');
     assert.match(js, /\.\.\.\(wide \? \{ wide: '1' \} : \{\}\)/, 'the end of the list has a button for the lesser-known titles, and the question says so');
     assert.match(js, /function widenBlock\(\)/);
-    assert.match(js, /\.\.\.\(st\.theme \? \[\] : \[\['auto', t\('What I watch a lot'\)\]\]\)/, 'with a theme "what I watch a lot" is not offered');
+    assert.match(js, /const fixed = !!st\.theme \|\| st\.type === 'doc';/, 'with a theme or documentaries "what I watch a lot" is not offered');
+    assert.match(js, /\.\.\.\(fixed \? \[\] : \[\['auto', t\('What I watch a lot'\)\]\]\)/);
   });
 
-  await step('themes in Discover: documentaries, true crime, history, true story, nature', async () => {
-    const calls = () => { const c = S.themeCalls || []; S.themeCalls = []; return c.sort(); };
-    calls();
-    const get = async (q) => (await anna.get(`/api/discover?kind=theme&${q}`)).data;
-    await get('theme=documentary');
-    assert.deepEqual(calls(), ['/discover/movie?g=99|k=', '/discover/tv?g=99|k='], 'documentaries are a genre, for films and series');
-    await get('theme=truecrime');
-    assert.deepEqual(calls(), ['/discover/movie?g=|k=33722', '/discover/tv?g=|k=33722'], 'true crime is a keyword');
-    await get('theme=history');
-    assert.deepEqual(calls(), ['/discover/movie?g=36|k=', '/discover/tv?g=|k=7777'], 'history: a genre for films, a keyword (looked up by its name) for series');
-    await get('theme=truestory&type=tv');
-    assert.deepEqual(calls(), ['/discover/tv?g=|k=9672'], 'only series');
-    await get('theme=nature&type=movie');
-    assert.deepEqual(calls(), ['/discover/movie?g=|k=221355|5647'], 'one of these keywords is enough');
-    await get('theme=history&doc=1');
-    assert.deepEqual(calls(), ['/discover/movie?g=36,99|k=', '/discover/tv?g=99|k=7777'], 'only documentaries: the genre documentary as well');
-    await get('theme=documentary&doc=1&type=movie');
-    assert.deepEqual(calls(), [], 'the genre is not given twice: the same question as before, and TMDB answers are kept');
-    await get('theme=bogus&type=x');
-    assert.deepEqual(calls(), [], 'nonsense becomes the standard choice: the same questions as for documentaries');
-    await get('theme=heist');
-    assert.deepEqual(calls(), ['/discover/movie?g=|k=10051', '/discover/tv?g=|k=10051']);
-    await get('theme=music');
-    assert.deepEqual(calls(), ['/discover/movie?g=10402|k='], 'music: a genre for films; the keywords for series are not known here, so nothing for series');
-    await get('theme=mafia&type=tv');
-    assert.deepEqual(calls(), ['/discover/tv?g=|k=10291'], 'a fixed keyword, and a name that is not known does not matter');
-    await get('theme=sports&type=tv');
-    assert.deepEqual(calls(), ['/discover/tv?g=|k=6075|6076']);
-    await get('theme=space');
-    assert.deepEqual(calls(), [], 'every keyword unknown: nothing to ask');
-    const r = await get('theme=documentary');
-    const keys = r.results.map((x) => `${x.type}:${x.tmdb_id}`);
-    assert.equal(new Set(keys).size, keys.length);
-    assert.equal(keys.includes('tv:1399'), false, 'what she already started is left out, as everywhere in Discover');
-    assert.equal(typeof r.more, 'boolean');
+  await step('themes are at "What shall I watch?" only: Discover has no list of themes of its own any more', async () => {
+    const js = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+    const disc = js.slice(js.indexOf('function discoverView()'), js.indexOf('/* --------------------------------- Watchlist: the default lists'));
+    assert.ok(!/\['theme', t\('Themes'\)\]/.test(disc) && !disc.includes('themeDoc') && !disc.includes('Documentaries only'), 'no Themes, Type and Format in Discover');
+    assert.ok(disc.includes("['suggest', t('What shall I watch?')]"), 'the way to themes, genres and documentaries is "What shall I watch?"');
+    assert.equal(js.includes('themeType'), false);
+    const r = (await anna.get('/api/discover?kind=theme&theme=truecrime')).data;
+    assert.ok(Array.isArray(r.results), 'an old link to the themes does not break: it is answered like the standard list');
+    assert.equal((await anna.get('/api/discover?kind=theme&theme=truecrime')).status, 200);
   });
 
   await step('the tour text scrolls inside its card, a round button goes to the top, the suggestion has a cross', async () => {

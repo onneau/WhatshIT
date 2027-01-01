@@ -22,7 +22,7 @@ import { createStreamLinks } from './src/streamlinks.js';
 import { createSettings } from './src/settings.js';
 import { createCalendar, iso } from './src/releases.js';
 import { createSuggest, genreList } from './src/suggest.js';
-import { cleanTheme, createThemes } from './src/themes.js';
+import { createThemes } from './src/themes.js';
 import { createRecap } from './src/recap.js';
 import { createExtras } from './src/extras.js';
 import { createKodi } from './src/kodi.js';
@@ -989,11 +989,6 @@ route('GET', /^\/api\/discover$/, async ({ query, user }) => {
   // Radarr or Sonarr (requested or in), on your watchlist or in a list of your own, nothing you already watched or started, or are not
   // interested in. Searching still shows everything.
   const unhandled = (items) => queries.decorate(user.id, items.filter((x) => !skip(x))).filter((x) => !isProcessed(x.state));
-  // A theme: documentaries, true crime, history, and so on (src/themes.js).
-  if (query.get('kind') === 'theme') {
-    const choice = cleanTheme({ theme: query.get('theme'), type: query.get('type'), doc: query.get('doc') });
-    return fullPage(query.get('page'), (page) => themes.page(choice, page), unhandled);
-  }
   const kind = ['movies', 'tv'].includes(query.get('kind')) ? query.get('kind') : 'trending';
   return fullPage(query.get('page'), async (page) => {
     const { results: items } = await tmdb.discover(kind, page);
@@ -1001,7 +996,7 @@ route('GET', /^\/api\/discover$/, async ({ query, user }) => {
   }, unhandled);
 });
 
-// "What shall I watch?": by genre, theme and language. Left out: what you watched or started, what is on your watchlist or in a list, and what you hid. What the house
+// "What shall I watch?": by type (also documentaries), genre, theme and language. Left out: what you watched or started, what is on your watchlist or in a list, and what you hid. What the house
 // has and you did not watch stays in: that you can watch right away. A language you choose here goes before the ones you hide.
 route('GET', /^\/api\/suggest\/genres$/, async () => ({ genres: genreList() }));
 route('GET', /^\/api\/suggest$/, async ({ query, user }) => {

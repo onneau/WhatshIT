@@ -189,7 +189,7 @@
   function saveFilters() {
     if (!S.userId) return;
     const lists = Object.fromEntries(Object.entries(S.filters).map(([k, { q, ...f }]) => [k, f]));
-    store.set(filterKey(), JSON.stringify({ lists, kind: S.kind, service: S.service, theme: S.theme, themeType: S.themeType, themeDoc: S.themeDoc, seenMode: S.seenMode, cal: S.cal }));
+    store.set(filterKey(), JSON.stringify({ lists, kind: S.kind, service: S.service, seenMode: S.seenMode, cal: S.cal }));
   }
   function loadFilters() {
     let d = null;
@@ -208,14 +208,11 @@
     take(S.cal, d.cal);
     if (typeof d.kind === 'string') S.kind = d.kind;
     if (typeof d.service === 'string') S.service = d.service;
-    if (THEMES.some(([k]) => k === d.theme)) S.theme = d.theme;
-    if (['', 'movie', 'tv'].includes(d.themeType)) S.themeType = d.themeType;
-    if (['', '1'].includes(d.themeDoc)) S.themeDoc = d.themeDoc;
     if (['titles', 'days'].includes(d.seenMode)) S.seenMode = d.seenMode;
   }
 
-  // The themes of Discover (the server knows the same keys, src/themes.js).
-  const THEMES = [['documentary', t('Documentaries')], ['truecrime', t('True crime')], ['history', t('History')], ['truestory', t('Based on a true story')], ['nature', t('Nature')],
+  // The themes of "What shall I watch?" (the server knows the same keys, src/themes.js). The list there is sorted by name.
+  const THEMES = [['truecrime', t('True crime')], ['history', t('History')], ['truestory', t('Based on a true story')], ['nature', t('Nature')],
     ['biography', t('Biographies')], ['worldwar2', t('World War II')], ['space', t('Space')], ['sports', t('Sports')], ['music', t('Music')], ['food', t('Food and cooking')],
     ['travel', t('Travel')], ['politics', t('Politics')], ['heist', t('Heists')], ['mafia', t('Mafia')], ['timetravel', t('Time travel')], ['dystopia', t('Dystopia')],
     ['superhero', t('Superheroes')], ['zombie', t('Zombies')]];
@@ -431,9 +428,6 @@
     q: '',
     kind: 'trending',
     service: '', // New on streaming: the chosen service, empty = all
-    theme: 'documentary', // Themes: the chosen theme, whether films or series (empty = both) and whether only documentaries ('1')
-    themeType: '',
-    themeDoc: '',
     mine: 'watchlist', // the chosen list in Personal
     seenMode: 'titles', // for Watched: 'titles' or 'days' (the timeline per day)
     counts: null, // counts per default list, for the tabs under Personal
@@ -1573,7 +1567,7 @@
   // account, so they are the same on the phone and the TV.
   function suggestView() {
     const root = h('div', { class: 'suggest' });
-    const st = { type: '', genre: 'auto', lang: '', theme: '', ...(S.me?.suggest || {}) };
+    const st = { type: '', genre: 'auto', lang: '', theme: '', wide: false, ...(S.me?.suggest || {}) };
     const chips = h('div', { class: 'suggpick' });
     const why = h('p', { class: 'note' });
     const big = h('div');
@@ -1585,8 +1579,10 @@
     let more = false;
     let seq = 0;
     let shownLater = 0;
-    let wide = false; // "More" at the end: also the lesser-known titles (a lower score, fewer votes). Not kept: the next time it starts strict again.
-    const SUGG_LATER = 12;
+    // Popular titles only (a good score, enough votes), or also the lesser-known ones (a lower score, fewer votes). That is a choice, kept with the
+    // account. "More" at the end of the list does the same for this time only: the next time it starts as chosen.
+    let wide = !!st.wide;
+    const SUGG_LATER = 24;
 
     const LANG_FIRST = ['nl', 'en', 'de', 'fr', 'es', 'it', 'da', 'sv', 'no', 'ko', 'ja'];
     const select = (id, label, options, value, set) => {
@@ -1597,14 +1593,18 @@
     function drawChoices() {
       const langs = [...LANG_FIRST, ...LANGS.filter((c) => !LANG_FIRST.includes(c)).sort((a, b) => langName(a).localeCompare(langName(b)))];
       if (st.lang && !langs.includes(st.lang)) langs.push(st.lang);
+      // A theme or documentaries is the choice already, so "what I watch a lot" is not offered with one (the server leaves it out then as well).
+      // Genre and theme do not overlap (history and music are themes, documentaries a type) and both are sorted by name: choose one of each.
+      const fixed = !!st.theme || st.type === 'doc';
+      const byName = (a, b) => a[1].localeCompare(b[1], i18n.lang);
       fill(chips,
-        select('sg-type', t('Type'), [['', t('Movies and series')], ['movie', t('Movies')], ['tv', t('Series')]], st.type, (v) => { st.type = v; }),
-        // A theme is the choice already, so "what I watch a lot" is not offered with one (the server leaves it out then as well).
-        select('sg-theme', t('Theme'), [['', t('No theme')], ...THEMES], st.theme, (v) => { st.theme = v; drawChoices(); }),
-        select('sg-genre', t('Genre'), [...(st.theme ? [] : [['auto', t('What I watch a lot')]]), ['', t('All genres')], ...genres.filter((g) => st.type !== 'tv' || g.tv || g.key === st.genre).map((g) => [g.key, g.name]).sort((a, b) => a[1].localeCompare(b[1], i18n.lang))], st.theme && st.genre === 'auto' ? '' : st.genre, (v) => { st.genre = v; }),
-        select('sg-lang', t('Language it was made in'), [['', t('Every language')], ...langs.map((c) => [c, langName(c)])], st.lang, (v) => { st.lang = v; }));
+        select('sg-type', t('Type'), [['', t('Movies and series')], ['movie', t('Movies')], ['tv', t('Series')], ['doc', t('Documentaries')]], st.type, (v) => { st.type = v; drawChoices(); }),
+        select('sg-theme', t('Theme'), [['', t('No theme')], ...[...THEMES].sort(byName)], st.theme, (v) => { st.theme = v; drawChoices(); }),
+        select('sg-genre', t('Genre'), [...(fixed ? [] : [['auto', t('What I watch a lot')]]), ['', t('All genres')], ...genres.filter((g) => st.type !== 'tv' || g.tv || g.key === st.genre).map((g) => [g.key, g.name]).sort(byName)], fixed && st.genre === 'auto' ? '' : st.genre, (v) => { st.genre = v; }),
+        select('sg-lang', t('Language it was made in'), [['', t('Every language')], ...langs.map((c) => [c, langName(c)])], st.lang, (v) => { st.lang = v; }),
+        select('sg-wide', t('Popularity'), [['', t('Popular titles')], ['1', t('Also lesser-known titles')]], wide ? '1' : '', (v) => { st.wide = v === '1'; wide = st.wide; }));
     }
-    const save = () => api('/api/me', { suggest: { type: st.type, genre: st.genre, lang: st.lang, theme: st.theme } }, 'PUT').then((me) => { S.me = me; }, () => {});
+    const save = () => api('/api/me', { suggest: { type: st.type, genre: st.genre, lang: st.lang, theme: st.theme, wide: st.wide } }, 'PUT').then((me) => { S.me = me; }, () => {});
 
     async function fetchMore(my) {
       const p = new URLSearchParams({ type: st.type, genre: st.genre, lang: st.lang, theme: st.theme, page: next, ...(wide ? { wide: '1' } : {}) });
@@ -1614,7 +1614,7 @@
       items.push(...r.results.filter((x) => !have.has(`${x.type}:${x.tmdb_id}`)));
       next = r.next;
       more = r.more;
-      why.textContent = st.genre !== 'auto' || st.theme ? '' : r.because.length ? t('Because you often watch {genres}.', { genres: r.because.join(', ') }) : t('You have not watched much here yet, so these are well-liked titles. Choose a genre for something more to your taste.');
+      why.textContent = st.genre !== 'auto' || st.theme || st.type === 'doc' ? '' : r.because.length ? t('Because you often watch {genres}.', { genres: r.because.join(', ') }) : t('You have not watched much here yet, so these are well-liked titles. Choose a genre for something more to your taste.');
       why.hidden = !why.textContent;
       return true;
     }
@@ -1666,9 +1666,11 @@
             wide = true;
             next = 1;
             more = true;
+            drawChoices();
             await show();
           } catch (err) {
-            wide = false;
+            wide = !!st.wide;
+            drawChoices();
             if (my === seq) { b.disabled = false; toast(err.message, 'error'); }
           }
         } }, t('More')));
@@ -1696,7 +1698,7 @@
 
     async function load() {
       seq++;
-      wide = false;
+      wide = !!st.wide;
       items = [];
       at = 0;
       next = 1;
@@ -1742,7 +1744,7 @@
       show();
       return root;
     }
-    const kinds = [['trending', t('Trending this week')], ['movies', t('Popular movies')], ['tv', t('Popular series')], ['new', t('New on streaming')], ['theme', t('Themes')], ['suggest', t('What shall I watch?')]];
+    const kinds = [['trending', t('Trending this week')], ['movies', t('Popular movies')], ['tv', t('Popular series')], ['new', t('New on streaming')], ['suggest', t('What shall I watch?')]];
     if (!kinds.some(([k]) => k === S.kind)) S.kind = 'trending';
     const hint = h('p', { class: 'note' });
     const pick = (key) => (v) => { S[key] = v; saveFilters(); renderView(); };
@@ -1761,11 +1763,6 @@
       onClose: () => { langs?.flush().then(() => renderView()); },
       groups: () => [
         { label: t('Show'), options: kinds, value: S.kind, standard: 'trending', set: pick('kind'), pill: true },
-        ...(S.kind === 'theme' ? [
-          { label: t('Theme'), fold: 8, options: THEMES, value: S.theme, standard: 'documentary', set: pick('theme'), pill: true, keep: true },
-          { label: t('Type'), options: [['', t('Movies and series')], ['movie', t('Movies')], ['tv', t('Series')]], value: S.themeType, standard: '', set: pick('themeType') },
-          ...(S.theme !== 'documentary' ? [{ label: t('Format'), options: [['', t('All')], ['1', t('Documentaries only')]], value: S.themeDoc, standard: '', set: pick('themeDoc') }] : []),
-        ] : []),
         ...(S.kind === 'new' ? [{ label: t('Streaming service'), fold: 13, options: [['', t('Well-known services')], ...(S.services || []).map((x) => [x.key, x.name, serviceLogo(x)])], value: S.service, standard: '', set: pick('service') }] : []),
       ],
     });
@@ -1775,7 +1772,7 @@
       return root;
     }
     root.append(h('button', { class: 'suggbtn', type: 'button', onclick: () => pick('kind')('suggest') }, icon('spark', 20),
-      h('span', {}, h('b', {}, t('What shall I watch?')), h('small', {}, t('A suggestion by genre, theme and language')))));
+      h('span', {}, h('b', {}, t('What shall I watch?')), h('small', {}, t('A suggestion by type, genre, theme and language')))));
     if (S.kind === 'new') {
       root.append(hint);
       if (!S.services) {
@@ -1791,7 +1788,7 @@
     const have = new Set(); // what is popular moves while you look: the same title can come by on the next page
     root.append(pagedGrid(
       async () => {
-        const r = await api(`/api/discover?kind=${S.kind}&page=${cursor}${S.kind === 'new' ? `&service=${encodeURIComponent(S.service)}` : ''}${S.kind === 'theme' ? `&theme=${S.theme}&type=${S.themeType}&doc=${S.themeDoc}` : ''}`);
+        const r = await api(`/api/discover?kind=${S.kind}&page=${cursor}${S.kind === 'new' ? `&service=${encodeURIComponent(S.service)}` : ''}`);
         if (S.kind === 'new' && cursor === 1) {
           hint.textContent = r.exact ? t('First what the services added last, also new seasons. After that the newest titles that they have.')
             : t('The newest titles that these services have, by the date they came out. With a key for Streaming links (Settings, Connections) you see what was really added.');
