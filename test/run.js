@@ -549,10 +549,14 @@ try {
     const m = (await onno.get('/api/title/movie/603')).data;
     assert.equal(m.trailer.key, 'nlTrailer001', 'the trailer in the configured language beats the English one; clips, Vimeo and strange keys do not count');
     assert.equal(m.trailer.url, 'https://www.youtube.com/watch?v=nlTrailer001');
-    assert.equal(S.videoLang, 'nl,en,null', 'TMDB gets the languages in which we want videos');
+    assert.match(S.videoLang, /^nl,en,null,.*\bda\b.*\bko\b/, 'TMDB gets the languages in which we want videos, also those of titles from elsewhere');
     const tv = (await onno.get('/api/title/tv/1399')).data;
     assert.equal(tv.trailer.type, 'Teaser', 'without a trailer it falls back on a teaser');
-    assert.equal((await onno.get('/api/title/movie/155')).data.trailer, null);
+    assert.equal((await onno.get('/api/title/movie/155')).data.trailer, null, 'a dubbed trailer does not count');
+    assert.equal((await onno.get('/api/title/movie/4242')).data.trailer.key, 'koTrailer001', 'a trailer in the language of the title itself does');
+    const js = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+    assert.match(js, /\n {6}\{ label: 'Trailer', icon: 'play'/, 'the trailer is always offered');
+    assert.match(js, /isOut && \{ label: 'Recap'/, 'and a recap for everything that is out');
   });
 
   await step('description: English fallback with a label, and the episode gets its own description', async () => {

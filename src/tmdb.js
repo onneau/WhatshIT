@@ -57,10 +57,14 @@ function pickCast(d, limit = 12) {
     .map((c) => ({ id: c.id, name: c.name, character: c.character || '', photo: c.profile_path || null }));
 }
 
-// The best YouTube video for a title: preferably a trailer, in the language of the titles or in English, then a teaser.
+// Languages in which a trailer may be: besides our own and English the one that the title was made in. TMDB only gives the languages that you
+// ask for, and we do not know that one beforehand, so we ask for the common ones and leave out the dubbed versions ourselves.
+const VIDEO_LANGS = ['de', 'fr', 'es', 'it', 'pt', 'da', 'sv', 'no', 'fi', 'is', 'pl', 'cs', 'hu', 'tr', 'ru', 'uk', 'el', 'he', 'ar', 'hi', 'ta', 'te', 'ja', 'ko', 'zh', 'cn', 'th', 'id']; // i18n-ignore
+
+// The best YouTube video for a title: preferably a trailer, in the language of the titles, in English or in its own language, then a teaser.
 function pickTrailer(d, lang = 'nl') {
   const list = (d.videos?.results || []).filter(
-    (v) => v.site === 'YouTube' && /^[\w-]{6,20}$/.test(v.key || '') && (v.type === 'Trailer' || v.type === 'Teaser'),
+    (v) => [lang, 'en', d.original_language, null, undefined, ''].includes(v.iso_639_1) && v.site === 'YouTube' && /^[\w-]{6,20}$/.test(v.key || '') && (v.type === 'Trailer' || v.type === 'Teaser'),
   );
   const rank = (v) => (v.type === 'Trailer' ? 0 : 10) + (v.iso_639_1 === lang ? 0 : v.iso_639_1 === 'en' ? 1 : 2) + (v.official ? 0 : 0.5);
   list.sort((a, b) => rank(a) - rank(b) || String(b.published_at || '').localeCompare(String(a.published_at || '')));
@@ -219,7 +223,7 @@ export function createTmdb({ cfg, db }) {
   async function details(type, id) {
     const append = type === 'movie' ? 'external_ids,watch/providers,release_dates,videos,credits' : 'external_ids,watch/providers,videos,credits';
     // Without include_video_language TMDB only gives videos in the language of the titles.
-    const params = { append_to_response: append, include_video_language: `${lang2()},en,null` }; // i18n-ignore: taalcodes
+    const params = { append_to_response: append, include_video_language: [...new Set([lang2(), 'en', 'null', ...VIDEO_LANGS])].join(',') }; // i18n-ignore: taalcodes
     const d = await api(`/${type}/${id}`, params, 12 * H);
     const out = normalizeDetails({ ...d, id: d.id ?? id }, type, lang2());
     // No description in Dutch? Then the English one, with a label, instead of nothing.

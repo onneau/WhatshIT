@@ -7245,8 +7245,11 @@
       h('p', { class: 'note' }, h('a', { href: '#lists' }, t('View all your lists'))));
   }
 
-  async function openRecap() {
-    if (T.panel?.kind === 'recap') return togglePanel('recap');
+  // For what TMDB does not have: a search on YouTube. Trailers and recaps of an English title are found best under its own name.
+  const tubeSearch = (d, what) => `https://www.youtube.com/results?search_query=${encodeURIComponent([d.lang === 'en' && d.original_title ? d.original_title : d.title, d.type === 'movie' ? d.year : null, what].filter(Boolean).join(' '))}`;
+
+  async function openRecap(d) {
+    if (T.panel?.kind === 'recap' || d.type !== 'tv' || !(d.state?.watched_count > 0)) return togglePanel('recap'); // nothing to summarise: only the search
     const token = T.token;
     T.src = null;
     aboutToOpenPanel();
@@ -7271,7 +7274,12 @@
     const close = h('button', { class: 'btn small', type: 'button', onclick: () => { T.panel = null; renderDrawer(); } }, t('Close'));
     if (p.kind === 'trailer') {
       const tr = d.trailer;
-      if (!tr) return null;
+      if (!tr) {
+        return h('div', { class: 'wpanel p-trailer' },
+          h('div', { class: 'whead' }, h('h3', {}, 'Trailer'), close),
+          h('p', { class: 'note' }, t('TMDB has no trailer for this title. There may be one on YouTube.')),
+          h('div', { class: 'kbtns' }, sourceLink(t('Search for a trailer on YouTube'), tubeSearch(d, 'trailer'), 'btn primary')));
+      }
       const label = d.year ? t('{title} ({year}), trailer', { title: d.title, year: d.year }) : t('{title}, trailer', { title: d.title });
       return h('div', { class: 'wpanel p-trailer' },
         h('div', { class: 'whead' },
@@ -7288,9 +7296,11 @@
     if (p.loading) return h('div', { class: 'wpanel p-recap', 'aria-busy': 'true' }, h('h3', {}, 'Recap'), h('p', { class: 'note' }, t('Fetching recap…')));
     if (p.error) return h('div', { class: 'wpanel p-recap' }, h('h3', {}, 'Recap'), h('p', { class: 'note warn' }, p.error), close);
     const r = p.data;
-    if (!r.up_to) {
+    if (!r?.up_to) {
       return h('div', { class: 'wpanel p-recap' }, h('div', { class: 'whead' }, h('h3', {}, 'Recap'), close),
-        h('p', { class: 'note' }, t("You haven't watched an episode yet, so there is nothing to summarise.")));
+        h('p', { class: 'note' }, d.type === 'tv' ? t("You haven't watched an episode yet, so there is nothing to summarise.") : t('For a movie there is no written recap, but there may be a video.')),
+        h('p', { class: 'note warn' }, t('Watch out for spoilers: a recap video tells how it ends.')),
+        h('div', { class: 'kbtns' }, sourceLink(t('Search for a recap video on YouTube'), tubeSearch(d, 'recap'), 'btn primary')));
     }
     return h('div', { class: 'wpanel p-recap' },
       h('div', { class: 'whead' },
@@ -7443,11 +7453,14 @@
       }, icon('bookmark', 21), h('span', {}, t('Watchlist'))),
     ];
 
-    // What you do less often is behind More: the trailer, a recap (only for a series of which you watched something), requesting, and so on.
+    // What you do less often is behind More: the trailer, a recap, requesting, and so on. Trailer and recap are always there: if we have none
+    // ourselves they search on YouTube. Only what still has to come out has no recap.
+    const started = isTv && st.watched_count > 0;
+    const isOut = isTv ? started || d.total_episodes > 0 : !d.release_date || d.release_date <= new Date().toISOString().slice(0, 10);
     const rest = [
       isTv && d.seasons?.length > 0 && { label: t('Episodes'), icon: 'list', note: tn(d.seasons.length, '{n} season', '{n} seasons'), run: () => goToEpisodes(d) },
-      d.trailer && { label: 'Trailer', icon: 'play', run: () => togglePanel('trailer') },
-      isTv && st.watched_count > 0 && { label: 'Recap', icon: 'rewind', note: t('What happened in the episodes you watched'), run: openRecap },
+      { label: 'Trailer', icon: 'play', note: d.trailer ? null : t('Search on YouTube'), run: () => togglePanel('trailer') },
+      isOut && { label: 'Recap', icon: 'rewind', note: started ? t('What happened in the episodes you watched') : t('Search on YouTube, with spoilers'), run: () => openRecap(d) },
       arrOn && !st.arr && { label: t('Request in {name}', { name: arrName }), icon: 'plus', disabled: T.busy, run: () => act(() => api('/api/add', { type: d.type, tmdb_id: d.tmdb_id })) },
       rs && { label: t('Clear resume point'), icon: 'rewind', note: resumeHint, disabled: T.busy, run: () => clearResume(d) },
       d.shared_lists?.length > 0 && { label: t('Watched together'), icon: 'eye', run: () => togglePanel('together') },

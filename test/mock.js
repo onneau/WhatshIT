@@ -68,10 +68,10 @@ const MOVIES = {
       { iso_3166_1: 'DE', release_dates: [{ type: 4, release_date: stamp(1) }] },
     ],
   },
-  155: { title: 'The Dark Knight', date: '2008-07-16', runtime: 152, imdb: 'tt0468569', noNl: true },
+  155: { title: 'The Dark Knight', date: '2008-07-16', runtime: 152, imdb: 'tt0468569', noNl: true, videos: [{ site: 'YouTube', key: 'esTrailer001', type: 'Trailer', iso_639_1: 'es', official: true, name: 'T' }] },
   // A film without any service of its own; the series with the same name (TV 5151) does have services.
   5150: { title: 'Wild Delta', date: '2013-09-26', runtime: 97, imdb: 'tt0005150' },
-  4242: { title: 'New Movie', date: '2025-05-05', runtime: 95, imdb: 'tt0004242' },
+  4242: { title: 'New Movie', date: '2025-05-05', runtime: 95, imdb: 'tt0004242', lang: 'ko', videos: [{ site: 'YouTube', key: 'esTrailer002', type: 'Trailer', iso_639_1: 'es', official: true, name: 'T' }, { site: 'YouTube', key: 'koTrailer001', type: 'Trailer', iso_639_1: 'ko', official: true, name: 'T' }] },
   9999: { title: 'Kapotte Film', date: '2001-01-01', runtime: 90, imdb: 'tt0000001' },
   7777: {
     title: 'Toekomstfilm', date: day(20), runtime: 100, imdb: 'tt0007777',
@@ -387,7 +387,7 @@ export async function startMocks() {
     if ((m = p.match(/^\/movie\/(\d+)$/)) && MOVIES[m[1]]) {
       const x = MOVIES[m[1]];
       const out = {
-        id: Number(m[1]), title: x.title, original_title: x.title, release_date: x.date, runtime: x.runtime,
+        id: Number(m[1]), title: x.title, original_title: x.title, release_date: x.date, original_language: x.lang || 'en', runtime: x.runtime,
         belongs_to_collection: ['603', ...(state.sameCollection || [])].includes(m[1]) ? { id: 2344, name: 'The Matrix Collection', poster_path: '/c1.jpg' } : null,
         overview: x.noNl && !en ? '' : `${en ? 'About' : 'Over'} ${x.title}`, poster_path: `/p${m[1]}.jpg`, backdrop_path: `/b${m[1]}.jpg`, vote_average: 8.04,
         genres: [{ id: 1, name: 'Sci-Fi' }], tagline: 'Slogan', status: 'Released',
