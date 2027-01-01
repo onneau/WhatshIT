@@ -357,7 +357,7 @@ Open the address of your WhatshIT in Safari (or another browser). Everything Wha
 - **Plex and Jellyfin.** **Plex Web** and **Jellyfin Web** open the page of the title in the browser.
 - **Streaming services.** You see per country which services have the title. With a key for **Streaming links** they are links to the page of the title at the service, and services that TMDB misses (such as NPO Start) are added.
 - **Kodi.** **Watch on TV** works too (choose the TV under **Watch on**), because the server sends the command to Kodi.
-- **IPTV.** Safari only plays formats that Apple knows, and MKV is not one of them. That is why the iPhone has the button **Open in VLC**: it hands the address of the stream (with the signature that every stream address has) to that app, which you install yourself from the App Store. Or choose **Watch on TV**. In a browser on a computer **Open stream here** opens the stream in the browser.
+- **IPTV.** Safari only plays formats that Apple knows, and MKV is not one of them. That is why the iPhone has the button **Open in VLC**: it hands the address of the stream (with the signature that every stream address has) to that app, which you install yourself from the App Store. When you close the stream in VLC you go straight back to WhatshIT (not to the main menu of VLC), where the question **Finished watching?** follows. Or choose **Watch on TV**. In a browser on a computer **Open stream here** opens the stream in the browser.
 
 Only in the Android app: opening the app of Plex, Jellyfin or a streaming service directly, choosing a player on the device, the wifi-only switch, updating itself, the quit button and the controls for Android TV.
 
@@ -594,7 +594,7 @@ In **Discover** tap **What shall I watch?** Choose movies, series or both, a the
 
 - With **What I watch a lot** WhatshIT takes the three genres you watched most. If you choose a theme, it is not offered: the theme is your choice, and a genre that you choose with it counts as well (for example *Documentaries* with *Comedy*).
 - The cross at the top right of the big title closes the suggestion and takes you back to Discover; on the TV the button **Close** is among the other buttons. More titles are shown below the big one, and **Load more** adds twelve.
-- When everything that fits your choice has been shown, it says so, with the button **More: also lesser-known titles**. That searches further with less strict demands on score and number of votes. It helps most with a small language or a theme such as Music, where TMDB has only a few well-known titles.
+- When everything that fits your choice has been shown, it says so, with the button **More**. That searches further with less strict demands on score and number of votes, so also for lesser-known titles. It helps most with a small language or a theme such as Music, where TMDB has only a few well-known titles.
 - What you watched or started, what is on your watchlist or in a list and what you hid is not in it. What the house has and you did not watch yet is: that you can watch right away.
 - The titles come from TMDB and have enough votes and a good score. TMDB has some genres, such as horror and thriller, only for movies.
 

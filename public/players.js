@@ -9,11 +9,18 @@
     if (/iPhone|iPad|iPod/.test(String(n.userAgent || ''))) return true;
     return n.platform === 'MacIntel' && Number(n.maxTouchPoints) > 1;
   }
-  // [{ name, href }] for a stream address (an absolute address).
-  function links(address) {
+  // [{ name, href }] for a stream address (an absolute address). back = the address of the page that we want to return to: VLC goes there
+  // straight away when the player is closed (x-success; x-error for a stream that does not play), instead of staying in its own main menu.
+  // Only an http(s) address is taken; without it the link is as before.
+  function links(address, back) {
     const url = encodeURIComponent(String(address));
+    let again = '';
+    try {
+      const b = new URL(String(back));
+      if (b.protocol === 'http:' || b.protocol === 'https:') again = `&x-success=${encodeURIComponent(b.href)}&x-error=${encodeURIComponent(b.href)}`;
+    } catch { /* no address to return to */ }
     return [
-      { name: 'VLC', href: `vlc-x-callback://x-callback-url/stream?url=${url}` },
+      { name: 'VLC', href: `vlc-x-callback://x-callback-url/stream?url=${url}${again}` },
     ];
   }
   // Android in a browser: Chrome starts an app from an "intent" address. VLC takes a stream that is given to it like this, and starts at the

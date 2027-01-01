@@ -1354,7 +1354,7 @@ html.tv .suggcard .suggclose { display: inline-flex; }
 /* the tour of the menus: the page stays visible, the button it is about is lit */
 .tourwrap { position: fixed; inset: 0; z-index: 90; pointer-events: auto; }
 .tour {
-  position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); width: min(460px, calc(100vw - 24px)); padding: 16px;
+  position: absolute; left: 0; right: 0; margin: 0 auto; bottom: 22px; width: min(460px, calc(100vw - 24px)); padding: 16px;
   background: var(--panel); border: 1px solid var(--coral); border-radius: 18px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
 }
 .tour .qt { font-size: 19px; }
@@ -1363,7 +1363,7 @@ html.tv .suggcard .suggclose { display: inline-flex; }
 .tourmark { outline: 3px solid var(--coral) !important; outline-offset: -2px; border-radius: 12px; }
 .xbtn.tourmark { border-radius: 50%; outline-offset: 2px; }
 /* the text scrolls inside the card and the buttons stay in view, also on a small screen or a TV */
-.tour { --tour-reserve: 200px; display: flex; flex-direction: column; max-height: calc(100dvh - var(--tour-reserve)); overflow: hidden; }
+.tour { --tour-reserve: 200px; display: flex; flex-direction: column; max-height: calc(100vh - var(--tour-reserve)); max-height: calc(100dvh - var(--tour-reserve)); overflow: hidden; }
 .tourbody { min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
 .tourbody:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; border-radius: 8px; }
 .tour.scrolls .tourbody { -webkit-mask-image: linear-gradient(#000 calc(100% - 30px), transparent); mask-image: linear-gradient(#000 calc(100% - 30px), transparent); }
@@ -1386,7 +1386,7 @@ html.tv .suggcard .suggclose { display: inline-flex; }
 .tourbadge { flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--panel-2); border: 1px solid var(--line); color: var(--text); }
 .tour .tourfoot { margin-top: 10px; color: var(--muted); font-size: 14px; }
 .appnote[hidden] { display: none; }
-@media (max-width: 719px) { .tour { bottom: calc(var(--nav-h, 0px) + 14px); max-height: calc(100dvh - var(--nav-h, 0px) - var(--tour-reserve)); } }
+@media (max-width: 719px) { .tour { bottom: calc(var(--nav-h, 0px) + 14px); max-height: calc(100vh - var(--nav-h, 0px) - var(--tour-reserve)); max-height: calc(100dvh - var(--nav-h, 0px) - var(--tour-reserve)); } }
 
 /* a new account that is still busy with "Get started" */
 html.insetup :is(.tabs, .subbar, #searchbtn, #searchform) { display: none !important; }

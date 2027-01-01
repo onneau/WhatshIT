@@ -237,9 +237,12 @@
   setCols(Number(store.get(`${i18n.slug}.cols`)));
 
   // body === undefined and no method: GET. With body: POST. For PUT and DELETE you pass method.
-  async function api(path, body, method) {
+  // keepalive: for a request that has to get through even if the page goes out of sight right after it (an iPhone puts Safari aside as soon
+  // as a player opens).
+  async function api(path, body, method, { keepalive = false } = {}) {
     const headers = {};
     const init = { headers };
+    if (keepalive) init.keepalive = true;
     if (body !== undefined || method) {
       init.method = method || 'POST';
       if (body !== undefined) {
@@ -1668,7 +1671,7 @@
             wide = false;
             if (my === seq) { b.disabled = false; toast(err.message, 'error'); }
           }
-        } }, t('More: also lesser-known titles')));
+        } }, t('More')));
     }
     // The cards below the big one: twelve at a time, and "Load more" for the next twelve.
     function drawRest() {
@@ -6543,8 +6546,11 @@
       // (A Kodi on a TV is often off: that is nothing to report here, when you are not playing there.)
       return sourceRow(name, where ? t('This Kodi plays on {name}. Choose that above to play it there.', { name: where.name }) : k.error || null, app);
     }
-    // Kodi is not running (on the TV it quits after Stop). Then the server can start it on the TV and play afterwards.
-    if (k.error && !(k.unreachable && (here || g.tv))) return sourceRow(name, k.error);
+    // Kodi did not answer when we looked (on a TV it quits after Stop, or it is just slow): that does not mean it cannot play. The button is
+    // there anyway (the server starts Kodi on a TV that is paired, and otherwise tries and says what went wrong), like the one for IPTV.
+    // Any other error (for example a refused password) is only a message.
+    if (k.error && !k.unreachable) return sourceRow(name, k.error);
+    const canStart = here || !!g.tv; // the server can start Kodi on this TV
     if (!k.error && !k.exact) return sourceRow(name, multi ? t('This episode is not in {name}.', { name }) : t('This episode is not in Kodi.'));
     const hint = k.resumes
       ? null
@@ -6556,7 +6562,7 @@
       h('span', {}, t('Watch on TV')),
       // (With several Kodi's on one TV the name tells them apart; a Kodi that is off is started first.)
       multi && g.kodis.length > 1 ? h('small', {}, name) : null,
-      k.error ? h('small', {}, t('starts Kodi first')) : null,
+      k.error && canStart ? h('small', {}, t('starts Kodi first')) : null,
       !k.error && k.resumes && k.position_ms > 0 ? h('small', {}, t('resume at {v1}', { v1: hms(k.position_ms) })) : null);
     play.addEventListener('click', async () => {
       play.disabled = true;
@@ -6573,7 +6579,7 @@
         play.disabled = false;
       }
     });
-    return sourceRow(name, k.error ? t('Kodi is not running. {app} starts it for you.') : hint, play, app);
+    return sourceRow(name, k.error ? (canStart ? t('Kodi is not running. {app} starts it for you.') : t('{name} does not answer right now. Press the button to try anyway.', { name })) : hint, play, app);
   }
 
   // IPTV: the title is at your provider. Playing goes through the app, so that your provider's login stays on the server.
@@ -6623,7 +6629,7 @@
       const absolute = new URL(it.stream, location.origin).href;
       const watchBody = { type: x.type, tmdb_id: x.tmdb_id, ...o.body(it), ...(x.type === 'tv' && x.target ? { season: x.target.season, episode: x.target.episode } : {}) };
       // Playing it ourselves (in a player on this device): note that it is about to start, so that afterwards we can ask whether it was finished.
-      const noteWatch = () => { api(o.watch, watchBody).then((r) => { playedHere(r.id); iptvWatchCheck(); }).catch(() => {}); };
+      const noteWatch = () => { api(o.watch, watchBody, undefined, { keepalive: true }).then((r) => { playedHere(r.id); iptvWatchCheck(); }).catch(() => {}); };
       // With a limited number of connections: first ask for one, and only then open the player.
       const askThen = async (open) => {
         try {
@@ -6693,9 +6699,15 @@
       }
       // An iPhone or iPad cannot play every format in the browser (no MKV): there VLC takes over.
       if (!APP && window.Players?.isIos()) {
-        const links = window.Players.links(absolute).map((p) => {
+        // After closing VLC you are back on this page (VLC opens the address), not in the main menu of VLC. The address is taken again at the
+        // moment of the tap: the page may have moved on since it was drawn.
+        const links = window.Players.links(absolute, location.href).map((p) => {
           const logo = playerLogo(p.name);
-          return h('a', { class: `svc svcbtn has${bare(logo)}`, href: p.href, onclick: linkClick, title: t('Opens the stream in {name}. You need that app on your iPhone or iPad.', { name: p.name }) }, logo, h('span', {}, t('Open in {name}', { name: p.name })));
+          const click = (e) => {
+            e.currentTarget.href = window.Players.links(absolute, location.href)[0].href;
+            linkClick(e);
+          };
+          return h('a', { class: `svc svcbtn has${bare(logo)}`, href: p.href, onclick: click, title: t('Opens the stream in {name}. You need that app on your iPhone or iPad.', { name: p.name }) }, logo, h('span', {}, t('Open in {name}', { name: p.name })));
         });
         here[o.vlcFirst ? 'unshift' : 'push'](...links);
       }
@@ -7959,6 +7971,8 @@
     if (document.visibilityState === 'visible') cameBack();
     else IW.hidden = AWAY.hiddenAt = Date.now();
   });
+  // Safari (iPhone) may bring the page back from its memory without saying that it was out of sight: then the questions are asked now too.
+  window.addEventListener('pageshow', (e) => { if (e.persisted) cameBack(); });
   // Not every TV tells the page that it was out of sight. The Android app says so itself each time it comes to the front (it sends
   // "notifychange"), so the questions do not have to wait for the next start of the app.
   if (APP) window.addEventListener('notifychange', () => cameBack());

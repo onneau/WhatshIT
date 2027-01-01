@@ -954,6 +954,11 @@ try {
     assert.match(js, /t\('Watch on'\)/, 'and the choice says what it is for');
     assert.ok(!/t\('Play in Kodi'\)|t\('Play on \{name\}'|t\('Start Kodi and play'\)|t\('Kodi on the TV'\), kodis/.test(js), 'on a TV it is always "Watch on TV", never "Play in Kodi"');
     assert.ok((js.match(/t\('Watch on TV'\)/g) || []).length >= 3, 'the buttons for the TV (Plex, Jellyfin, Kodi, IPTV) say the same');
+    assert.match(js, /if \(k\.error && !k\.unreachable\) return sourceRow\(name, k\.error\);/, 'a Kodi that does not answer still gets its button (like IPTV); only a real error (refused password) is just a message');
+    assert.ok(!/t\('Kodi is not running\. \{app\} starts it for you\.'\) : hint/.test(js) || /canStart/.test(js), 'the note says "starts it for you" only where the server can start Kodi (a paired TV)');
+    assert.match(js, /api\(o\.watch, watchBody, undefined, \{ keepalive: true \}\)/, 'the note that a stream is about to start reaches the server even if Safari goes to the background at once');
+    assert.match(js, /addEventListener\('pageshow', \(e\) => \{ if \(e\.persisted\) cameBack\(\); \}\)/, 'and Safari bringing the page back from its memory also asks the questions');
+    assert.ok(/max-height: calc\(100vh - var\(--tour-reserve\)\);\s*max-height: calc\(100dvh/.test(css), 'the card of the tour has a fallback for a browser without dvh');
     assert.ok(/\.wrow \{[^}]*display: grid/.test(css), 'the name of a source stands above its buttons, like a country of streaming services');
   });
 
@@ -1410,13 +1415,22 @@ try {
 
     // VLC: the link carries the whole address of the stream, encoded, and nothing else (Infuse is not offered).
     const win = {};
-    vm.runInNewContext(fs.readFileSync(path.join(root, 'public/players.js'), 'utf8'), { window: win });
+    vm.runInNewContext(fs.readFileSync(path.join(root, 'public/players.js'), 'utf8'), { window: win, URL });
     const stream = 'https://app.example/iptv/0/movie/501.mkv?e=1800000000&t=abc_DEF-123';
     const enc = encodeURIComponent(stream);
     assert.deepEqual(JSON.parse(JSON.stringify(win.Players.links(stream))), [
       { name: 'VLC', href: `vlc-x-callback://x-callback-url/stream?url=${enc}` },
     ]);
     assert.equal(decodeURIComponent(win.Players.links(stream)[0].href.split('url=')[1]), stream, 'the address survives the encoding');
+    // Back to WhatshIT when VLC is closed: x-success and x-error carry the address of the page (only http or https).
+    const back = 'https://app.example/#title/movie/501?x=1&y=2';
+    const withBack = new URL(win.Players.links(stream, back)[0].href.replace('vlc-x-callback://', 'https://'));
+    assert.equal(withBack.searchParams.get('url'), stream, 'the stream address is still whole');
+    assert.equal(withBack.searchParams.get('x-success'), back, 'VLC returns to the page');
+    assert.equal(withBack.searchParams.get('x-error'), back, 'also when the stream does not play');
+    assert.equal(win.Players.links(stream, 'javascript:alert(1)')[0].href, `vlc-x-callback://x-callback-url/stream?url=${enc}`, 'no other kind of address is taken');
+    assert.equal(win.Players.links(stream, undefined)[0].href, `vlc-x-callback://x-callback-url/stream?url=${enc}`, 'without an address it is as before');
+    assert.match(fs.readFileSync(path.join(root, 'public/app.js'), 'utf8'), /window\.Players\.links\(absolute, location\.href\)\[0\]\.href/, 'the address to return to is taken again when tapped');
     const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
     const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15';
     assert.equal(win.Players.isIos({ userAgent: IPHONE, platform: 'iPhone', maxTouchPoints: 5 }), true, 'iPhone');
