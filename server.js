@@ -257,9 +257,23 @@ const RAW = Symbol('raw'); // the route wrote the response itself (a file, for e
 
 route('GET', /^\/health$/, async () => ({ ok: true }), { access: 'public' });
 
+// Which paired TV each Kodi runs on (the one with the address of that Kodi; see tvs.forKodi), so that the Watch panel can offer "this TV"
+// as one choice for both. It asks the name service now and then, so the answer is kept for a moment and is forgotten when a TV changes.
+let kodiTvs = { at: 0, map: {} };
+async function kodiTvMap() {
+  if (Date.now() - kodiTvs.at < 30000) return kodiTvs.map;
+  const only = kodiIds().length === 1;
+  const map = {};
+  for (const id of kodiIds()) map[id] = (await tvs.forKodi(kodiHost(id), only).catch(() => null))?.id ?? null;
+  kodiTvs = { at: Date.now(), map };
+  return map;
+}
+const tvChanged = (out) => { kodiTvs.at = 0; return out; };
+
 route('GET', /^\/api\/config$/, async ({ user }) => ({
   ...enabled,
-  kodis: kodiList(), // the Kodi's that are set up, with their names ({ id, name })
+  // the Kodi's that are set up, with their names and the paired TV they run on ({ id, name, tv })
+  kodis: await kodiTvMap().then((map) => kodiList().map((k) => ({ ...k, tv: map[k.id] == null ? null : Number(map[k.id]) }))),
   jellyfins: jellyfinList(), // the Jellyfin servers that are set up, with their names ({ id, name })
   images: cfg.tmdb.images,
   language: cfg.tmdb.language,
@@ -1156,6 +1170,7 @@ route('POST', /^\/api\/kodi\/play$/, async ({ body, user }) => {
 
 // Waits until Kodi answers (at most maxMs) and then until its screen is up and has been quiet for a few seconds, and says in the log how that
 // went. A Kodi that has only just started answers before it is ready, and then playing can freeze it (see settle in src/kodi.js).
+const KODI_START_WAIT_MS = Number(process.env.KODI_START_WAIT_MS) || 90000; // how long a start of Kodi on the TV may take; only for testing
 const KODI_SETTLE_MS = process.env.KODI_SETTLE_MS === undefined ? 5000 : Number(process.env.KODI_SETTLE_MS) || 0; // only for testing
 async function kodiWait(id, maxMs = 45000) {
   const t0 = Date.now();
@@ -1191,13 +1206,10 @@ async function kodiStart(body) {
   } catch (e) {
     throw httpError(e.status || 502, t('Kodi is not running, and starting it on the TV failed: {message}', { message: e.message }));
   }
-  // A TV that was off first has to start up itself: that takes longer than Kodi alone.
-  const up2 = await kodiWait(id, 90000);
-  // Kodi has started, but it may not be in front (the TV can have come back to its home screen). Asking for it once more brings it forward, so that
-  // the picture has a screen to go to; when it is in front already that changes nothing.
-  if (up2) {
-    await tvs.startKodi(kodiHost(id), only).catch(() => null);
-    await new Promise((r) => { setTimeout(r, Math.min(2000, KODI_SETTLE_MS)).unref(); }); // the picture gets a moment to settle in front
+  // A TV that was off first has to start up itself: that takes longer than Kodi alone. (The TV has said in the log whether Kodi is in front.
+  // We do not ask for Kodi a second time: by the route of the Play Store that could put the store in front of Kodi.)
+  if (!await kodiWait(id, KODI_START_WAIT_MS)) {
+    throw httpError(504, t('Kodi did not start on the TV within {seconds} seconds. Open Kodi on the TV yourself and try again.', { seconds: Math.round(KODI_START_WAIT_MS / 1000) }));
   }
 }
 // What happens when playing through Kodi, without saying what or for whom.
@@ -1322,10 +1334,10 @@ route('DELETE', /^\/api\/title-links\/(\d+)$/, async ({ params, user }) => {
 /* ---- open on the TV (src/tvs.js) ---- */
 
 route('GET', /^\/api\/tvs$/, async () => ({ tvs: tvs.listAdmin() }), { access: 'admin' });
-route('POST', /^\/api\/tvs\/pair$/, async ({ body }) => tvs.pair(body), { access: 'admin' });
-route('POST', /^\/api\/tvs\/pair\/([0-9a-f]{24})$/, async ({ params, body }) => tvs.finish(params[0], body.code), { access: 'admin' });
-route('PUT', /^\/api\/tvs\/(\d+)$/, async ({ params, body }) => tvs.rename(params[0], body), { access: 'admin' });
-route('DELETE', /^\/api\/tvs\/(\d+)$/, async ({ params }) => tvs.remove(params[0]), { access: 'admin' });
+route('POST', /^\/api\/tvs\/pair$/, async ({ body }) => tvChanged(await tvs.pair(body)), { access: 'admin' });
+route('POST', /^\/api\/tvs\/pair\/([0-9a-f]{24})$/, async ({ params, body }) => tvChanged(await tvs.finish(params[0], body.code)), { access: 'admin' });
+route('PUT', /^\/api\/tvs\/(\d+)$/, async ({ params, body }) => tvChanged(await tvs.rename(params[0], body)), { access: 'admin' });
+route('DELETE', /^\/api\/tvs\/(\d+)$/, async ({ params }) => tvChanged(await tvs.remove(params[0])), { access: 'admin' });
 route('POST', /^\/api\/tvs\/(\d+)\/open$/, async ({ params, body, user }) => {
   if (!users.pub(user).can_tv) throw httpError(403, t('You may not open titles on the TV. Ask the admin.'));
   const { type, id } = ref(body.type, body.tmdb_id);

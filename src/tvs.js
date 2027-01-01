@@ -141,10 +141,18 @@ export function createTvs({ db, sources, log, brand, ports = PORTS, allowAny = f
 
   // Starts Kodi on that TV (and wakes the TV if it is off). Whether Kodi then answers is for the caller to wait for. Says in the log whether
   // the TV confirmed that Kodi is in front.
+  // Two ways: (1) the app of this server on the TV opens (<slug>://kodi) and starts Kodi itself, and (2) market://launch, which asks the Play
+  // Store to start Kodi. Since a Play Store update (August 2026) the second one often only shows the page of the app in the store, so the
+  // app comes first when we know that it runs on that TV (a device that came from that address), and second otherwise.
+  const KODI = ['org.xbmc.kodi'];
+  const STORE = 'com.android.vending';
   async function startKodi(kodiHost, onlyKodi) {
     const tv = await forKodi(kodiHost, onlyKodi);
     if (!tv) return null;
-    const links = [{ uri: 'market://launch?id=org.xbmc.kodi', apps: ['org.xbmc.kodi'] }];
+    const viaApp = { uri: `${brand.slug}://kodi`, apps: KODI, waitMs: waitMs * 2 }; // the app opens first and then starts Kodi: that takes longer
+    const viaStore = { uri: 'market://launch?id=org.xbmc.kodi', apps: KODI };
+    const known = !!db.prepare('SELECT 1 FROM tv_devices WHERE last_ip = ? AND is_tv = 1').get(tv.host);
+    const links = known ? [viaApp, viaStore] : [viaStore, viaApp];
     let r;
     try {
       r = await openOnTv({ host: tv.host, port: ports.remote, ...identity(), links, waitMs });
@@ -152,8 +160,10 @@ export function createTvs({ db, sources, log, brand, ports = PORTS, allowAny = f
       log.add('warn', 'kodi', t('Starting Kodi on the TV failed: {message}', { message: e.message }));
       throw e;
     }
-    if (r.link >= 0) log.add('info', 'kodi', t('The TV says that Kodi is open'));
-    else log.add('warn', 'kodi', r.app ? t('The TV did not open Kodi (it shows another app): is Kodi installed on the TV?') : t('The TV did not say whether Kodi opened; waiting for Kodi to answer'));
+    if (r.link >= 0) log.add('info', 'kodi', r.link === (known ? 0 : 1) ? t('The TV says that Kodi is open (started by the app)') : t('The TV says that Kodi is open'));
+    else if (r.app === STORE) log.add('warn', 'kodi', t('The TV opened the Play Store instead of Kodi. Since a Play Store update apps cannot be started that way: update the {app} app on the TV, that one can start Kodi itself.', { app: brand.name }));
+    else if (r.app) log.add('warn', 'kodi', t('The TV did not open Kodi (it shows {package}): is Kodi installed on the TV?', { package: r.app }));
+    else log.add('warn', 'kodi', t('The TV did not say whether Kodi opened; waiting for Kodi to answer'));
     return tv.name;
   }
 

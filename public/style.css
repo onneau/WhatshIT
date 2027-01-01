@@ -527,18 +527,12 @@ select.who { padding: 0 10px; line-height: normal; cursor: pointer; }
 .wname { display: grid; gap: 4px; min-width: 0; flex: 1 1 180px; }
 .wname small { color: var(--muted); font-size: 12px; max-width: 46ch; }
 .kbtns { display: flex; flex-wrap: wrap; gap: 10px 20px; }
-/* Where it plays: on this device, or on a TV. A quiet label, and under it the buttons. Every button of a source is a pill like the streaming
-   services (.svc, .svcbtn, .has): logo or picture, name, green border. */
-.kgroup { display: grid; gap: 8px; align-content: start; min-width: 0; }
+/* Every button of a source is a pill like the streaming services (.svc, .svcbtn, .has): logo or picture, name, green border. Where it plays is
+   chosen once at the top of the panel (.tvpick): a quiet label, the choices, and one line that says what the choice means. */
 .kgl { display: flex; align-items: center; gap: 6px; font: 600 12px/1.2 var(--body); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .kgl .ico { flex: none; }
-.kgb { display: flex; flex-wrap: wrap; gap: 6px; }
 .kbtns:has(> .svc) { gap: 6px; }
 .wpanel .wrow .wname b { font: 700 14px/1.2 var(--display); color: var(--soft); }
-@media (max-width: 719px) {
-  .kbtns:has(.kgroup) { width: 100%; gap: 16px; }
-  .kgroup { width: 100%; }
-}
 .kbtns .btn { min-height: 40px; padding: 0 16px; font-size: 13px; text-decoration: none; }
 .wpanel .region h4 .lnk { color: var(--sky); font: 600 13px/1.2 var(--body); background: none; border: 0; padding: 0; text-decoration: underline; }
 .svcbtn { cursor: pointer; min-height: 36px; }
@@ -1173,7 +1167,10 @@ body:has(.guide) #nokey { display: none; }
 .iback + .ihead .sposter { margin-top: -60px; border: 3px solid var(--panel); }
 .ibody .btn { justify-self: start; }
 
-.tvpick { display: grid; gap: 6px; }
+.tvpick { display: grid; gap: 8px; padding: 12px 0 14px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.tvpick .chips { flex-wrap: wrap; }
+.tvpick .tvwhat { color: var(--muted); font-size: 12px; }
+.svc:is(span) { cursor: default; opacity: 0.7; }
 .pubbox .lform { display: grid; gap: 10px; }
 .schedule, .schedrest { display: grid; gap: 8px; justify-items: start; }
 .schedule > select { width: 100%; }

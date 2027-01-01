@@ -73,6 +73,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="whatshit" android:host="join" />
             </intent-filter>
+            <!-- whatshit://kodi: the server lets the TV open this to start Kodi on this TV (only Kodi is started, nothing is passed on). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="whatshit" android:host="kodi" />
+            </intent-filter>
             <!-- Home screen of Android TV -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

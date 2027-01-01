@@ -93,6 +93,11 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        // The server lets the TV open whatshit://kodi (the TV's remote service does that) to start Kodi on this TV: nothing else to do then.
+        if (savedInstanceState == null && startKodiLink(getIntent())) {
+            finish();
+            return;
+        }
         tv = detectTv();
         coldStart = savedInstanceState == null;
 
@@ -140,6 +145,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (startKodiLink(intent)) return;
         if (handleLink(intent)) return;
         String page = Notifier.page(intent); // only "/#lists/<number>" or nothing, so it can safely be put in the script
         if (web != null && !page.isEmpty()) web.evaluateJavascript("location.hash='" + page.substring(2) + "'", null);
@@ -188,6 +194,27 @@ public class MainActivity extends Activity {
         return x.getScheme() != null && x.getScheme().equalsIgnoreCase(y.getScheme())
                 && x.getHost() != null && x.getHost().equalsIgnoreCase(y.getHost())
                 && portOf(x) == portOf(y) && px.equals(py);
+    }
+
+    /**
+     * A link whatshit://kodi starts Kodi (the app itself stays out of sight). The server uses it to start Kodi on the TV: the Play Store,
+     * which the TV's remote service otherwise asks to start an app, no longer does that on many TVs (since August 2026). The link carries
+     * nothing: it only opens Kodi, and not a different app. Returns true if Kodi was started.
+     */
+    private boolean startKodiLink(Intent intent) {
+        if (intent == null) return false;
+        Uri link = intent.getData();
+        if (link == null || !"whatshit".equals(link.getScheme()) || !"kodi".equals(link.getHost())) return false;
+        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return false; // opened again from the recent apps
+        Intent i = launchIntent("org.xbmc.kodi");
+        if (i == null) return false; // no Kodi here: the app opens as usual
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(i);
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /**

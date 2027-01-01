@@ -4498,7 +4498,7 @@
     api('/api/tvs').then((r) => { list = r.tvs; draw(); }).catch((e) => fill(box, h('p', { class: 'formerr' }, e.message)));
     return h('div', {},
       h('h2', {}, t('Open on the TV')),
-      h('p', { class: 'lead' }, t('Choose a title on your phone and open it on a Shield or another TV with Android TV or Google TV. Nothing has to be installed on the TV. Under Users you decide who may do this.')),
+      h('p', { class: 'lead' }, t('Choose a title on your phone and open it on a Shield or another TV with Android TV or Google TV. Nothing has to be installed on the TV for that. To have Kodi started on the TV as well, the {app} app on the TV helps (version 1.9.3 or newer). Under Users you decide who may do this.')),
       box);
   }
 
@@ -4666,7 +4666,7 @@
         kids.push(
           h('p', { class: 'note' }, t('Connection now: {v1}. Version of this app: {ver}.', { v1: netText(), ver })),
           h('span', { class: 'check' }, cb, h('label', { for: 'a-wifi' }, t('Wifi only: fetching a new app version, refreshing data and playing streams'))),
-          h('p', { class: 'note' }, t('Simply browsing {app} always works, also on mobile data. "Play on the TV" (Kodi central) also works without wifi, because that goes through your server at home. "Play on this device" does wait for wifi.')));
+          h('p', { class: 'note' }, t('Simply browsing {app} always works, also on mobile data. Playing on a TV also works without wifi, because that goes through your server at home. Playing on this device does wait for wifi.')));
         let ns = 'none'; // 'none': an older app, or a TV
         try {
           ns = canNotify() ? APP.notifyState() : 'none';
@@ -6227,20 +6227,6 @@
     }
   }
 
-  // Where it plays is what counts, so every way to play stands under one of two headings, each with its own colour and picture:
-  //  - here: on the device you are holding or looking at (a phone, or the TV itself), in VLC, Kodi or another player.
-  //  - away: on a TV that you are not using now. The server sends the play command through the web connection of the Kodi there (Settings,
-  //    Kodi and TV). A Kodi on this TV itself is "here", although it is started in the same way.
-  function playGroup(where, ...buttons) {
-    const list = buttons.flat().filter(Boolean);
-    if (!list.length) return null;
-    const here = where === 'here';
-    const caption = isTvMode() ? (here ? t('On this TV') : t('On another TV')) : here ? t('On this device') : t('On the TV');
-    return h('div', { class: `kgroup ${here ? 'here' : 'away'}`, role: 'group', 'aria-label': caption },
-      h('span', { class: 'kgl' }, icon(here && !isTvMode() ? 'phone' : 'tv', 15), caption),
-      h('div', { class: 'kgb' }, list));
-  }
-
   function sourceRow(name, hint, ...buttons) {
     return h('div', { class: 'wrow' },
       h('div', { class: 'wname' }, h('b', {}, name), hint ? h('small', {}, hint) : null),
@@ -6249,21 +6235,47 @@
 
   /* ---- open on the TV ---- */
 
-  // Where the Watch panel opens things: on this device, or on one of the TVs that are paired. Remembered per device. On the TV itself there
-  // is nothing to choose.
+  // Where the Watch panel plays things. One choice at the top, and every source below shows only what belongs to it:
+  //  - here: on the device you are holding (or, on the TV app, this TV itself), in VLC, Kodi or another player;
+  //  - a TV that is paired (Settings, Kodi and TV): streaming apps, Plex and Jellyfin open there, and IPTV and the Kodi library play in the Kodi
+  //    that runs on it;
+  //  - a Kodi that is not on a paired TV (a tablet, or a TV that is not paired): only what Kodi can play, through its web connection.
+  // Remembered per device. Without a TV or Kodi there is nothing to choose.
   const tvList = () => (isTvMode() ? [] : S.cfg.tvs || []);
   const TV_KEY = `${i18n.slug}.opentv`;
-  const tvTarget = () => tvList().find((x) => String(x.id) === store.get(TV_KEY)) || null;
+  function playTargets() {
+    const kodis = kodiList();
+    const taken = new Set();
+    // On the TV app, the Kodi on this TV belongs to "this TV"; on a phone, Kodi is never "here" (that is another Kodi, with its own library).
+    const mine = isTvMode() ? kodis.filter((k) => kodiOnThisTv(k.id)).map((k) => k.id) : [];
+    mine.forEach((id) => taken.add(id));
+    const out = [{ key: '', here: true, name: isTvMode() ? t('This TV') : t('This device'), kodis: mine }];
+    for (const tv of tvList()) {
+      const ids = kodis.filter((k) => k.tv === tv.id && !taken.has(k.id)).map((k) => k.id);
+      ids.forEach((id) => taken.add(id));
+      out.push({ key: `tv:${tv.id}`, name: tv.name, tv, kodis: ids });
+    }
+    for (const k of kodis) if (!taken.has(k.id)) out.push({ key: `kodi:${k.id}`, name: manyKodis() ? k.name : t('Kodi on the TV'), kodis: [k.id] });
+    return out;
+  }
+  function playTarget() {
+    const list = playTargets();
+    const v = store.get(TV_KEY);
+    return list.find((g) => g.key === v) || list.find((g) => g.key === `tv:${v}`) || list[0]; // (a number alone is what older versions saved)
+  }
+  const tvTarget = () => playTarget().tv || null; // the paired TV that is chosen
+  const awayOnly = () => { const g = playTarget(); return !g.here && !g.tv; }; // a Kodi without a TV that can be opened
   function tvPicker() {
-    const list = tvList();
-    if (!list.length) return null;
-    const cur = tvTarget();
-    return h('div', { class: 'tvpick' }, h('span', { class: 'kgl' }, t('Open on')),
-      chipGroup(t('Open on'), [['', t('This device')], ...list.map((x) => [String(x.id), x.name])], cur ? String(cur.id) : '', (v) => {
+    const list = playTargets();
+    if (list.length < 2) return null;
+    const cur = playTarget();
+    return h('div', { class: 'tvpick' }, h('span', { class: 'kgl' }, t('Play on')),
+      chipGroup(t('Play on'), list.map((g) => [g.key, g.name]), cur.key, (v) => {
         if (v) store.set(TV_KEY, v);
         else store.del(TV_KEY);
         renderDrawer();
-      }, true));
+      }),
+      h('small', { class: 'tvwhat' }, cur.here ? (isTvMode() ? t('Everything below plays on this TV.') : t('Everything below plays on this device.')) : t('Everything below plays on {name}.', { name: cur.name })));
   }
   async function sendToTv(tv, x, what, name, btn) {
     if (btn) btn.disabled = true;
@@ -6297,6 +6309,7 @@
     const p = x.plex;
     if (!p) return null;
     if (p.error) return sourceRow('Plex', p.error);
+    if (awayOnly()) return sourceRow('Plex', t('{source} cannot be opened on {name} from here.', { source: 'Plex', name: playTarget().name }));
     const tv = tvTarget();
     if (tv) return sourceRow('Plex', p.exact ? null : t('This episode is not on Plex; this opens the series.'), tvButton(tv, x, 'plex', 'Plex'));
     const logo = playerLogo('Plex');
@@ -6337,6 +6350,7 @@
     if (!j) return null;
     const name = j.name || jellyfinLabel(id);
     if (j.error) return sourceRow(name, j.error);
+    if (awayOnly()) return sourceRow(name, t('{source} cannot be opened on {name} from here.', { source: 'Jellyfin', name: playTarget().name }));
     const tv = tvTarget();
     // Jellyfin on the TV: first the app, then the server tells it what to play (it waits until the app has started).
     if (tv) {
@@ -6402,20 +6416,36 @@
     if (!k) return null;
     const multi = manyKodis();
     const name = k.name || kodiLabel(id);
+    const g = playTarget();
+    const mine = g.kodis.includes(id); // this Kodi plays what was chosen at the top
     const here = kodiOnThisTv(id);
-    // Kodi is not running (on the TV it quits after Stop). Then the app can start it and play afterwards.
-    const tv = tvTarget();
-    if (k.error && k.unreachable && tv && !here) return sourceRow(name, k.error, tvButton(tv, x, 'kodi', 'Kodi'));
-    if (k.error && !(k.unreachable && here)) return sourceRow(name, k.error);
+    // If Kodi is also on this device itself, you can open that app here. That is another Kodi, with a library of its own: the app cannot
+    // play or keep track of anything in it. (With several Kodi's it is only offered at the Kodi that is on this device.)
+    const spec = { name: 'Kodi', packages: ['org.xbmc.kodi'], deep_link: null, fallback_url: null };
+    let onPhone = false;
+    try {
+      onPhone = !!(APP && String(APP.installed(JSON.stringify({ name: spec.name, packages: spec.packages })) || ''));
+    } catch { /* no app */ }
+    const applogo = playerLogo('Kodi');
+    const app = g.here && !k.error && onPhone && (!multi || kodiHere() === id)
+      ? h('button', { class: `svc svcbtn has${bare(applogo)}`, type: 'button', title: t('Opens the Kodi app on this device itself (it has its own library)'), onclick: () => { try { APP.open(JSON.stringify(spec)); } catch { /* nothing to open */ } } }, applogo, h('span', {}, t('Open Kodi here')))
+      : null;
+    // The title is in this Kodi, but you chose to play somewhere else: say where this one plays, and leave the buttons out.
+    if (!mine) {
+      const where = playTargets().find((g2) => g2.kodis.includes(id));
+      return sourceRow(name, k.error || (where ? t('This Kodi plays on {name}. Choose that above to play it there.', { name: where.name }) : null), app);
+    }
+    // Kodi is not running (on the TV it quits after Stop). Then the server can start it on the TV and play afterwards.
+    if (k.error && !(k.unreachable && (here || g.tv))) return sourceRow(name, k.error);
     if (!k.error && !k.exact) return sourceRow(name, multi ? t('This episode is not in {name}.', { name }) : t('This episode is not in Kodi.'));
     const hint = k.resumes
       ? null
       : k.owner ? t("Kodi's watch position is {owner}'s. Here you start from the beginning.", { owner: k.owner }) : t('Under Users, choose whose watch status comes from Kodi, to keep your place.');
     // The same shape as the streaming services: logo, name and what happens.
     const logo = playerLogo('Kodi');
-    const play = h('button', { class: `svc svcbtn has${bare(logo)}`, type: 'button', title: here ? t('Play on Kodi on this TV, via the web connection') : multi ? t('Play on {name}, via the web connection of that Kodi', { name }) : t('Play on the TV, in the Kodi that is set up centrally (via the web connection)') },
+    const play = h('button', { class: `svc svcbtn has${bare(logo)}`, type: 'button', title: t('Tells {name} what to play, through its web connection', { name }) },
       logo,
-      h('span', {}, k.error ? t('Start Kodi and play') : here ? t('Play in Kodi') : multi ? t('Play on {name}', { name }) : t('Play on the TV')),
+      h('span', {}, k.error ? t('Start Kodi and play') : multi && g.kodis.length > 1 ? t('Play on {name}', { name }) : t('Play in Kodi')),
       !k.error && k.resumes && k.position_ms > 0 ? h('small', {}, t('resume at {v1}', { v1: hms(k.position_ms) })) : null);
     play.addEventListener('click', async () => {
       play.disabled = true;
@@ -6432,18 +6462,7 @@
         play.disabled = false;
       }
     });
-    // If Kodi is also on this device itself, you can open that app here. That is another Kodi, with a library of its own: the app cannot
-    // play or keep track of anything in it. (With several Kodi's it is only offered at the Kodi that is on this device.)
-    const spec = { name: 'Kodi', packages: ['org.xbmc.kodi'], deep_link: null, fallback_url: null };
-    let onPhone = false;
-    try {
-      onPhone = !!(APP && String(APP.installed(JSON.stringify({ name: spec.name, packages: spec.packages })) || ''));
-    } catch { /* no app */ }
-    const applogo = playerLogo('Kodi');
-    const app = onPhone && (!multi || kodiHere() === id)
-      ? h('button', { class: `svc svcbtn has${bare(applogo)}`, type: 'button', title: t('Opens the Kodi app on this device itself (it has its own library)'), onclick: () => { try { APP.open(JSON.stringify(spec)); } catch { /* nothing to open */ } } }, applogo, h('span', {}, t('Open Kodi here')))
-      : null;
-    return sourceRow(name, k.error ? t('Kodi is not running. {app} starts it for you.') : hint, here ? playGroup('here', play, k.error ? null : app) : [playGroup('here', k.error ? null : app), playGroup('away', play)]);
+    return sourceRow(name, k.error ? t('Kodi is not running. {app} starts it for you.') : hint, play, app);
   }
 
   // IPTV: the title is at your provider. Playing goes through the app, so that your provider's login stays on the server.
@@ -6513,14 +6532,15 @@
         // The browser may refuse a new tab after the waiting: then it opens in this one.
         askThen(() => { if (a.target !== '_blank' || !window.open(a.href, '_blank')) location.href = a.href; });
       };
+      // What you chose at the top of the panel decides: on this device the players here, on a TV (or a Kodi) the Kodi that belongs to it.
+      const g = playTarget();
       const here = [];
-      const away = [];
-      // One button per Kodi (with one Kodi it is just "Play on the TV").
       for (const kd of p.kodis || []) {
+        if (!g.kodis.includes(kd.id)) continue;
         const multi = manyKodis();
         const logo = playerLogo('Kodi');
-        const play = h('button', { class: `svc svcbtn has${bare(logo)}`, type: 'button', title: kodiOnThisTv(kd.id) ? t('Play on Kodi on this TV, via the web connection') : multi ? t('Play on {name}, via the web connection of that Kodi', { name: kd.name }) : t('Play on the TV, in the Kodi that is set up centrally (via the web connection)') },
-          logo, h('span', {}, kodiOnThisTv(kd.id) ? t('Play in Kodi') : multi ? t('Play on {name}', { name: kd.name }) : t('Play on the TV')));
+        const play = h('button', { class: `svc svcbtn has${bare(logo)}`, type: 'button', title: t('Tells {name} what to play, through its web connection', { name: kd.name }) },
+          logo, h('span', {}, multi && g.kodis.length > 1 ? t('Play on {name}', { name: kd.name }) : t('Play in Kodi')));
         play.addEventListener('click', async () => {
           play.disabled = true;
           try {
@@ -6534,7 +6554,12 @@
             play.disabled = false;
           }
         });
-        (kodiOnThisTv(kd.id) ? here : away).push(play);
+        here.push(play);
+      }
+      if (!g.here) {
+        // Away from this device only Kodi can play it, and only a Kodi that belongs to the chosen TV.
+        const none = here.length ? null : t('{name} can only play this through Kodi, and no Kodi is set up for it. See Settings, Kodi and TV.', { name: g.name });
+        return sourceRow(o.name, [hint, none].filter(Boolean).join(' · ') || null, here);
       }
       if (APP) here.push(h('button', { class: PILL, type: 'button', title: t('Choose a player on this device (Kodi, VLC, ...); the stream comes from {app}'), onclick: async () => {
         if (!dataOk(t('the stream'))) return;
@@ -6574,7 +6599,7 @@
           }, logo, h('span', {}, t('Open in {name}', { name: 'VLC' }))));
         }
       }
-      return sourceRow(o.name, hint, playGroup('here', here), playGroup('away', away));
+      return sourceRow(o.name, hint, here);
     });
   }
 
@@ -6602,6 +6627,7 @@
         const direct = webUrl(it.open_url);
         const where = direct ? t(" Opens the title's page right away.") : '';
         const tv = tvTarget();
+        if (awayOnly()) return h('span', { class: 'svc', title: t('{source} cannot be opened on {name} from here.', { source: it.name, name: playTarget().name }) }, ...chip.childNodes, h('small', {}, how));
         if (tv) {
           const b = h('button', { class: 'svc svcbtn has', type: 'button', title: t('Open on {tv}', { tv: tv.name }) }, ...chip.childNodes, h('small', {}, how));
           b.addEventListener('click', () => sendToTv(tv, x, 'service', it.name, b));
@@ -6729,6 +6755,7 @@
       const inner = [serviceLogo(s), h('span', {}, s.name), s.direct ? h('small', {}, t('searches right away')) : null];
       const title = s.direct ? t('Searches for {v1} at {name}', { v1: `"${x.title}"`, name: s.name }) : t('Opens {name}. Search there for {v1}.', { v1: `"${x.title}"`, name: s.name });
       const tv = tvTarget();
+      if (awayOnly()) return h('span', { class: 'svc', title: t('{source} cannot be opened on {name} from here.', { source: s.name, name: playTarget().name }) }, ...inner);
       if (tv) {
         const b = h('button', { class: 'svc svcbtn has', type: 'button', title: t('Open on {tv}', { tv: tv.name }) }, serviceLogo(s), h('span', {}, s.name));
         b.addEventListener('click', () => sendToTv(tv, x, 'service', s.name, b));

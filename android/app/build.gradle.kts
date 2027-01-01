@@ -10,8 +10,8 @@ android {
         applicationId = "app.whatshit"
         minSdk = 26
         targetSdk = 34
-        versionCode = 16
-        versionName = "1.9.2"
+        versionCode = 17
+        versionName = "1.9.3"
     }
 
     // Fixed signing, so a new version can simply be installed over the old one (your server address is kept).

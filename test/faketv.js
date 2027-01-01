@@ -69,7 +69,9 @@ export async function startFakeTv({ apps = {} } = {}) {
         const uri = String(parse(m[90][0])[1][0]);
         tv.opened.push(uri);
         const app = Object.keys(apps).find((x) => uri === `market://launch?id=${x}` || apps[x].some((start) => uri.startsWith(start)));
-        if (app) tv.front = app;
+        // block(uri) = true: that address only opens the Play Store (as many TVs do since August 2026 for market://launch)
+        if (tv.block?.(uri)) tv.front = 'com.android.vending';
+        else if (app) tv.front = app;
         setTimeout(tell, 30);
       }
     }));

@@ -222,8 +222,8 @@ export async function startPairing({ host, port = PORTS.pair, cert, key, name })
   };
 }
 
-// Opens an address on the TV. links = [{ uri, apps }]: the first is tried first; when the TV does not bring one of its apps to the front, the
-// next one follows. Returns { app, link }: the app that is in front afterwards ('' = the TV did not say) and which link did it (-1 = unknown).
+// Opens an address on the TV. links = [{ uri, apps, waitMs? }]: the first is tried first; when the TV does not bring one of its apps to the
+// front (within waitMs of that link, or of the call), the next one follows. Returns { app, link }: the app that is in front afterwards ('' = the TV did not say) and which link did it (-1 = unknown).
 export async function openOnTv({ host, port = PORTS.remote, cert, key, links, waitMs = 3500 }) {
   const ready = waiter(8000, unreachable);
   let front = '';
@@ -271,7 +271,7 @@ export async function openOnTv({ host, port = PORTS.remote, cert, key, links, wa
     }
     for (let i = 0; i < links.length; i++) {
       send(field(90, field(1, links[i].uri)));
-      if (await until(() => links[i].apps.includes(front), waitMs)) return { app: front, link: i };
+      if (await until(() => links[i].apps.includes(front), links[i].waitMs ?? waitMs)) return { app: front, link: i };
       // A TV that never says which app is in front: then trying on would only throw away what the first address opened.
       if (s.destroyed || !front) break;
     }

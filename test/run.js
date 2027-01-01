@@ -875,7 +875,9 @@ try {
     // the source rows and the play groups: no plain or primary buttons any more, only pills
     assert.ok(!/class: 'btn( primary)?'/.test(js.slice(from, to)), 'no plain button in the rows of the sources');
     assert.ok(js.includes("pillIcon('list')") && js.includes('function pillLink('), 'buttons without a logo get a picture in the place of the logo');
-    assert.ok(!/\.kgroup \.kgb > \.svc/.test(css), 'the play groups have no style of their own for the pills');
+    assert.ok(!/\.kgroup/.test(css) && !js.includes('function playGroup('), 'where it plays is chosen once at the top: no groups with a caption of their own in every source');
+    assert.match(js, /function playTargets\(\)/, 'one list of places to play: this device, the paired TVs, and the Kodi\'s without a TV');
+    assert.match(js, /t\('Play on'\)/, 'and the choice says what it is for');
     assert.ok(/\.wrow \{[^}]*display: grid/.test(css), 'the name of a source stands above its buttons, like a country of streaming services');
   });
 
@@ -2695,7 +2697,7 @@ try {
       // Settings: two Kodi's with their own name, the password never goes outside, a name has a limit, a Kodi that is not set up cannot be tested.
       const c = (await b.get('/api/config')).data;
       assert.equal(c.kodi, true);
-      assert.deepEqual(c.kodis, [{ id: 'kodi', name: 'Living room' }, { id: 'kodi2', name: 'Tablet' }]);
+      assert.deepEqual(c.kodis, [{ id: 'kodi', name: 'Living room', tv: null }, { id: 'kodi2', name: 'Tablet', tv: null }], 'no TV paired: no Kodi belongs to a TV');
       const view = (await b.get('/api/server-settings')).data;
       assert.equal(field(view, 'KODI2_NAME').value, 'Tablet');
       assert.equal(field(view, 'KODI2_PASSWORD').set, true);
@@ -3080,11 +3082,14 @@ try {
     assert.match(js, /if \(window\.Players\?\.isIos\(\)\) \{[\s\S]*?return;\s*\}/, 'an iPhone or iPad is told to carry on in the browser, not offered an APK');
     const manifest = fs.readFileSync(path.join(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
     assert.ok(manifest.includes(`<data android:scheme="${BRAND_SLUG}" android:host="join" />`), `only the address ${BRAND_SLUG}://join`);
+    assert.ok(manifest.includes(`<data android:scheme="${BRAND_SLUG}" android:host="kodi" />`), `and ${BRAND_SLUG}://kodi, which only starts Kodi`);
     assert.match(manifest, /android:launchMode="singleTop"/, 'a link while the app is open goes to the same window');
     assert.match(manifest, /android\.intent\.category\.BROWSABLE/);
     const javaDir = path.join(root, 'android/app/src/main/java/app');
     const java = fs.readFileSync(path.join(javaDir, fs.readdirSync(javaDir)[0], 'MainActivity.java'), 'utf8');
     assert.match(java, /private boolean handleLink\(Intent intent\)/);
+    assert.match(java, /private boolean startKodiLink\(Intent intent\)[\s\S]*launchIntent\("org\.xbmc\.kodi"\)/, 'the link starts Kodi and nothing else');
+    assert.match(java, /startKodiLink\(getIntent\(\)\)\) \{\s*finish\(\);/, 'the app itself stays out of sight');
     assert.match(java, /pendingServer = server;[\s\S]*SETUP \+ "\?server="/, 'another server: the setup screen with the address filled in, no connecting by itself');
     assert.match(java, /sameServer\(url, pendingServer\)/, 'the invitation only goes along to the address from the link');
     assert.match(java, /c == '-'/, 'a code has only letters, digits and a dash');
@@ -3092,8 +3097,8 @@ try {
     assert.match(setup, /params\.get\('server'\)/);
     assert.match(setup, /id="joinnote"/, 'the person is asked to check the address first');
     const gradle = fs.readFileSync(path.join(root, 'android/app/build.gradle.kts'), 'utf8');
-    assert.match(gradle, /versionCode = 16/);
-    assert.match(gradle, /versionName = "1\.9\.2"/);
+    assert.match(gradle, /versionCode = 17/);
+    assert.match(gradle, /versionName = "1\.9\.3"/);
     // Back from another app (VLC, Kodi) the page has to be drawn again: the view is told it is shown and, shortly after, asked to paint itself.
     assert.match(java, /protected void onPause\(\) \{[\s\S]*?web\.onPause\(\)/, 'the WebView is paused with the screen');
     assert.match(java, /protected void onStop\(\) \{\s*wasAway = true;/, 'it is noted that the app was out of sight');
@@ -4853,8 +4858,8 @@ try {
 
   await step('Play on the TV: a Kodi that is not running is started on the paired TV first, and without a TV the message says what to do', async () => {
     const K = mocks.state.kodi;
-    const tv = await startFakeTv({ apps: { 'org.xbmc.kodi': [] } });
-    const b = await startApp({ ...KODI_ENV, TV_TEST_PORTS: tv.ports.join(',') });
+    const tv = await startFakeTv({ apps: { 'org.xbmc.kodi': [`${BRAND_SLUG}://kodi`] } });
+    const b = await startApp({ ...KODI_ENV, TV_TEST_PORTS: tv.ports.join(','), KODI_START_WAIT_MS: '2000' });
     const syncKodi = async () => {
       await b.post('/api/sync', { sources: ['kodi'] });
       for (let i = 0; i < 100; i++) {
@@ -4880,6 +4885,10 @@ try {
       // Pair the TV (its address is the address of Kodi in the test).
       const pairing = (await b.post('/api/tvs/pair', { name: 'Living room', host: '127.0.0.1' })).data.pairing;
       assert.equal((await b.post(`/api/tvs/pair/${pairing}`, { code: tv.code })).status, 200);
+      const cfg = (await b.get('/api/config')).data;
+      assert.equal(cfg.tvs.length, 1);
+      assert.equal(cfg.kodis[0].tv, cfg.tvs[0].id, 'the Kodi on the address of the paired TV belongs to that TV (the Watch panel groups by it)');
+      assert.equal(JSON.stringify(cfg).includes('127.0.0.1'), false, 'the address of a TV is never in an answer');
 
       // Kodi is off and starts when the TV opens it: the request waits, and then plays. Kodi answers a ping before its screen is there: then it
       // still does not play (that can freeze Kodi) until the screen shows, and the TV is asked once more to bring Kodi to the front.
@@ -4891,17 +4900,46 @@ try {
       K.offline = false; // Kodi has started, and answers
       await new Promise((res) => setTimeout(res, 1600));
       assert.equal(K.opens.length, 0, 'it waits as long as Kodi shows no screen of its own');
-      assert.equal(tv.opened.length, 1, 'and the TV is not asked again yet');
       K.window = 10000; // the home screen
       r = await playing;
       assert.equal(r.status, 200, JSON.stringify(r.data));
       assert.equal(K.opens.length, 1, 'and then the movie is played');
-      assert.equal(tv.opened.length, 2, 'Kodi was asked for once more, to be in front when the picture starts');
+      assert.equal(tv.opened.length, 1, 'Kodi is asked for once: a second time could put the Play Store in front of it');
       const logged = (await b.get('/api/log?area=kodi&level=debug&limit=50')).data.entries.map((x) => x.message).join('\n');
       assert.match(logged, /does not answer: Kodi is started on the TV first/);
       assert.match(logged, /responds after/);
       assert.match(logged, /has its screen ready after/);
       assert.doesNotMatch(logged, /Living room|Inception|27205/, 'no name of the TV or the title in the log');
+
+      // Many TVs no longer let the Play Store start an app (since August 2026): market://launch then only shows the store. The app of this server
+      // on the TV (kijklijst://kodi) starts Kodi itself, and the log says that it was that way.
+      tv.block = (u) => u.startsWith('market://');
+      tv.front = 'com.google.android.tvlauncher'; // Kodi is not in front any more
+      tv.opened.length = 0;
+      K.offline = true;
+      K.opens.length = 0;
+      const viaApp = b.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205 });
+      for (let i = 0; i < 100 && tv.opened.length < 2; i++) await new Promise((res) => setTimeout(res, 50));
+      assert.deepEqual(tv.opened, ['market://launch?id=org.xbmc.kodi', `${BRAND_SLUG}://kodi`], 'when the store does not start Kodi, the app of this server follows');
+      K.offline = false;
+      r = await viaApp;
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal(K.opens.length, 1);
+      let logged2 = (await b.get('/api/log?area=kodi&level=debug&limit=50')).data.entries.map((x) => x.message).join('\n');
+      assert.match(logged2, /says that Kodi is open \(started by the app\)/);
+
+      // Neither way works: the message says what is wrong, and after the waiting time (2 s in the test) that Kodi did not start.
+      tv.block = () => true;
+      tv.front = 'com.google.android.tvlauncher';
+      K.offline = true;
+      r = await b.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205 });
+      assert.equal(r.status, 504, JSON.stringify(r.data));
+      assert.match(r.data.error, /Kodi did not start on the TV within 2 seconds\. Open Kodi on the TV yourself/);
+      logged2 = (await b.get('/api/log?area=kodi&level=debug&limit=50')).data.entries.map((x) => x.message).join('\n');
+      assert.match(logged2, /opened the Play Store instead of Kodi/);
+      assert.doesNotMatch(logged2, /Living room/, 'no name of the TV in the log');
+      tv.block = null;
+      K.offline = false;
 
       // An old Kodi that does not know the question about its screen is played after the pause alone.
       K.noGui = true;
