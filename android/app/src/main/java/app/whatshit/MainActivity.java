@@ -285,6 +285,16 @@ public class MainActivity extends Activity {
         Notifier.visible = false;
         CookieManager.getInstance().flush();
         super.onPause();
+        if (web != null) web.onPause();
+    }
+
+    /* true once the app has been moved out of sight (to VLC or Kodi, for example): then the page is drawn again when it comes back. */
+    private boolean wasAway = false;
+
+    @Override
+    protected void onStop() {
+        wasAway = true;
+        super.onStop();
     }
 
     // Back from VLC: let the website know that there is an answer to fetch (it also looks for itself when it starts and when it is shown).
@@ -292,8 +302,29 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         Notifier.visible = true;
+        if (web != null) {
+            web.onResume();
+            if (wasAway) redrawAfterAway();
+        }
+        wasAway = false;
         tellVlc();
         tellNotify();
+    }
+
+    // After a player the page can stay black on some TVs until something makes it draw again (the background of the view is nearly black, so
+    // an undrawn page looks like a black screen). So the view is asked to draw itself, the remote control gets its focus back, and shortly
+    // after, when the screen is really there again, the page is asked to paint itself once more.
+    private void redrawAfterAway() {
+        final WebView w = web;
+        if (w == null) return;
+        if (tv && !w.hasFocus()) w.requestFocus();
+        w.invalidate();
+        w.postDelayed(() -> {
+            if (web != w) return;
+            w.invalidate();
+            w.evaluateJavascript("(function(){try{var d=document.documentElement;var r=function(){d.style.opacity=''};d.style.opacity='0.999';"
+                    + "requestAnimationFrame(function(){requestAnimationFrame(r)});setTimeout(r,1000)}catch(e){}})()", null);
+        }, 300);
     }
 
     private void tellVlc() {

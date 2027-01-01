@@ -3042,15 +3042,21 @@ try {
     assert.match(setup, /params\.get\('server'\)/);
     assert.match(setup, /id="joinnote"/, 'the person is asked to check the address first');
     const gradle = fs.readFileSync(path.join(root, 'android/app/build.gradle.kts'), 'utf8');
-    assert.match(gradle, /versionCode = 15/);
-    assert.match(gradle, /versionName = "1\.9\.1"/);
-    // The app icon is the first one again: a coral play button on the dark background, without a themed (monochrome) layer.
+    assert.match(gradle, /versionCode = 16/);
+    assert.match(gradle, /versionName = "1\.9\.2"/);
+    // Back from another app (VLC, Kodi) the page has to be drawn again: the view is told it is shown and, shortly after, asked to paint itself.
+    assert.match(java, /protected void onPause\(\) \{[\s\S]*?web\.onPause\(\)/, 'the WebView is paused with the screen');
+    assert.match(java, /protected void onStop\(\) \{\s*wasAway = true;/, 'it is noted that the app was out of sight');
+    assert.match(java, /protected void onResume\(\) \{[\s\S]*?web\.onResume\(\);\s*if \(wasAway\) redrawAfterAway\(\);/, 'and drawn again when it comes back');
+    assert.match(java, /private void redrawAfterAway\(\) \{[\s\S]*?requestFocus\(\)[\s\S]*?invalidate\(\)[\s\S]*?evaluateJavascript/, 'focus back, view and page redrawn');
+    // The app icon is the bookmark with the play button as a cut-out, like the logo of the website: coral on the dark background, also as a themed icon.
     const icon = fs.readFileSync(path.join(root, 'android/app/src/main/res/drawable/ic_launcher_foreground.xml'), 'utf8');
-    assert.match(icon, /pathData="M43,34 L77,54 L43,74 Z"/);
-    assert.doesNotMatch(icon, /evenOdd|translateX/, 'no bookmark in the app icon');
+    assert.match(icon, /android:fillType="evenOdd"/, 'the play button is a cut-out of the bookmark');
+    assert.match(icon, /android:pathData="M16 7h32a4 4 0 0 1 4 4v47L32 45 12 58V11a4 4 0 0 1 4-4z/, 'the bookmark');
+    assert.doesNotMatch(icon, /M43,34 L77,54 L43,74 Z/, 'not the loose play button');
     const adaptive = fs.readFileSync(path.join(root, 'android/app/src/main/res/mipmap-anydpi/ic_launcher.xml'), 'utf8');
     assert.match(adaptive, /<background android:drawable="@color\/ink" \/>/);
-    assert.doesNotMatch(adaptive, /monochrome/);
+    assert.match(adaptive, /<monochrome android:drawable="@drawable\/ic_launcher_foreground" \/>/, 'the icon also works as a themed icon');
   });
 
   await step('Android TV: launcher icon, banner, TV recognition in the app and TV mode on the website', async () => {

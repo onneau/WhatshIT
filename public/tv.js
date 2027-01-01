@@ -156,7 +156,7 @@
     return target && usable(target) ? target : null;
   }
 
-  // A page with sections (Personal, Settings): the main tabs only come back when you go to them yourself. The room above the focus would
+  // A page with sections (Watchlist, Settings): the main tabs only come back when you go to them yourself. The room above the focus would
   // otherwise bring them back as soon as you go to another section or to the first row. Tries the end position first (nothing of that is
   // drawn), corrects it if the main tabs would be in view, and only then moves there.
   function keepTabsAway(el) {
@@ -220,7 +220,7 @@
   // "nearest" it always seems close by: whoever presses up in a long page and is some way from the previous part ended up on a tab instead
   // of on the previous part. That is why an arrow first stays within its own zone. Only when nothing lies in that direction any more does
   // the focus go to the next zone: from the content up to the current tab, from the tabs up to the header and down to the content, and from
-  // the header down to the current tab. Personal and Settings have a second row of tabs (the sections) under the main tabs: that is a zone
+  // the header down to the current tab. Watchlist and Settings have a second row of tabs (the sections) under the main tabs: that is a zone
   // of its own, between the tabs and the content. Whoever enters a row from outside lands on the chosen tab of that row.
   // The bar for choosing several titles (app.js) stays at the bottom of the screen and is a zone too: Back goes there, up leaves it.
   const zoneOf = (el) => (el.closest('#selbar') ? 'bar' : el.closest('.tabs') ? 'tabs' : el.closest('#subtabs') ? 'sub' : el.closest('.top') ? 'head' : 'body');

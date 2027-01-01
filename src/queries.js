@@ -242,7 +242,7 @@ export function createQueries(db) {
     return { items: rows.map(toItem), total, offset, limit };
   }
 
-  // How many titles are in each default list, for the tabs under Personal.
+  // How many titles are in each default list, for the tabs under Watchlist.
   function counts(userId) {
     const u = uid(userId);
     const r = db.prepare(

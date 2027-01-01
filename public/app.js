@@ -2,17 +2,17 @@
   'use strict';
 
   const VIEWS = ['discover', 'mine', 'lists', 'calendar', 'settings'];
-  // Personal: the default lists, each with one question. [address, name, list at the server (/api/library?list=), key in
+  // Watchlist (the main tab, address #mine): the default lists, each with one question. The first one is called Personal. [address, name, list at the server (/api/library?list=), key in
   // /api/library/counts]
   const MINE = [
-    ['watchlist', t('Watchlist'), 'watchlist', 'watchlist'],
+    ['watchlist', t('Personal'), 'watchlist', 'watchlist'],
     ['in-progress', t('In progress'), 'busy', 'busy'],
     ['library', t('Library'), 'library', 'library'],
     ['requested', t('Requested'), 'wanted', 'wanted'],
     ['watched', t('Watched'), 'seen', 'seen'],
     ['not-interested', t('Not interested'), 'dismissed', 'dismissed'],
   ];
-  // The old tabs (saved links and an app that comes back to an old page) go to their place under Personal.
+  // The old tabs (saved links and an app that comes back to an old page) go to their place under Watchlist.
   const LEGACY_VIEWS = { library: ['mine', 'library'], watchlist: ['mine', 'watchlist'], wanted: ['mine', 'requested'], history: ['mine', 'watched'] };
   // Up to version 3.9.0 every section had a Dutch address (#mine/kijklijst, #settings/koppelingen). Those links, also in a saved page of
   // the app, go to the English address.
@@ -1733,14 +1733,14 @@
         for (const x of items) have.add(`${x.type}:${x.tmdb_id}`);
         return { items, hasMore: !!r.more };
       },
-      empty(t('Nothing new to see'), t('What is already handled is left out by {app}: what is in your library, with Radarr or Sonarr, on your watchlist or in a list of your own, and what you watched, started or hid (you can find those under Personal). Search for a title to find something anyway. If this stays empty, check your TMDB key under Settings, Connections.')),
+      empty(t('Nothing new to see'), t('What is already handled is left out by {app}: what is in your library, with Radarr or Sonarr, on your watchlist or in a list of your own, and what you watched, started or hid (you can find those under Watchlist). Search for a title to find something anyway. If this stays empty, check your TMDB key under Settings, Connections.')),
       null,
       (it) => dismissCard(it, false),
     ));
     return root;
   }
 
-  /* --------------------------------- Personal: the default lists --------------------------------- */
+  /* --------------------------------- Watchlist: the default lists --------------------------------- */
 
   // Each list answers one question, so they no longer show the same with another filter:
   //   Watchlist = what I want to watch (what you put on it yourself and did not watch afterwards), In progress = what I am in the middle
@@ -3525,7 +3525,7 @@
   function tourSteps() {
     const me = S.me;
     const phone = matchMedia('(max-width: 719px)').matches && !onTv();
-    // One short line for each part of Personal, in the order of the bar.
+    // One short line for each part of Watchlist, in the order of the bar.
     const PART = {
       watchlist: t('what you still want to watch; it drops off by itself once you have watched it'),
       'in-progress': t('what you are in the middle of, so that you go on where you stopped'),
@@ -3539,15 +3539,15 @@
       {
         at: 'discover', mark: ['.cwrap .xbtn:not(.vbtn)', '.cwrap .vbtn'], title: t('The cross and the tick'), text: t('Every poster in Discover has two small buttons.'),
         list: [
-          { badge: icon('close', 14), name: t('Not interested'), text: t('hides the title from Discover. Changed your mind? Under Personal, Not interested, the plus puts it back.') },
-          { badge: icon('check', 14), name: t('Already watched'), text: t('marks it as watched (a series: all episodes) and takes it out of Discover. You find it under Personal, Watched. The tick only shows for titles that you have not started.') },
+          { badge: icon('close', 14), name: t('Not interested'), text: t('hides the title from Discover. Changed your mind? Under Watchlist, Not interested, the plus puts it back.') },
+          { badge: icon('check', 14), name: t('Already watched'), text: t('marks it as watched (a series: all episodes) and takes it out of Discover. You find it under Watchlist, Watched. The tick only shows for titles that you have not started.') },
         ],
         foot: t('Press and hold a poster for more choices, such as the watchlist or a list of your own.'),
       },
       { at: 'discover', mark: '.suggbtn', title: t('What shall I watch?'), text: t('No idea? Choose a genre and the language you like to watch in, and {app} suggests something. Your choice is remembered.') },
       { at: 'discover', mark: phone ? '#searchbtn' : '#q', title: t('Search'), text: t('Looking for something in particular? Search for a movie, a series or an actor.') },
       {
-        at: 'mine/watchlist', mark: ['.tabs a[data-view="mine"]', '#subtabs'], title: t('Personal'),
+        at: 'mine/watchlist', mark: ['.tabs a[data-view="mine"]', '#subtabs'], title: t('Watchlist'),
         text: t('Your own overview, in six parts. They are in the bar that is lit under the tabs: swipe it sideways to see them all. What is in here is yours alone; nobody else changes it.'),
         list: MINE.map(([id, label]) => ({ name: label, text: PART[id] })),
       },
@@ -5724,10 +5724,10 @@
     else if (S.view === 'lists') node = S.listId ? listDetailView(S.listId) : listsView();
     else if (S.view === 'calendar') node = calendarView();
     else node = discoverView();
-    // Whoever chose a section (Settings, Personal) on a TV keeps the focus on that section (the old button has now been replaced).
+    // Whoever chose a section (Settings, Watchlist) on a TV keeps the focus on that section (the old button has now been replaced).
     const onSub = !!document.activeElement?.closest?.('.subnav');
     main.replaceChildren(node);
-    // Personal and Settings have a second row of tabs, directly under the main tabs.
+    // Watchlist and Settings have a second row of tabs, directly under the main tabs.
     const bar = $('#subtabs');
     bar.replaceChildren(...(node.subnav ? [node.subnav] : []));
     bar.hidden = !node.subnav;
@@ -7420,7 +7420,7 @@
     const parts = location.hash.replace(/^#\/?/, '').split('/');
     let view = parts.shift();
     let daysFromHistory = false;
-    // An old tab (Library, Watchlist, Requested, History) is now a list under Personal; the link is replaced right away.
+    // An old tab (Library, Watchlist, Requested, History) is now a list under Watchlist; the link is replaced right away.
     if (LEGACY_VIEWS[view]) {
       const [to, sub] = LEGACY_VIEWS[view];
       if (view === 'history') daysFromHistory = true;
