@@ -6625,7 +6625,11 @@
     }
     const many = playable.length > 1;
     const rows = playable.map((it) => {
-      const hint = [...o.hint(it, many), it.in_use ? t('in use by {names}', { names: it.in_use }) : null].filter(Boolean).join(' · ') || null;
+      // VLC on an iPhone cannot be told where to start (the link only carries the address of the stream): it starts at the beginning. So it says
+      // where you were, and you go there yourself.
+      const iosResume = !APP && !!window.Players?.isIos() && p.resume_ms > 0;
+      const hint = [...o.hint(it, many), it.in_use ? t('in use by {names}', { names: it.in_use }) : null,
+        iosResume ? t('VLC on an iPhone starts at the beginning. Go to {time} yourself.', { time: hms(p.resume_ms) }) : null].filter(Boolean).join(' · ') || null;
       const absolute = new URL(it.stream, location.origin).href;
       const watchBody = { type: x.type, tmdb_id: x.tmdb_id, ...o.body(it), ...(x.type === 'tv' && x.target ? { season: x.target.season, episode: x.target.episode } : {}) };
       // Playing it ourselves (in a player on this device): note that it is about to start, so that afterwards we can ask whether it was finished.
@@ -6707,7 +6711,8 @@
             e.currentTarget.href = window.Players.links(absolute, location.href)[0].href;
             linkClick(e);
           };
-          return h('a', { class: `svc svcbtn has${bare(logo)}`, href: p.href, onclick: click, title: t('Opens the stream in {name}. You need that app on your iPhone or iPad.', { name: p.name }) }, logo, h('span', {}, t('Open in {name}', { name: p.name })));
+          return h('a', { class: `svc svcbtn has${bare(logo)}`, href: p.href, onclick: click, title: t('Opens the stream in {name}. You need that app on your iPhone or iPad.', { name: p.name }) }, logo, h('span', {}, t('Open in {name}', { name: p.name })),
+            iosResume ? h('small', {}, t('resume at {v1}', { v1: hms(p.resume_ms) })) : null);
         });
         here[o.vlcFirst ? 'unshift' : 'push'](...links);
       }

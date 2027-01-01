@@ -984,6 +984,7 @@ export async function startMocks() {
       return res.end(gz ? zlib.gzipSync(body) : body);
     }
     if (action === 'get_series_info') {
+      state.seriesInfoCalls = (state.seriesInfoCalls || 0) + 1;
       const eps = XTREAM.seriesInfo[url.searchParams.get('series_id')];
       return eps ? json(res, { episodes: eps, info: {} }) : json(res, { episodes: [] });
     }

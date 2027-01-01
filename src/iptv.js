@@ -116,6 +116,12 @@ export function createIptv({ db, conf, enabled, log }) {
   const stoppedFor = new Map(); // user id -> the names of who stopped their stream, until the website has said so
   const streaming = (srcId) => [...live].some((e) => e.src === srcId && Date.now() - e.since < STALE);
   const episodesCache = new Map(); // "source:series" -> { list, until }
+  // A list of episodes that is being fetched right now. Whoever asks for the same one meanwhile (the time limit of Watch has passed and someone
+  // tries again) waits for that one instead of asking the provider a second time.
+  const episodesPending = new Map(); // "source:series" -> promise of the list
+  const dropEpisodes = (prefix) => {
+    for (const m of [episodesCache, episodesPending]) for (const k of [...m.keys()]) if (k.startsWith(prefix)) m.delete(k);
+  };
 
   /* ---- sources ---- */
 
@@ -683,7 +689,7 @@ export function createIptv({ db, conf, enabled, log }) {
       return { ok: false, message, error: e };
     } finally {
       running.delete(src.id);
-      for (const k of [...episodesCache.keys()]) if (k.startsWith(`${src.id}:`)) episodesCache.delete(k);
+      dropEpisodes(`${src.id}:`);
       // If the source (or its user) was removed while we were reading, we clean up what we had just brought in.
       if (src.id > 0 && !stillThere.get(src.id)) {
         dropItems.run(src.id);
@@ -923,7 +929,7 @@ export function createIptv({ db, conf, enabled, log }) {
         dropEps.run(0);
         attemptSet.run(0, 0, '');
       });
-      for (const k of [...episodesCache.keys()]) if (k.startsWith('0:')) episodesCache.delete(k);
+      dropEpisodes('0:');
     },
 
     // Refresh all sources (for the synchronisation). Each source is read at most once a day, also after a failed attempt. Only the provider
@@ -1020,7 +1026,7 @@ export function createIptv({ db, conf, enabled, log }) {
     remove(user, id) {
       const r = deleteRow.run(Number(id), Number(user.id));
       if (!r.changes) throw httpError(404, t('This IPTV source does not exist'));
-      for (const k of [...episodesCache.keys()]) if (k.startsWith(`${Number(id)}:`)) episodesCache.delete(k);
+      dropEpisodes(`${Number(id)}:`);
       return { ok: true };
     },
 
@@ -1088,21 +1094,34 @@ export function createIptv({ db, conf, enabled, log }) {
       const key = `${src.id}:${seriesId}`;
       const hit = episodesCache.get(key);
       if (hit && hit.until > Date.now()) return hit.list;
-      const info = await call(src, 'get_series_info', { series_id: seriesId });
-      const raw = info?.episodes;
-      const groups = Array.isArray(raw) ? raw.map((g, i) => [i + 1, g]) : Object.entries(raw || {});
-      const list = [];
-      for (const [k, eps] of groups) {
-        for (const e of Array.isArray(eps) ? eps : []) {
-          const season = num(e?.season) ?? num(k);
-          const episode = num(e?.episode_num);
-          const id = num(e?.id);
-          if (season && episode && id) list.push({ season, episode, id, ext: cleanExt(e.container_extension), title: String(e.title || '') });
+      const busy = episodesPending.get(key);
+      if (busy) return busy;
+      const job = (async () => {
+        const info = await call(src, 'get_series_info', { series_id: seriesId });
+        const raw = info?.episodes;
+        const groups = Array.isArray(raw) ? raw.map((g, i) => [i + 1, g]) : Object.entries(raw || {});
+        const list = [];
+        for (const [k, eps] of groups) {
+          for (const e of Array.isArray(eps) ? eps : []) {
+            const season = num(e?.season) ?? num(k);
+            const episode = num(e?.episode_num);
+            const id = num(e?.id);
+            if (season && episode && id) list.push({ season, episode, id, ext: cleanExt(e.container_extension), title: String(e.title || '') });
+          }
         }
+        // Not kept if the source was changed or removed while we were waiting (then this job is no longer the one that is registered).
+        if (episodesPending.get(key) === job) {
+          episodesCache.set(key, { list, until: Date.now() + 10 * 60e3 });
+          if (episodesCache.size > 200) episodesCache.delete(episodesCache.keys().next().value);
+        }
+        return list;
+      })();
+      episodesPending.set(key, job);
+      try {
+        return await job;
+      } finally {
+        if (episodesPending.get(key) === job) episodesPending.delete(key);
       }
-      episodesCache.set(key, { list, until: Date.now() + 10 * 60e3 });
-      if (episodesCache.size > 200) episodesCache.delete(episodesCache.keys().next().value);
-      return list;
     },
 
     /* ---- playing ---- */

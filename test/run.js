@@ -1431,6 +1431,7 @@ try {
     assert.equal(win.Players.links(stream, 'javascript:alert(1)')[0].href, `vlc-x-callback://x-callback-url/stream?url=${enc}`, 'no other kind of address is taken');
     assert.equal(win.Players.links(stream, undefined)[0].href, `vlc-x-callback://x-callback-url/stream?url=${enc}`, 'without an address it is as before');
     assert.match(fs.readFileSync(path.join(root, 'public/app.js'), 'utf8'), /window\.Players\.links\(absolute, location\.href\)\[0\]\.href/, 'the address to return to is taken again when tapped');
+    assert.match(fs.readFileSync(path.join(root, 'public/app.js'), 'utf8'), /const iosResume = !APP && !!window\.Players\?\.isIos\(\) && p\.resume_ms > 0;/, 'on an iPhone it says where you were, since VLC cannot be told where to start');
     const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
     const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15';
     assert.equal(win.Players.isIos({ userAgent: IPHONE, platform: 'iPhone', maxTouchPoints: 5 }), true, 'iPhone');
@@ -7329,6 +7330,25 @@ try {
       await b.post('/api/sync', { sources: ['iptv'] });
       await waitSync(b);
       const onno = b.as((await b.get('/api/users')).data.users[0].id);
+      // A provider that is slow with the list of episodes of a series: after the time limit there is a message, but the request goes on in
+      // the background and is NOT started again by the next try: that one waits for it and gets the list. (The list of episodes has not been
+      // asked for yet in this app: reading the list empties what was remembered.)
+      {
+        const before = S.seriesInfoCalls || 0;
+        S.delay.iptv = 2000;
+        let t1 = Date.now();
+        const slowFirst = (await onno.get('/api/sources/tv/1399?season=1&episode=1&part=iptv')).data;
+        assert.match(slowFirst.iptv.error, /not responding/, 'the first try runs into the time limit');
+        assert.ok(Date.now() - t1 < 1900, `the message comes at the time limit, not after the provider (${Date.now() - t1} ms)`);
+        t1 = Date.now();
+        const second = (await onno.get('/api/sources/tv/1399?season=1&episode=1&part=iptv')).data;
+        S.delay.iptv = 0;
+        assert.ok(second.iptv.items?.length && second.iptv.items[0].stream, `the second try gets the episode: ${JSON.stringify(second.iptv).slice(0, 120)}`);
+        assert.equal((S.seriesInfoCalls || 0) - before, 1, 'the provider is asked for the list of episodes once, not twice');
+        const third = Date.now();
+        assert.ok((await onno.get('/api/sources/tv/1399?season=1&episode=2&part=iptv')).data.iptv.items[0].stream);
+        assert.ok(Date.now() - third < 500 && (S.seriesInfoCalls || 0) - before === 1, 'and a third time it is there at once (remembered)');
+      }
       const dropParts = ({ parts, pending, ...rest }) => rest;
       // The stream links are signed with an expiry time in whole seconds; two requests shortly after each other may differ in it.
       const norm = (o) => JSON.parse(JSON.stringify({ plex: null, jellyfin: null, jellyfin2: null, jellyfin3: null, jellyfin4: null, jellyfin5: null, jellyfin6: null, kodi: null, kodi2: null, kodi3: null, kodi4: null, kodi5: null, kodi6: null, files: null, iptv: null, ...o }).replace(/([?&])e=\d+&t=[0-9a-f]+/g, '$1e=_&t=_'));
