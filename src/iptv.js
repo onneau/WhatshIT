@@ -30,6 +30,9 @@ const HOUR = 3600e3;
 const MAX_AGE = 24 * HOUR;
 const MIN_GAP = 30 * 60e3; // whoever deliberately wants to read again (button, API) waits this long after the previous attempt
 const STREAM_TTL = 24 * 3600; // how long a play address works (seconds)
+// The same title gets the same address for one half of that time (for the same person): a player such as VLC remembers where you stopped by
+// the address, so it must not be new at every tap. An address still never works longer than STREAM_TTL, and not shorter than half of it.
+const STREAM_WINDOW = STREAM_TTL / 2;
 const MAX_ENTRIES = 400000; // we do not read more entries than this per source
 const MAX_JSON = 80 * 1024 * 1024;
 const MAX_LIST = 400 * 1024 * 1024; // a whole list in one response: we read it piece by piece, so this is not a memory limit
@@ -239,7 +242,7 @@ export function createIptv({ db, conf, enabled, log }) {
   const secretOf = (src) => crypto.createHmac('sha256', installKey).update([`${brand.slug}-iptv-3`, src.id, src.url, src.user, src.password, src.secret].join('\0')).digest();
   const sign = (src, path, exp, userId, what) => crypto.createHmac('sha256', secretOf(src)).update(`${path}\0${exp}\0${userId}\0${what}`).digest('hex').slice(0, 32);
   function streamPath(src, kind, id, ext, user, what, now = Date.now()) {
-    const exp = Math.floor(now / 1000) + STREAM_TTL;
+    const exp = (Math.floor(now / 1000 / STREAM_WINDOW) + 2) * STREAM_WINDOW; // the end of the next window: between half and all of STREAM_TTL from now
     const path = `${src.id}/${kind}/${id}.${ext}`;
     return `/iptv/${path}?e=${exp}&t=${sign(src, path, exp, user.id, what)}&u=${user.id}&w=${what}`;
   }

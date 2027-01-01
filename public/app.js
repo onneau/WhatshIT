@@ -6628,8 +6628,12 @@
       // VLC on an iPhone cannot be told where to start (the link only carries the address of the stream): it starts at the beginning. So it says
       // where you were, and you go there yourself.
       const iosResume = !APP && !!window.Players?.isIos() && p.resume_ms > 0;
+      // A browser on Android tells VLC where to start, but cannot see whether VLC did it: so it shows where you were, for when VLC begins at the
+      // start anyway.
+      const androidResume = !APP && /Android/.test(navigator.userAgent) && p.resume_ms > 0;
       const hint = [...o.hint(it, many), it.in_use ? t('in use by {names}', { names: it.in_use }) : null,
-        iosResume ? t('VLC on an iPhone starts at the beginning. Go to {time} yourself.', { time: hms(p.resume_ms) }) : null].filter(Boolean).join(' · ') || null;
+        iosResume ? t('VLC on an iPhone starts at the beginning. Go to {time} yourself.', { time: hms(p.resume_ms) }) : null,
+        androidResume ? t('If VLC starts at the beginning anyway, go to {time} yourself.', { time: hms(p.resume_ms) }) : null].filter(Boolean).join(' · ') || null;
       const absolute = new URL(it.stream, location.origin).href;
       const watchBody = { type: x.type, tmdb_id: x.tmdb_id, ...o.body(it), ...(x.type === 'tv' && x.target ? { season: x.target.season, episode: x.target.episode } : {}) };
       // Playing it ourselves (in a player on this device): note that it is about to start, so that afterwards we can ask whether it was finished.
@@ -6725,7 +6729,8 @@
           here.unshift(h('a', {
             class: `svc svcbtn has${bare(logo)}`, href, onclick: linkClick,
             title: t('Opens the stream in VLC on this device. {app} asks afterwards whether you have finished it.'),
-          }, logo, h('span', {}, t('Open in {name}', { name: 'VLC' }))));
+          }, logo, h('span', {}, t('Open in {name}', { name: 'VLC' })),
+          androidResume ? h('small', {}, t('resume at {v1}', { v1: hms(p.resume_ms) })) : null));
         }
       }
       return sourceRow(o.name, hint, here);

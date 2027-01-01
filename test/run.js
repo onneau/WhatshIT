@@ -1452,6 +1452,8 @@ try {
     assert.equal(win2.Players.vlcIntent('not an address'), null);
     const jsApp = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
     assert.match(jsApp, /if \(!APP && \/Android\/\.test\(navigator\.userAgent\)\) \{\s*const href = window\.Players\?\.vlcIntent\(absolute/, 'a browser on Android offers VLC next to "Open stream here"');
+    assert.match(jsApp, /const androidResume = !APP && \/Android\/\.test\(navigator\.userAgent\) && p\.resume_ms > 0;/, 'a browser on Android shows where you were, next to the VLC button and in the hint');
+    assert.match(jsApp, /androidResume \? h\('small', \{\}, t\('resume at \{v1\}'/, 'the VLC button on Android shows the resume point');
     assert.match(jsApp, /else if \(!window\.Players\?\.isIos\(\)\) here\.push\(h\('a', \{ class: PILL, href: absolute/, 'on an iPhone or iPad there is no "Open stream here": there is VLC');
     assert.ok(!/Infuse/.test(jsApp) && !/infuse/.test(fs.readFileSync(path.join(root, 'public/players.js'), 'utf8')), 'Infuse is not offered any more');
     assert.match(fs.readFileSync(path.join(root, 'src/sources.js'), 'utf8'), /message: plain\(e\) \}\);\n      if \(unreachable\) noteKodiDown/, 'Kodi that does not answer: "no response", not "fetch failed"');
@@ -4305,6 +4307,14 @@ try {
       const path501 = src.iptv.items.find((i) => i.ext_id === 501).stream;
       const url = b.base + path501;
       X.streams.length = 0;
+      // The same title gets the same address for half a day (so that VLC can recognise it and remember where you stopped), and none lasts longer than a day.
+      const fresh = async () => (await me.get('/api/sources/movie/603')).data.iptv.items.find((i) => i.ext_id === 501).stream;
+      let one = await fresh();
+      let two = await fresh();
+      if (one !== two) { one = two; two = await fresh(); } // the half day may have changed in between, once
+      assert.equal(one, two, 'the same address for the same title');
+      const left = Number(one.match(/e=(\d+)/)[1]) - Date.now() / 1000;
+      assert.ok(left > 12 * 3600 - 10 && left <= 24 * 3600, `an address lasts between half a day and a day (${left})`);
 
       let res = await fetch(url);
       assert.equal(res.status, 200);

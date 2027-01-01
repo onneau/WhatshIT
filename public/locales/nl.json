@@ -2091,5 +2091,6 @@
   "Whatever you watch, from any source, ends up here. Sync with Plex, Jellyfin or Kodi, or mark a title as watched yourself.": "Alles wat je kijkt, uit welke bron dan ook, komt hier. Synchroniseer met Plex, Jellyfin of Kodi, of zet een titel zelf op Gezien.",
   "Under Watch you can then play it on the TV (Kodi central, via the web connection) or on this device in a video player. {app} cannot see by itself what you watch from IPTV: it asks afterwards whether you finished it, or you mark a title as Watched yourself.": "Bij Kijken kun je hem dan op de tv afspelen (Kodi centraal, via de webverbinding) of op dit apparaat in een videospeler. {app} ziet zelf niet wat je via IPTV kijkt: het vraagt het achteraf, of je zet een titel zelf op Gezien.",
   "{name} does not answer right now. Press the button to try anyway.": "{name} antwoordt nu niet. Tik op de knop om het toch te proberen.",
-  "VLC on an iPhone starts at the beginning. Go to {time} yourself.": "VLC op de iPhone begint vooraan. Spoel zelf naar {time}."
+  "VLC on an iPhone starts at the beginning. Go to {time} yourself.": "VLC op de iPhone begint vooraan. Spoel zelf naar {time}.",
+  "If VLC starts at the beginning anyway, go to {time} yourself.": "Begint VLC toch vooraan? Spoel dan zelf naar {time}."
 }
