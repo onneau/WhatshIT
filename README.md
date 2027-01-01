@@ -6,6 +6,8 @@
 
 Your movies are in Plex, your series are spread over three streaming services, and what you still wanted to watch is somewhere in a chat. WhatshIT brings it together: what you want to watch, where you left off, where you can watch it and when the next season arrives.
 
+**WhatshIT is there to keep track of what you watch, from any source.** Plex, Jellyfin, Kodi, your IPTV, a streaming service, the cinema or a DVD from the shelf: whatever you watch and wherever, it ends up on one list, per person. What WhatshIT can see (Plex, Jellyfin, Kodi and VLC) it keeps track of itself; the rest you tick off yourself with one tap. WhatshIT is not a player and not a library, but the overview on top of everything you watch.
+
 ## What makes WhatshIT special
 
 - **One button: Watch.** WhatshIT looks for the title in Plex, Jellyfin, Kodi, your file server, your IPTV and the streaming services in your country. For a series it goes straight to the episode where you left off.
@@ -38,11 +40,11 @@ WhatshIT is a website, so there is nothing to install. Open it in a recent versi
 
 | Device | How you use it | Good to know |
 | --- | --- | --- |
-| **iPhone and iPad** | In Safari. Choose Share, **Add to Home Screen** and it behaves like an app | All features of the website. **Watch** opens Plex, Jellyfin or the streaming service as a web page; you play IPTV with VLC or Infuse |
+| **iPhone and iPad** | In Safari. Choose Share, **Add to Home Screen** and it behaves like an app | All features of the website. **Watch** opens Plex, Jellyfin or the streaming service as a web page; you play IPTV with VLC |
 | **Mac, Windows, Linux** | In your browser | All features of the website |
 | **Android** (8 or newer) | In your browser or with the app | The app opens Plex, Jellyfin and streaming apps directly and gives notifications |
 | **Android TV** and Google TV | With the app | Everything with the arrows of your remote. Or choose on your phone and open on the TV, also from an iPhone |
-| **Apple TV** and other TVs | No app of its own | With **Kodi** on your TV you start movies and series from your phone, with **Play in Kodi**, or open your lists in Kodi itself with the add-on. Or open a stream from your IPTV or file server in **VLC** on your phone and send it from VLC to the TV, with AirPlay or Chromecast |
+| **Apple TV** and other TVs | No app of its own | With **Kodi** on your TV you start movies and series from your phone, with **Watch on TV**, or open your lists in Kodi itself with the add-on. Or open a stream from your IPTV or file server in **VLC** on your phone and send it from VLC to the TV, with AirPlay or Chromecast |
 
 Notifications outside the page only exist in the Android app. On other devices you see them as soon as you open WhatshIT. More about Apple is in the [handbook](docs/handbook.md#on-an-iphone-or-ipad).
 
@@ -109,7 +111,7 @@ Pick what you use and leave the rest empty.
 | **TMDB** (needed) | Search, posters, calendar, streaming services | Key | Free account at [themoviedb.org](https://www.themoviedb.org), Settings, API. Both the long and the short key work |
 | **Plex** | Your library, and watched status the same on both sides | `http://IP:32400` and your token | Plex Web: open a movie, ⋯, Get Info, View XML. The token is at the end of the address, after `X-Plex-Token=` |
 | **Jellyfin** (up to six) | The same as with Plex, each server with a name of its own | `http://IP:8096` and an API key | Jellyfin: Dashboard, API Keys, new key |
-| **Kodi** (up to six) | The same, plus **Play in Kodi** | `http://IP:8080`, username and password | Kodi: Settings, Services, Control, **Allow remote control via HTTP** |
+| **Kodi** (up to six) | The same, plus **Watch on TV** | `http://IP:8080`, username and password | Kodi: Settings, Services, Control, **Allow remote control via HTTP** |
 | **Radarr** | Request movies with one tap | `http://IP:7878` and API key | Radarr: Settings, General |
 | **Sonarr** | Request series with one tap | `http://IP:8989` and API key | Sonarr: Settings, General |
 | **OMDb** | Ratings from IMDb, Rotten Tomatoes and Metacritic | Key | Free at [omdbapi.com](https://www.omdbapi.com/apikey.aspx). Click the link in the email first |

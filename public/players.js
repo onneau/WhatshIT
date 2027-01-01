@@ -1,7 +1,6 @@
-/* Players for an iPhone or iPad (and VLC from a browser on Android). Safari cannot play every format that an IPTV provider sends (MKV, for example), but the apps VLC and Infuse can,
- * and both can be opened with a link that carries the address of the stream (x-callback-url):
+/* Players for an iPhone or iPad (and VLC from a browser on Android). Safari cannot play every format that an IPTV provider sends (MKV, for example), but the app VLC can,
+ * and it can be opened with a link that carries the address of the stream (x-callback-url):
  *   vlc-x-callback://x-callback-url/stream?url=<address>     (VLC for iOS and iPadOS)
- *   infuse://x-callback-url/play?url=<address>               (Infuse)
  * The address is the one of this server, with the signature that every stream address has (src/iptv.js). Nothing is stored anywhere. */
 (function () {
   // iPhone and iPod say so in the user agent; an iPad with the default settings pretends to be a Mac, but a Mac has no touch screen.
@@ -15,7 +14,6 @@
     const url = encodeURIComponent(String(address));
     return [
       { name: 'VLC', href: `vlc-x-callback://x-callback-url/stream?url=${url}` },
-      { name: 'Infuse', href: `infuse://x-callback-url/play?url=${url}` },
     ];
   }
   // Android in a browser: Chrome starts an app from an "intent" address. VLC takes a stream that is given to it like this, and starts at the

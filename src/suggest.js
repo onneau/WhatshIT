@@ -62,7 +62,8 @@ export function createSuggest({ db, tmdb, themes }) {
 
   return {
     // Returns { page(n) -> { items, more }, because }: because = the names of the genres behind "auto".
-    async reader(userId, choice) {
+    // wide: also the lesser-known titles (a lower score, fewer votes), for when what fits your choice well has run out.
+    async reader(userId, choice, { wide = false } = {}) {
       const { type, genre, lang, theme } = cleanChoice(choice);
       const row = GENRES.find(([k]) => k === genre);
       const plans = [];
@@ -87,7 +88,7 @@ export function createSuggest({ db, tmdb, themes }) {
         because: [...because].slice(0, TOP),
         // Films and series take turns.
         async page(n) {
-          const got = await Promise.all(plans.map((p) => tmdb.suggest(p.kind, { genres: p.ids, keys: p.keys, all: p.all, lang, page: n })));
+          const got = await Promise.all(plans.map((p) => tmdb.suggest(p.kind, { genres: p.ids, keys: p.keys, all: p.all, lang, page: n, wide })));
           const longest = Math.max(0, ...got.map((g) => g.items.length));
           return { items: Array.from({ length: longest }, (_, i) => got.map((g) => g.items[i])).flat().filter(Boolean), more: got.some((g) => g.more) };
         },

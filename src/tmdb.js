@@ -262,11 +262,12 @@ export function createTmdb({ cfg, db }) {
     },
     // Well-liked titles by genre (one of these numbers, or all of them with `all`) and by the language they were made in (see suggest.js).
     // With keys (keyword numbers, one of them is enough) it is the theme of a suggestion.
-    async suggest(kind, { genres = [], keys = [], all = false, lang = '', page = 1 }) {
+    // With wide the lesser-known ones too: a lower score and fewer votes.
+    async suggest(kind, { genres = [], keys = [], all = false, lang = '', page = 1, wide = false }) {
       const small = lang && lang !== 'en'; // a film in Dutch never gets the number of votes of one from Hollywood
       const r = await api(`/discover/${kind}`, {
         include_adult: 'false', sort_by: 'popularity.desc', page,
-        'vote_average.gte': small ? 6 : 6.5, 'vote_count.gte': small ? 20 : 300,
+        'vote_average.gte': wide ? 5.5 : small ? 6 : 6.5, 'vote_count.gte': wide ? (small ? 5 : 30) : small ? 20 : 300,
         ...(genres.length ? { with_genres: genres.join(all ? ',' : '|') } : {}),
         ...(keys.length ? { with_keywords: keys.join('|') } : {}),
         ...(lang ? { with_original_language: lang === 'zh' ? 'zh|cn' : lang } : {}), // TMDB has a code of its own for Cantonese

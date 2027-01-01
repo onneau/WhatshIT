@@ -605,6 +605,8 @@ function ensureColumns(db) {
     const keep = db.prepare('UPDATE users SET house_calendar = 1 WHERE name = ? COLLATE NOCASE');
     for (const name of brand.houseCalendar) keep.run(name);
   }
+  // The languages whose versions come first at IPTV (3.41.0): JSON, ['nl', 'en']. Empty = not chosen yet: then the language of the edition counts.
+  if (!hasColumn(db, 'users', 'iptv_langs')) db.exec('ALTER TABLE users ADD COLUMN iptv_langs TEXT');
   // What somebody chose at "What shall I watch?" (3.36.0): JSON, { type, genre, lang } and since 3.40.0 theme. See suggest.js.
   if (!hasColumn(db, 'users', 'suggest')) db.exec('ALTER TABLE users ADD COLUMN suggest TEXT');
   // 1 = a new account that still has to go through "Get started" (3.36.0).

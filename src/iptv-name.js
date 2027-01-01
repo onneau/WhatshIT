@@ -1,4 +1,5 @@
 import { words } from './match.js';
+import brand from './brand.js';
 
 // Names as an IPTV provider gives them, reduced to title and year. Separate from iptv.js, so the m3u reader can use it too.
 
@@ -52,3 +53,48 @@ export function marksOf(raw) {
 }
 
 export const normTitle = (tt) => words(tt).join(' ');
+
+// The language of a version at the provider, as a two-letter code ('nl', 'en'), or '' when nothing says. Only what is really there: a tag
+// in front of the name ("NL - Dune", "|EN| Dune", "[NL] Dune"), a tag in the name or the category ("|NL| FILMS"), or the word itself
+// (Dutch, English). "NL SUB" is a film with Dutch subtitles, not a Dutch film: that says nothing about the language either. Only Dutch and
+// English are recognised: what you choose to come first is one of those two.
+const TAGS = { nl: 'nl', nld: 'nl', dut: 'nl', dutch: 'nl', nederlands: 'nl', en: 'en', eng: 'en', uk: 'en', gb: 'en', us: 'en', usa: 'en', english: 'en', engels: 'en' };
+const SUBS = new Set(['sub', 'subs', 'subbed', 'nlsub', 'ensub']);
+const codeOfTag = (tag) => {
+  const w = String(tag).toLowerCase().split(/[\s+/,.&-]+/).filter(Boolean);
+  if (!w.length || w.some((x) => SUBS.has(x))) return '';
+  return w.map((x) => TAGS[x]).find(Boolean) || '';
+};
+export function langOf(name, category) {
+  const text = String(name ?? '').normalize('NFKC');
+  // In front of the name, up to three tags one after the other, as parseName takes them off.
+  let s = text;
+  for (let i = 0; i < 3; i++) {
+    const m = /^\s*(?:\|([A-Za-z0-9+ ]{1,8})\||\[([A-Za-z0-9+ ]{1,8})\]|\(([A-Z0-9+ ]{2,8})\)|([A-Z]{2,3})\s*[|:\-–]+\s+|([A-Z]{2,3})\|)\s*/.exec(s);
+    if (!m) break;
+    const c = codeOfTag(m[1] || m[2] || m[3] || m[4] || m[5]);
+    if (c) return c;
+    s = s.slice(m[0].length);
+  }
+  const inside = [...text.matchAll(/\|([^|]{1,12})\||\[([^\]]{1,12})\]/g)].map((m) => codeOfTag(m[1] || m[2])).find(Boolean);
+  if (inside) return inside;
+  const cat = String(category ?? '').normalize('NFKC');
+  const head = /^\s*(?:\|([A-Za-z0-9+ ]{1,8})\||\[([A-Za-z0-9+ ]{1,8})\]|([A-Z]{2,3})\s*[|:\-–]+\s*|([A-Z]{2,3})\|)/.exec(cat);
+  const fromHead = head && codeOfTag(head[1] || head[2] || head[3] || head[4]);
+  if (fromHead) return fromHead;
+  const word = /\b(nederlands|dutch|engels|english)\b/i.exec(`${text} ${cat}`);
+  return word ? codeOfTag(word[1]) : '';
+}
+
+// What is stored or sent as the languages that come first at IPTV, checked: Dutch and English only, each once, in the order given.
+export const cleanIptvLangs = (v) => (Array.isArray(v) ? [...new Set(v.filter((c) => c === 'nl' || c === 'en'))] : null);
+
+// The languages whose versions come first at IPTV, in this order: what this person chose, otherwise what goes with the language of this
+// edition (Dutch: Dutch, then English; otherwise English). An empty list is a choice too: no preference.
+export function iptvLangs(u) {
+  let v = u?.iptv_langs;
+  try {
+    if (typeof v === 'string') v = JSON.parse(v);
+  } catch { v = null; }
+  return cleanIptvLangs(v) ?? (brand.language === 'nl' ? ['nl', 'en'] : ['en']);
+}

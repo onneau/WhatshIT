@@ -1417,3 +1417,12 @@ html.insetup :is(.tabs, .subbar, #searchbtn, #searchform) { display: none !impor
 .tvfacts li.warn::before { background: var(--sand); }
 .tvfacts li.warn { color: var(--text); }
 .tvresult:empty { display: none; }
+
+/* IPTV: the versions in a language that you did not choose, folded away behind the ones you did */
+.otherlangs { margin-top: 6px; }
+.otherlangs > summary { padding: 10px 0; cursor: pointer; color: var(--muted); font-size: 14px; }
+.langpick select { max-width: 320px; }
+
+/* What shall I watch?: the end of what fits, with a button for the lesser-known titles */
+.suggend { margin: 20px 0 8px; text-align: center; }
+.widen { margin: 12px auto 0; display: flex; }

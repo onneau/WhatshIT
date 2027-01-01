@@ -1,7 +1,7 @@
 {
   "name": "whatshit",
-  "version": "3.40.0",
-  "description": "Fast self-hosted watch tracker for movies and series with multiple users, a release calendar and write-back to Plex and Jellyfin, plus an Android app to open titles; linked to Sonarr and Radarr",
+  "version": "3.41.0",
+  "description": "Fast self-hosted watch tracker to keep track of what you watch, from any source (Plex, Jellyfin, Kodi, IPTV, streaming services): movies and series with multiple users, a release calendar and write-back to Plex and Jellyfin, plus an Android app to open titles; linked to Sonarr and Radarr",
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",

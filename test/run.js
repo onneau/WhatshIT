@@ -874,6 +874,13 @@ try {
     assert.deepEqual(calls().sort(), ['/discover/movie?|it|20', '/discover/tv?|it|20'], 'nonsense is no theme');
     await get('genre=drama&theme=&lang=sv');
     assert.deepEqual(calls().sort(), ['/discover/movie?18|sv|20', '/discover/tv?18|sv|20'], 'without a theme everything is as before');
+    // "More" at the end of what fits: the lesser-known titles too (a lower score and fewer votes), asked for by the website.
+    await get('genre=comedy&theme=&lang=da&wide=1');
+    assert.deepEqual(calls().sort(), ['/discover/movie?35|da|5', '/discover/tv?35|da|5'], 'wide, a small language: five votes are enough');
+    await get('genre=western&theme=&lang=&wide=1&type=movie');
+    assert.deepEqual(calls(), ['/discover/movie?37||30'], 'wide: thirty votes instead of three hundred');
+    await get('genre=western&theme=&lang=&type=movie');
+    assert.deepEqual(calls(), ['/discover/movie?37||300'], 'without wide everything is as before');
     // The website offers the same themes as the server knows, at Discover and at "What shall I watch?".
     const { themeKeys } = await import(new URL('../src/themes.js', import.meta.url));
     const js = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
@@ -881,6 +888,8 @@ try {
     assert.deepEqual([...list.matchAll(/\['(\w+)', t\('/g)].map((m) => m[1]), themeKeys(), 'the same themes, in the same order');
     assert.match(js, /select\('sg-theme', t\('Theme'\), \[\['', t\('No theme'\)\], \.\.\.THEMES\]/, 'a theme can be chosen at "What shall I watch?"');
     assert.match(js, /theme: st\.theme, page: next/, 'and is sent with the question');
+    assert.match(js, /\.\.\.\(wide \? \{ wide: '1' \} : \{\}\)/, 'the end of the list has a button for the lesser-known titles, and the question says so');
+    assert.match(js, /function widenBlock\(\)/);
     assert.match(js, /\.\.\.\(st\.theme \? \[\] : \[\['auto', t\('What I watch a lot'\)\]\]\)/, 'with a theme "what I watch a lot" is not offered');
   });
 
@@ -942,7 +951,9 @@ try {
     assert.ok(js.includes("pillIcon('list')") && js.includes('function pillLink('), 'buttons without a logo get a picture in the place of the logo');
     assert.ok(!/\.kgroup/.test(css) && !js.includes('function playGroup('), 'where it plays is chosen once at the top: no groups with a caption of their own in every source');
     assert.match(js, /function playTargets\(\)/, 'one list of places to play: this device, the paired TVs, and the Kodi\'s without a TV');
-    assert.match(js, /t\('Play on'\)/, 'and the choice says what it is for');
+    assert.match(js, /t\('Watch on'\)/, 'and the choice says what it is for');
+    assert.ok(!/t\('Play in Kodi'\)|t\('Play on \{name\}'|t\('Start Kodi and play'\)|t\('Kodi on the TV'\), kodis/.test(js), 'on a TV it is always "Watch on TV", never "Play in Kodi"');
+    assert.ok((js.match(/t\('Watch on TV'\)/g) || []).length >= 3, 'the buttons for the TV (Plex, Jellyfin, Kodi, IPTV) say the same');
     assert.ok(/\.wrow \{[^}]*display: grid/.test(css), 'the name of a source stands above its buttons, like a country of streaming services');
   });
 
@@ -1362,7 +1373,7 @@ try {
     assert.equal((await fetch(`${app.base}/src/db.js`)).status, 404);
   });
 
-  await step('home screen and players for an iPhone: manifest with the name, icons as PNG, VLC and Infuse links', async () => {
+  await step('home screen and players for an iPhone: manifest with the name, icons as PNG, the VLC link', async () => {
     // The page points to the manifest and the icon (also without login: the login page needs them too).
     const page = await (await fetch(`${app.base}/`)).text();
     assert.match(page, /<link rel="manifest" href="manifest\.webmanifest">/);
@@ -1397,14 +1408,13 @@ try {
     assert.equal(pngSize(Buffer.from(await touch.arrayBuffer())), '180x180', 'the icon for the iPhone home screen');
     assert.equal((await fetch(`${app.base}/manifest.webmanifest`, { headers: { 'If-None-Match': res.headers.get('etag') } })).status, 304);
 
-    // VLC and Infuse: the link carries the whole address of the stream, encoded, and nothing else.
+    // VLC: the link carries the whole address of the stream, encoded, and nothing else (Infuse is not offered).
     const win = {};
     vm.runInNewContext(fs.readFileSync(path.join(root, 'public/players.js'), 'utf8'), { window: win });
     const stream = 'https://app.example/iptv/0/movie/501.mkv?e=1800000000&t=abc_DEF-123';
     const enc = encodeURIComponent(stream);
     assert.deepEqual(JSON.parse(JSON.stringify(win.Players.links(stream))), [
       { name: 'VLC', href: `vlc-x-callback://x-callback-url/stream?url=${enc}` },
-      { name: 'Infuse', href: `infuse://x-callback-url/play?url=${enc}` },
     ]);
     assert.equal(decodeURIComponent(win.Players.links(stream)[0].href.split('url=')[1]), stream, 'the address survives the encoding');
     const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
@@ -1427,6 +1437,9 @@ try {
     assert.equal(win2.Players.vlcIntent('not an address'), null);
     const jsApp = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
     assert.match(jsApp, /if \(!APP && \/Android\/\.test\(navigator\.userAgent\)\) \{\s*const href = window\.Players\?\.vlcIntent\(absolute/, 'a browser on Android offers VLC next to "Open stream here"');
+    assert.match(jsApp, /else if \(!window\.Players\?\.isIos\(\)\) here\.push\(h\('a', \{ class: PILL, href: absolute/, 'on an iPhone or iPad there is no "Open stream here": there is VLC');
+    assert.ok(!/Infuse/.test(jsApp) && !/infuse/.test(fs.readFileSync(path.join(root, 'public/players.js'), 'utf8')), 'Infuse is not offered any more');
+    assert.match(fs.readFileSync(path.join(root, 'src/sources.js'), 'utf8'), /message: plain\(e\) \}\);\n      if \(unreachable\) noteKodiDown/, 'Kodi that does not answer: "no response", not "fetch failed"');
   });
 
   await step('language and name: the same code for every release, and the translation files are right', async () => {
@@ -7479,6 +7492,84 @@ try {
       S.jfSessions.length = 0;
       S.jfPlays.length = 0;
       S.jellyfinDown = false;
+      await b.stop();
+    }
+  });
+
+  await step('IPTV: the versions in your own language come first, the rest is folded away, and a preference can be chosen', async () => {
+    const { langOf, cleanIptvLangs } = await import(new URL('../src/iptv-name.js', import.meta.url));
+    // What says a language, and what does not: only what is really there.
+    const lang = (name, category) => langOf(name, category);
+    assert.deepEqual([
+      lang('NL - Whiplash (2014)'), lang('|NL| Whiplash'), lang('Whiplash [NL]'), lang('Whiplash', '|NL| FILMS'), lang('Whiplash', 'NL - ACTIE'), lang('Whiplash', 'Nederlands'),
+      lang('EN - Whiplash'), lang('UK - Whiplash'), lang('Whiplash (2014)', 'ENGLISH'), lang('ES - Whiplash (2014)', '|ES| DRAMA'), lang('Whiplash |EXYU| STRANI'),
+      lang('Up - Whiplash'), lang('NL SUB - Whiplash'), lang('Whiplash', 'NL SUB'), lang(undefined, null),
+    ], ['nl', 'nl', 'nl', 'nl', 'nl', 'nl', 'en', 'en', 'en', '', '', '', '', '', ''], 'a tag, a category or the word; Dutch subtitles and unknown codes say nothing');
+    assert.deepEqual([cleanIptvLangs(['en', 'nl', 'en', 'de']), cleanIptvLangs([]), cleanIptvLangs('nl'), cleanIptvLangs(null)], [['en', 'nl'], [], null, null]);
+
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+    const peek = (sql, ...args) => {
+      const d = new DatabaseSync(path.join(b.dir, DB_FILE));
+      try { return d.prepare(sql).all(...args); } finally { d.close(); }
+    };
+    try {
+      const ik = (await b.get('/api/users')).data.users[0];
+      const me = b.as(ik.id);
+      assert.deepEqual((await me.get('/api/me')).data.iptv_langs, ['en'], 'an English installation: English first, until you choose');
+      assert.equal((await me.put('/api/me', { iptv_langs: ['nl', 'en'] })).data.iptv_langs.join(), 'nl,en');
+      // A provider with a version of The Matrix in many languages: the Dutch and the English one are far down the list of the provider.
+      const now = Date.now();
+      const d = new DatabaseSync(path.join(b.dir, DB_FILE));
+      d.prepare("INSERT INTO iptv_sources(user_id, kind, label, url, username, password, secret, created_at, refreshed_at, status, status_ok) VALUES(?, 'xtream', 'Mijn IPTV', 'http://iptv.example:8080', 'nepgebruiker', 'neppass', 'geheim', ?, ?, 'ok', 1)").run(ik.id, now, now);
+      const add = d.prepare("INSERT INTO iptv_items(source_id, kind, ext_id, name, norm, year, category, ext, seen_at) VALUES((SELECT id FROM iptv_sources), 'movie', ?, ?, 'matrix', 1999, ?, 'mkv', ?)");
+      const versions = [['ES', 'DRAMA'], ['FR', 'TOP CINEMA'], ['PL', 'FILMY 4K'], ['AR', 'AFLAM'], ['DE', 'KINO'], ['IT', 'FILM'], ['TR', 'YABANCI'], ['RU', 'KINO'], ['SE', 'FILM'],
+        ['EN', 'MOVIES'], ['NL', 'FILMS'], ['PT', 'FILMES']];
+      versions.forEach(([code, cat], i) => add.run(7000 + i, `${code} - The Matrix (1999)`, `|${code}| ${cat}`, now));
+      d.close();
+
+      const rows = async () => (await me.get('/api/sources/movie/603?part=iptv')).data.iptv.items;
+      let list = await rows();
+      assert.deepEqual(list.slice(0, 2).map((x) => [x.lang, x.other || false]), [['nl', false], ['en', false]], 'Dutch first, then English');
+      assert.equal(list.length, 8, 'eight versions per source, in place of five in the order of the provider');
+      assert.equal(list.filter((x) => x.other).length, 6, 'the rest is marked: the website folds it away behind "Other languages"');
+      assert.equal(list.every((x) => !x.other === ['nl', 'en'].includes(x.lang)), true);
+      assert.equal(JSON.stringify(list).includes('neppass'), false, 'no login in the answer');
+
+      // A choice: English first, English only, or none at all.
+      assert.equal((await me.put('/api/me', { iptv_langs: ['en', 'nl'] })).data.iptv_langs.join(), 'en,nl');
+      list = await rows();
+      assert.deepEqual(list.slice(0, 2).map((x) => x.lang), ['en', 'nl']);
+      assert.equal((await me.put('/api/me', { iptv_langs: ['en'] })).data.iptv_langs.join(), 'en');
+      list = await rows();
+      assert.deepEqual([list[0].lang, list.filter((x) => !x.other).length], ['en', 1], 'only English is in front');
+      assert.equal((await me.put('/api/me', { iptv_langs: [] })).data.iptv_langs.length, 0, 'no preference is a choice too');
+      list = await rows();
+      assert.equal(list.some((x) => x.other), false, 'no preference: nothing is folded away');
+      assert.equal(list[0].lang, null, 'and the order of the provider stays (the first one has no Dutch or English tag)');
+      assert.equal((await me.put('/api/me', { iptv_langs: 'nl' })).status, 400, 'a list, with Dutch and English only');
+      assert.equal(peek('SELECT iptv_langs FROM users WHERE id = ?', ik.id)[0].iptv_langs, '[]');
+
+      // Without a version in the chosen language everything stays as it was: nothing is folded away for nothing.
+      await me.put('/api/me', { iptv_langs: ['nl'] });
+      const d2 = new DatabaseSync(path.join(b.dir, DB_FILE));
+      d2.prepare("DELETE FROM iptv_items WHERE name LIKE 'NL - %'").run();
+      d2.close();
+      list = await rows();
+      assert.equal(list.some((x) => x.other), false, 'no Dutch version: all of them are shown');
+
+      // What is chosen can be played even when it is far down: the check "does this belong to the title" has no limit.
+      const far = peek("SELECT ext_id FROM iptv_items WHERE name LIKE 'PT - %'")[0].ext_id;
+      const play = await me.post('/api/iptv/watch', { type: 'movie', tmdb_id: 603, ext_id: far, source_id: peek('SELECT id FROM iptv_sources')[0].id });
+      assert.notEqual(play.status, 404, JSON.stringify(play.data));
+      // An installation in Dutch starts with Dutch first, then English.
+      const nl = await startApp({ LANGUAGE: 'nl', APP_NAME: 'Kijklijst' });
+      try {
+        const u = (await nl.get('/api/users')).data.users[0];
+        assert.deepEqual((await nl.as(u.id).get('/api/me')).data.iptv_langs, ['nl', 'en']);
+      } finally {
+        await nl.stop();
+      }
+    } finally {
       await b.stop();
     }
   });

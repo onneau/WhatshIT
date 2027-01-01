@@ -5,6 +5,7 @@ import { t } from './i18n.js';
 import { parseAvatar } from './avatars.js';
 import { JELLYFIN_IDS } from './jellyfin-ids.js';
 import { cleanChoice } from './suggest.js';
+import { cleanIptvLangs, iptvLangs } from './iptv-name.js';
 
 const clean = (v) => (typeof v === 'string' ? v.trim() : v);
 
@@ -87,6 +88,7 @@ export function createUsers({ db, cfg }) {
     suggest: cleanChoice(u.suggest), // what they chose at "What shall I watch?": { type, genre, lang, theme }
     setup: !!u.setup, // a new account that still has to go through "Get started"
     hide_langs: hideLangs(u), // languages left out of Discover: { movie: [], tv: [] }
+    iptv_langs: iptvLangs(u), // the languages that come first at IPTV: ['nl', 'en'], [] = no preference
     avatar: u.avatar || null, // 'icon:<name>:<colour>' or 'img:<number>', empty = the standard picture
   });
 
@@ -120,6 +122,7 @@ export function createUsers({ db, cfg }) {
       out.lists++;
     }
     db.prepare('UPDATE users SET hide_langs = (SELECT hide_langs FROM users WHERE id = ?) WHERE id = ?').run(from, to);
+    db.prepare('UPDATE users SET iptv_langs = (SELECT iptv_langs FROM users WHERE id = ?) WHERE id = ?').run(from, to);
     // The picture goes along too (an icon is just a value; an uploaded picture is a copy of the bytes).
     const pic = db.prepare('SELECT avatar FROM users WHERE id = ?').get(from);
     if (pic?.avatar) {
@@ -218,6 +221,12 @@ export function createUsers({ db, cfg }) {
     // Only fields that are sent along change. plex_token "" wipes the token, leaving it out leaves it as it is.
     setHideLangs(id, v) {
       db.prepare('UPDATE users SET hide_langs = ? WHERE id = ?').run(JSON.stringify(hideLangs({ hide_langs: v })), id);
+    },
+
+    setIptvLangs(id, v) {
+      const list = cleanIptvLangs(v);
+      if (!list) throw httpError(400, t('Choose Dutch, English or both.'));
+      db.prepare('UPDATE users SET iptv_langs = ? WHERE id = ?').run(JSON.stringify(list), id);
     },
 
     setSuggest(id, v) {

@@ -616,6 +616,7 @@ route('PUT', /^\/api\/me$/, async ({ user, body }) => {
   users.update(user.id, own);
   if (body.hide_langs !== undefined) users.setHideLangs(user.id, body.hide_langs);
   if (body.suggest !== undefined) users.setSuggest(user.id, body.suggest);
+  if (body.iptv_langs !== undefined) users.setIptvLangs(user.id, body.iptv_langs);
   if (body.setup === false) users.setSetup(user.id, false); // "Get started" is done; it never starts again by itself
   return users.pub(users.get(user.id));
 });
@@ -1005,7 +1006,7 @@ route('GET', /^\/api\/discover$/, async ({ query, user }) => {
 route('GET', /^\/api\/suggest\/genres$/, async () => ({ genres: genreList() }));
 route('GET', /^\/api\/suggest$/, async ({ query, user }) => {
   const choice = { type: query.get('type') || '', genre: query.get('genre') ?? 'auto', lang: query.get('lang') || '', theme: query.get('theme') || '' };
-  const from = await suggest.reader(user.id, choice);
+  const from = await suggest.reader(user.id, choice, { wide: query.get('wide') === '1' });
   const hidden = queries.dismissedKeys(user.id);
   const r = await fullPage(query.get('page'), (page) => from.page(page), (items) => queries.decorate(user.id,
     items.filter((x) => !hidden.has(`${x.type}:${x.tmdb_id}`) && (choice.lang || !unwantedLang(user, x)))).filter(({ state: s }) => s.status === 'unseen' && !s.watchlist && !(s.lists > 0)));

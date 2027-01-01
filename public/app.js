@@ -1582,6 +1582,7 @@
     let more = false;
     let seq = 0;
     let shownLater = 0;
+    let wide = false; // "More" at the end: also the lesser-known titles (a lower score, fewer votes). Not kept: the next time it starts strict again.
     const SUGG_LATER = 12;
 
     const LANG_FIRST = ['nl', 'en', 'de', 'fr', 'es', 'it', 'da', 'sv', 'no', 'ko', 'ja'];
@@ -1603,7 +1604,7 @@
     const save = () => api('/api/me', { suggest: { type: st.type, genre: st.genre, lang: st.lang, theme: st.theme } }, 'PUT').then((me) => { S.me = me; }, () => {});
 
     async function fetchMore(my) {
-      const p = new URLSearchParams({ type: st.type, genre: st.genre, lang: st.lang, theme: st.theme, page: next });
+      const p = new URLSearchParams({ type: st.type, genre: st.genre, lang: st.lang, theme: st.theme, page: next, ...(wide ? { wide: '1' } : {}) });
       const r = await api(`/api/suggest?${p}`);
       if (my !== seq) return false;
       const have = new Set(items.map((x) => `${x.type}:${x.tmdb_id}`));
@@ -1621,7 +1622,7 @@
       const x = items[at];
       if (!x) {
         return fill(big, empty(items.length ? t('Those were all of them') : t('No suggestion found'), t('Choose another genre, theme or language.')),
-          items.length ? h('button', { class: 'btn', type: 'button', onclick: () => { at = 0; show(true); } }, t('Start again')) : null), fill(rest);
+          items.length ? h('button', { class: 'btn', type: 'button', onclick: () => { at = 0; show(true); } }, t('Start again')) : null), fill(rest, widenBlock());
       }
       const leave = () => { S.kind = 'trending'; saveFilters(); renderView(); };
       const other = h('button', { class: 'btn', type: 'button', onclick: () => step() }, t('Something else'));
@@ -1649,10 +1650,31 @@
       drawRest();
       if (focus) other.focus({ preventScroll: true });
     }
+    // At the end of what fits your choice: say so, and offer "More": the same choice with a lower score and fewer votes. Once that is done too,
+    // that was really all.
+    function widenBlock() {
+      return h('div', { class: 'suggend' },
+        h('p', { class: 'note' }, wide ? t('That was everything for this choice.') : t('That was everything that fits your choice well.')),
+        wide ? null : h('button', { class: 'btn widen', type: 'button', onclick: async (e) => {
+          const b = e.currentTarget;
+          b.disabled = true;
+          const my = seq;
+          try {
+            wide = true;
+            next = 1;
+            more = true;
+            await show();
+          } catch (err) {
+            wide = false;
+            if (my === seq) { b.disabled = false; toast(err.message, 'error'); }
+          }
+        } }, t('More: also lesser-known titles')));
+    }
     // The cards below the big one: twelve at a time, and "Load more" for the next twelve.
     function drawRest() {
       const later = items.slice(at + 1, at + 1 + shownLater);
-      const moreBtn = items.length > at + 1 + shownLater || more
+      const end = !(items.length > at + 1 + shownLater || more);
+      const moreBtn = !end
         ? h('button', { class: 'btn more', type: 'button', onclick: async (e) => {
           const b = e.currentTarget;
           b.disabled = true;
@@ -1663,7 +1685,7 @@
             drawRest();
           } catch (err) { b.disabled = false; toast(err.message, 'error'); }
         } }, t('Load more')) : null;
-      fill(rest, later.length ? [h('h2', { class: 'part-h' }, t('Also something for you')), h('div', { class: 'grid' }, later.map((it) => card(it))), moreBtn] : null);
+      fill(rest, later.length ? [h('h2', { class: 'part-h' }, t('Also something for you')), h('div', { class: 'grid' }, later.map((it) => card(it))), moreBtn] : null, end ? widenBlock() : null);
     }
     const step = () => { at++; show(true).catch(failed); };
     const failed = (e) => fill(big, h('div', { class: 'empty' }, h('h2', {}, t('Loading failed')), h('p', {}, e.message),
@@ -1671,6 +1693,7 @@
 
     async function load() {
       seq++;
+      wide = false;
       items = [];
       at = 0;
       next = 1;
@@ -1899,7 +1922,7 @@
                 : list === 'wanted'
                   ? empty(t('Nothing requested'), t("Titles you requested from Radarr or Sonarr that aren't in yet are listed here. As soon as they're in Plex, Jellyfin or Kodi, they move to the library."))
                   : list === 'seen'
-                    ? empty(t('Nothing seen yet'), t('Sync with Plex, Jellyfin or Kodi, or mark a title as watched.'))
+                    ? empty(t('Nothing seen yet'), t('Whatever you watch, from any source, ends up here. Sync with Plex, Jellyfin or Kodi, or mark a title as watched yourself.'))
                     : empty(t('Your library is still empty'), t("The library is what you have at home: what's in Plex, Jellyfin, Kodi, Radarr or Sonarr. Enter those under Settings, Connections and choose Sync. Or search for a title in Discover.")),
         (n) => bar.setCount(tn(n, '{n} title', '{n} titles', { n: nf.format(n) })),
         x.makeCard || (list === 'watchlist' ? groupCard : undefined),
@@ -2923,7 +2946,7 @@
       ],
       help: [t('Your provider gives you an “Xtream” login: a server, a username and a password. If you only have an m3u link, they are in the link: the part after username= and password=.'),
         t('{app} reads the list of movies and series from your provider (no live TV) and shows on a title that it is available.'),
-        t('Under Watch you can then play it on the TV (Kodi central, via the web connection) or on this device in a video player. {app} does not track what you watched from IPTV: mark a title as Watched yourself.'),
+        t('Under Watch you can then play it on the TV (Kodi central, via the web connection) or on this device in a video player. {app} cannot see by itself what you watch from IPTV: it asks afterwards whether you finished it, or you mark a title as Watched yourself.'),
         t('If your provider only allows one connection at a time, close any other stream first before you start a new one.')],
     },
     {
@@ -3429,7 +3452,6 @@
       S.cfg.plex ? { id: 'plex', name: 'Plex', why: t('To play what is on the Plex server.'), pkgs: ['com.plexapp.android'], web: 'https://www.plex.tv/media-server-downloads/#plex-app' } : null,
       jellyfinList().length ? { id: 'jellyfin', name: 'Jellyfin', why: t('To play what is on the Jellyfin server.'), pkgs: [onTv() ? 'org.jellyfin.androidtv' : 'org.jellyfin.mobile'], web: 'https://jellyfin.org/downloads/clients/' } : null,
       S.cfg.kodi && !ios ? { id: 'kodi', name: 'Kodi', why: t('For the films and series that Kodi plays.'), pkgs: ['org.xbmc.kodi'], web: 'https://kodi.tv/download/' } : null, // (not for sale on an iPhone)
-      ios ? { id: 'infuse', name: 'Infuse', why: t('Another player for streams. {app} shows it next to VLC when you play an IPTV stream.'), pkgs: [], web: 'https://firecore.com/infuse' } : null,
     ].filter(Boolean);
   }
 
@@ -4799,6 +4821,23 @@
     return box;
   }
 
+  // Which language of a movie or series comes first at IPTV. Kept with your account, so it is the same on every device.
+  function iptvLangBox() {
+    const options = [['nl,en', t('Dutch, then English')], ['nl', t('Dutch')], ['en,nl', t('English, then Dutch')], ['en', t('English')], ['', t('No preference')]];
+    const current = (S.me?.iptv_langs || []).join(',');
+    const sel = h('select', { class: 'field', id: 'iptv-langs', 'aria-label': t('Language that comes first') },
+      options.map(([v, label]) => h('option', { value: v, selected: v === current }, label)));
+    sel.addEventListener('change', async () => {
+      try {
+        S.me = await api('/api/me', { iptv_langs: sel.value ? sel.value.split(',') : [] }, 'PUT');
+        toast(t('Saved'));
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+    });
+    return h('div', { class: 'langpick' }, sel);
+  }
+
   // My IPTV: an Xtream login of your own or m3u list. The login goes to the server and never comes back in the screen.
   // Who is watching through IPTV now (names and sources, no titles), with a button to stop a stream for who may do that.
   function iptvNowBox() {
@@ -5728,6 +5767,10 @@
       ],
       kodi: () => tvHub(admin, connBox),
       iptv: () => [
+        h('div', {},
+          h('h2', {}, t('Language of the versions')),
+          h('p', { class: 'lead' }, t('A provider often has a version of a movie or series in every language. The language you choose comes first at Watch, and the other languages are folded away behind it. Without a version in that language you see all of them.')),
+          iptvLangBox()),
         admin ? h('div', {},
           h('h2', {}, t('IPTV of the household')),
           h('p', { class: 'lead' }, t('The provider that everybody of the household may use. Under Users you decide who belongs to it.')),
@@ -5789,6 +5832,7 @@
       about: () => [
         h('div', {},
           h('h2', {}, t('About')),
+          h('p', { class: 'lead' }, t('{app} keeps track of what you watch, from any source: Plex, Jellyfin, Kodi, IPTV, a streaming service or the cinema. What it can see itself it keeps up to date; the rest you mark as watched with one tap.')),
           h('p', { class: 'lead' }, t('This product uses the TMDB API but is not endorsed or certified by TMDB. Streaming service information comes from JustWatch.'))),
       ],
     };
@@ -5798,7 +5842,7 @@
     const section = Object.hasOwn(sections, sub) ? sections[sub] : sections.display;
     if (guide || welcome) root.subnav = null;
     append(root, [guide ? h('div', { class: 'guide' }, guideHead, connBox, guideFoot)
-      : welcome ? h('div', { class: 'guide' }, h('div', { class: 'ghead' }, h('h1', { class: 'h' }, t('Welcome, {name}!', { name: S.me.name })), h('p', { class: 'lead' }, S.me.setup ? t('A few things so that everything works on your phone and on the TV. You need VLC; the rest you can skip.') : t('A few things so that everything works on your phone and on the TV.'))), welcomeBox())
+      : welcome ? h('div', { class: 'guide' }, h('div', { class: 'ghead' }, h('h1', { class: 'h' }, t('Welcome, {name}!', { name: S.me.name })), h('p', { class: 'lead' }, t('{app} keeps track of what you watch, from any source: Plex, Jellyfin, Kodi, IPTV, a streaming service or the cinema. What it can see itself it keeps up to date; the rest you mark as watched with one tap.')), h('p', { class: 'lead' }, S.me.setup ? t('A few things so that everything works on your phone and on the TV. You need VLC; the rest you can skip.') : t('A few things so that everything works on your phone and on the TV.'))), welcomeBox())
         : section()]);
     return root;
   }
@@ -6317,7 +6361,7 @@
       ids.forEach((id) => taken.add(id));
       out.push({ key: `tv:${tv.id}`, name: tv.name, tv, kodis: ids });
     }
-    for (const k of kodis) if (!taken.has(k.id)) out.push({ key: `kodi:${k.id}`, name: manyKodis() ? k.name : t('Kodi on the TV'), kodis: [k.id] });
+    for (const k of kodis) if (!taken.has(k.id)) out.push({ key: `kodi:${k.id}`, name: manyKodis() ? k.name : t('TV'), kodis: [k.id] });
     return out;
   }
   function playTarget() {
@@ -6331,8 +6375,8 @@
     const list = playTargets();
     if (list.length < 2) return null;
     const cur = playTarget();
-    return h('div', { class: 'tvpick' }, h('span', { class: 'kgl' }, t('Play on')),
-      chipGroup(t('Play on'), list.map((g) => [g.key, g.name]), cur.key, (v) => {
+    return h('div', { class: 'tvpick' }, h('span', { class: 'kgl' }, t('Watch on')),
+      chipGroup(t('Watch on'), list.map((g) => [g.key, g.name]), cur.key, (v) => {
         if (v) store.set(TV_KEY, v);
         else store.del(TV_KEY);
         renderDrawer();
@@ -6359,7 +6403,8 @@
   function tvButton(tv, x, what, name, after) {
     const app = /^jellyfin/.test(what) ? 'Jellyfin' : /^kodi/.test(what) ? 'Kodi' : /^plex/.test(what) ? 'Plex' : null;
     const logo = app ? playerLogo(app) : pillIcon('play');
-    const b = h('button', { class: `svc svcbtn has${bare(logo)}`, type: 'button' }, logo, h('span', {}, t('Open on {tv}', { tv: tv.name })));
+    const b = h('button', { class: `svc svcbtn has${bare(logo)}`, type: 'button' }, logo, h('span', {}, t('Watch on TV')));
+    b.title = t('Open on {tv}', { tv: tv.name });
     b.addEventListener('click', async () => {
       const r = await sendToTv(tv, x, what, name, b);
       if (r && after) after(r, b);
@@ -6495,7 +6540,8 @@
     // The title is in this Kodi, but you chose to play somewhere else: say where this one plays, and leave the buttons out.
     if (!mine) {
       const where = playTargets().find((g2) => g2.kodis.includes(id));
-      return sourceRow(name, k.error || (where ? t('This Kodi plays on {name}. Choose that above to play it there.', { name: where.name }) : null), app);
+      // (A Kodi on a TV is often off: that is nothing to report here, when you are not playing there.)
+      return sourceRow(name, where ? t('This Kodi plays on {name}. Choose that above to play it there.', { name: where.name }) : k.error || null, app);
     }
     // Kodi is not running (on the TV it quits after Stop). Then the server can start it on the TV and play afterwards.
     if (k.error && !(k.unreachable && (here || g.tv))) return sourceRow(name, k.error);
@@ -6507,7 +6553,10 @@
     const logo = playerLogo('Kodi');
     const play = h('button', { class: `svc svcbtn has${bare(logo)}`, type: 'button', title: t('Tells {name} what to play, through its web connection', { name }) },
       logo,
-      h('span', {}, k.error ? t('Start Kodi and play') : multi && g.kodis.length > 1 ? t('Play on {name}', { name }) : t('Play in Kodi')),
+      h('span', {}, t('Watch on TV')),
+      // (With several Kodi's on one TV the name tells them apart; a Kodi that is off is started first.)
+      multi && g.kodis.length > 1 ? h('small', {}, name) : null,
+      k.error ? h('small', {}, t('starts Kodi first')) : null,
       !k.error && k.resumes && k.position_ms > 0 ? h('small', {}, t('resume at {v1}', { v1: hms(k.position_ms) })) : null);
     play.addEventListener('click', async () => {
       play.disabled = true;
@@ -6516,8 +6565,8 @@
         const r = await playOnKodi('/api/kodi/play', { kodi: id, type: x.type, tmdb_id: x.tmdb_id, ...(tt ? { season: tt.season, episode: tt.episode } : {}) });
         const resuming = r.resumed && r.position_ms > 0;
         toast(multi
-          ? (resuming ? t('{label} is playing on {name} (Kodi), resuming at {time}', { label: r.label, name, time: hms(r.position_ms) }) : t('{label} is playing on {name} (Kodi)', { label: r.label, name }))
-          : (resuming ? t('{label} is playing on the TV (Kodi), resuming at {time}', { label: r.label, time: hms(r.position_ms) }) : t('{label} is playing on the TV (Kodi)', { label: r.label })));
+          ? (resuming ? t('{label} is playing on {name}, resuming at {time}', { label: r.label, name, time: hms(r.position_ms) }) : t('{label} is playing on {name}', { label: r.label, name }))
+          : (resuming ? t('{label} is playing on the TV, resuming at {time}', { label: r.label, time: hms(r.position_ms) }) : t('{label} is playing on the TV', { label: r.label })));
       } catch (e) {
         toast(e.message, 'error');
       } finally {
@@ -6569,7 +6618,7 @@
       return sourceRow(o.name, x.type === 'tv' && x.target ? o.noEpisode : o.nothing);
     }
     const many = playable.length > 1;
-    return playable.map((it) => {
+    const rows = playable.map((it) => {
       const hint = [...o.hint(it, many), it.in_use ? t('in use by {names}', { names: it.in_use }) : null].filter(Boolean).join(' · ') || null;
       const absolute = new URL(it.stream, location.origin).href;
       const watchBody = { type: x.type, tmdb_id: x.tmdb_id, ...o.body(it), ...(x.type === 'tv' && x.target ? { season: x.target.season, episode: x.target.episode } : {}) };
@@ -6602,13 +6651,13 @@
         const multi = manyKodis();
         const logo = playerLogo('Kodi');
         const play = h('button', { class: `svc svcbtn has${bare(logo)}`, type: 'button', title: t('Tells {name} what to play, through its web connection', { name: kd.name }) },
-          logo, h('span', {}, multi && g.kodis.length > 1 ? t('Play on {name}', { name: kd.name }) : t('Play in Kodi')));
+          logo, h('span', {}, t('Watch on TV')), multi && g.kodis.length > 1 ? h('small', {}, kd.name) : null);
         play.addEventListener('click', async () => {
           play.disabled = true;
           try {
             const r = await claimStream(o.play, { kodi: kd.id, ...watchBody }, playOnKodi);
             if (!r) return;
-            toast(multi ? t('{label} is playing on {name} (Kodi)', { label: r.label, name: kd.name }) : t('{label} is playing on the TV (Kodi)', { label: r.label }));
+            toast(multi ? t('{label} is playing on {name}', { label: r.label, name: kd.name }) : t('{label} is playing on the TV', { label: r.label }));
             iptvWatchCheck(); // from now on we look at when it stops
           } catch (e) {
             toast(e.message, 'error');
@@ -6632,7 +6681,8 @@
         const mine = kodiHere();
         if (res === 'ok' && mine && kodiOnThisTv(mine)) api('/api/kodi/watch', { kodi: mine }).catch(() => {});
       } }, pillIcon('list'), h('span', {}, t('Choose a player…'))));
-      else here.push(h('a', { class: PILL, href: absolute, target: '_blank', rel: 'noopener noreferrer', onclick: linkClick, title: t('Open the stream on this device or in a player you have there') }, pillIcon('play'), h('span', {}, t('Open stream here'))));
+      // (Not on an iPhone or iPad: Safari cannot play what a provider sends, so there is VLC.)
+      else if (!window.Players?.isIos()) here.push(h('a', { class: PILL, href: absolute, target: '_blank', rel: 'noopener noreferrer', onclick: linkClick, title: t('Open the stream on this device or in a player you have there') }, pillIcon('play'), h('span', {}, t('Open stream here'))));
       // VLC tells the app where it stopped, so afterwards nothing needs to be asked. It also starts where you left off.
       if (vlcOk()) {
         const logo = playerLogo('VLC');
@@ -6641,7 +6691,7 @@
           onclick: () => playInVlc(x, absolute, watchBody, p.resume_ms, o.watch, it.guarded),
         }, logo, h('span', {}, t('Play in VLC'))));
       }
-      // An iPhone or iPad cannot play every format in the browser (no MKV): there VLC and Infuse take over.
+      // An iPhone or iPad cannot play every format in the browser (no MKV): there VLC takes over.
       if (!APP && window.Players?.isIos()) {
         const links = window.Players.links(absolute).map((p) => {
           const logo = playerLogo(p.name);
@@ -6663,6 +6713,11 @@
       }
       return sourceRow(o.name, hint, here);
     });
+    // The versions in a language that you did not choose (see Settings, IPTV) are folded away behind the ones you did.
+    const later = rows.filter((_, i) => playable[i].other);
+    if (!later.length || later.length === rows.length) return rows;
+    return [...rows.filter((_, i) => !playable[i].other),
+      h('details', { class: 'otherlangs' }, h('summary', {}, tn(later.length, 'Other language ({n})', 'Other languages ({n})')), ...later)];
   }
 
   // The services of one country. Your own country (the first one) is what you want to see; the others are one line, until you open them.

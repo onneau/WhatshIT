@@ -4,7 +4,7 @@ import { httpError, pool } from './http.js';
 import { signingSecret, tx } from './db.js';
 import { iptvBase } from './config.js';
 import { m3uReader, toRows } from './m3u.js';
-import { normTitle, parseName } from './iptv-name.js';
+import { normTitle, parseName, langOf } from './iptv-name.js';
 import { lastSlot, nextSlot, normalizeSchedule } from './schedule.js';
 import { arrayReader } from './jsonarray.js';
 import { parseSafeUrl, readChunks, readLines, readText, safeRequest } from './safe-net.js';
@@ -269,8 +269,11 @@ export function createIptv({ db, conf, enabled, log }) {
   const dropItems = db.prepare('DELETE FROM iptv_items WHERE source_id = ?');
   const dropEps = db.prepare('DELETE FROM iptv_episodes WHERE source_id = ?');
   const counts = db.prepare('SELECT kind, COUNT(*) AS n, MAX(seen_at) AS at FROM iptv_items WHERE source_id = ? GROUP BY kind');
-  const byTmdb = db.prepare('SELECT * FROM iptv_items WHERE source_id = ? AND kind = ? AND tmdb_id = ? LIMIT 8');
-  const byNorm = db.prepare('SELECT * FROM iptv_items WHERE source_id = ? AND kind = ? AND norm = ? AND (tmdb_id IS NULL OR tmdb_id = ?) LIMIT 8');
+  // The preferred languages first (in the order chosen), then the others; what is equally good keeps its place.
+  const byPreference = (list) => list.map((x, i) => [x, i]).sort(([a, i], [b, j]) => (a.rank < 0 ? 99 : a.rank) - (b.rank < 0 ? 99 : b.rank) || i - j).map(([x]) => x);
+  // A popular title has a version in every language: that is many lines, and which of them come first is decided in find().
+  const byTmdb = db.prepare('SELECT * FROM iptv_items WHERE source_id = ? AND kind = ? AND tmdb_id = ? LIMIT 80');
+  const byNorm = db.prepare('SELECT * FROM iptv_items WHERE source_id = ? AND kind = ? AND norm = ? AND (tmdb_id IS NULL OR tmdb_id = ?) LIMIT 80');
   const itemById = db.prepare('SELECT * FROM iptv_items WHERE source_id = ? AND kind = ? AND ext_id = ?');
   const epsOf = db.prepare('SELECT season, episode, ep_id, ext, title FROM iptv_episodes WHERE source_id = ? AND series_id = ? ORDER BY season, episode, ep_id');
   const epUrl = db.prepare('SELECT url FROM iptv_episodes WHERE source_id = ? AND ep_id = ?');
@@ -1040,17 +1043,24 @@ export function createIptv({ db, conf, enabled, log }) {
     // Which movies or series in these sources belong to this TMDB title? d = the data from TMDB (title, original_title, year). First by
     // TMDB number (if the provider gives it; a year that is more than 1 off disproves it), then by an equal title, with the same year (or
     // without a year at the provider).
-    find(sources, type, id, d) {
+    // A provider often has one version per language. `prefer` = the languages that come first, for example ['nl', 'en']: those versions
+    // are put before the rest, and without that only the first few would show, in the order of the provider. Every one has `lang` ('nl',
+    // 'en' or '' when unknown) and `rank` (its place in `prefer`, -1 = not in it). `all` = no limit on the number: to check that a chosen
+    // file belongs to this title. For a series every version costs a question to the provider, so there are fewer of them.
+    find(sources, type, id, d, { prefer = [], all = false } = {}) {
+      const per = all ? 200 : type === 'movie' ? 8 : 5;
+      const total = all ? 400 : type === 'movie' ? 12 : 8;
+      const rankOf = (lang) => prefer.indexOf(lang);
       const out = [];
       for (const src of sources || []) {
         const yearOk = (it) => !it.year || !d.year || Math.abs(it.year - d.year) <= 1;
         const seen = new Set();
-        let n = 0;
+        const cands = [];
         const take = (it) => {
-          if (seen.has(it.ext_id) || n >= 5) return;
+          if (seen.has(it.ext_id)) return;
           seen.add(it.ext_id);
-          n++;
-          out.push({ source_id: src.id, source: src.label, ext_id: it.ext_id, name: it.name, category: it.category, ext: it.ext, year: it.year });
+          const lang = langOf(it.name, it.category);
+          cands.push({ source_id: src.id, source: src.label, ext_id: it.ext_id, name: it.name, category: it.category, ext: it.ext, year: it.year, lang, rank: rankOf(lang) });
         };
         for (const it of byTmdb.all(src.id, type, id)) if (yearOk(it)) take(it);
         const norms = [...new Set([d.title, d.original_title].map(normTitle).filter(Boolean))];
@@ -1062,8 +1072,9 @@ export function createIptv({ db, conf, enabled, log }) {
           const y = /^(.+) ((?:19|20)\d{2})$/.exec(n2);
           if (y) for (const it of byNorm.all(src.id, type, y[1], id)) if (it.year === Number(y[2])) take(it);
         }
+        out.push(...byPreference(cands).slice(0, per));
       }
-      return out.slice(0, 8);
+      return byPreference(out).slice(0, total);
     },
 
     // A line from the list, or null. When playing, only a number from the provider comes in, never an address.

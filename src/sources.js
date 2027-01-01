@@ -1,5 +1,5 @@
 import { REGIONS, kodiOn, kodiIds, kodiList, kodiName, jellyfinOn, jellyfinName } from './config.js';
-import { marksOf } from './iptv-name.js';
+import { marksOf, iptvLangs } from './iptv-name.js';
 import { KODI_IDS, isKodi } from './kodi-ids.js';
 import { JELLYFIN_IDS, isJellyfin } from './jellyfin-ids.js';
 import { httpError } from './http.js';
@@ -89,6 +89,9 @@ export function searchAt(type, title, known) {
   }));
 }
 
+// What a person sees when a server does not answer: "no response", not the words of the network layer ("fetch failed", ECONNREFUSED, ...).
+const plain = (e) => (!e.status && !e.rpc && /fetch failed|ECONN|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|Time-?out|aborted/i.test(String(e.message)) ? t('no response') : e.message);
+
 const ref = (type, season, episode) => (type === 'tv' ? `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}` : '');
 
 // A small cache with an expiry, so that a press on "Watch" does not search Plex or Jellyfin every time.
@@ -139,10 +142,12 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
     if (!others.length) return [];
     const type = m[1] === 'm' ? 'movie' : 'tv';
     const d = await tmdb.details(type, Number(m[2]));
-    const mine = iptv.find([asked.src], type, Number(m[2]), d);
-    const marks = marksOf((mine.find((x) => x.ext_id === Number(asked.id)) || mine[0])?.name);
-    const like = (x) => { const own = marksOf(x.name); return marks.filter((v) => own.includes(v)).length * 2 - own.length; };
-    const found = iptv.find(others, type, Number(m[2]), d).sort((a, b) => like(b) - like(a));
+    const mine = iptv.find([asked.src], type, Number(m[2]), d, { all: true });
+    const asking = mine.find((x) => x.ext_id === Number(asked.id)) || mine[0];
+    const marks = marksOf(asking?.name);
+    // The same language first: another language is not what you were about to watch.
+    const like = (x) => { const own = marksOf(x.name); return (asking?.lang && x.lang === asking.lang ? 100 : 0) + marks.filter((v) => own.includes(v)).length * 2 - own.length; };
+    const found = iptv.find(others, type, Number(m[2]), d, { prefer: iptvLangs(user) }).sort((a, b) => like(b) - like(a));
     const out = [];
     for (const x of found) {
       const src = others.find((s) => s.id === x.source_id);
@@ -160,7 +165,7 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
     const src = iptv.resolve(user, sourceId); // only a source of your own or of the household
     if (!src) throw httpError(404, t('This IPTV source does not exist (any more).'));
     const d = await tmdb.details(type, id);
-    const item = iptv.find([src], type, id, d).find((x) => x.ext_id === extId);
+    const item = iptv.find([src], type, id, d, { all: true }).find((x) => x.ext_id === extId);
     if (!item) throw httpError(404, t("This title is no longer in your IPTV provider's list. Sync if you just refreshed the list."));
     if (type === 'movie') {
       return { src, type, id, season: null, episode: null, label: d.title, path: iptv.streamPath(src, 'movie', item.ext_id, item.ext, user, whatOf(type, id)), playing: ['movie', item.ext_id], runtime: d.runtime || null };
@@ -232,7 +237,7 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
         app: { package: 'com.plexapp.android', uri, extras: { 'android.intent.extra.START_PLAYBACK': exact } },
       };
     } catch (e) {
-      return { error: e.status === 404 ? t('Not in your Plex library') : t('Plex unreachable ({message})', { message: e.message }) };
+      return { error: e.status === 404 ? t('Not in your Plex library') : t('Plex unreachable ({message})', { message: plain(e) }) };
     }
   }
 
@@ -271,7 +276,7 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
         play: canControlJellyfin(user, server) && (type === 'movie' || (!!target && exact)),
       };
     } catch (e) {
-      return { name, error: t('{name} unreachable ({message})', { name, message: e.message }) };
+      return { name, error: t('{name} unreachable ({message})', { name, message: plain(e) }) };
     }
   }
 
@@ -305,7 +310,7 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
     } catch (e) {
       // unreachable: Kodi is not running (or cannot be reached). The TV app can then start Kodi itself and play afterwards.
       const unreachable = !e.status && !e.rpc;
-      const error = t('{name} unreachable ({message})', { name, message: e.message });
+      const error = t('{name} unreachable ({message})', { name, message: plain(e) });
       if (unreachable) noteKodiDown(kodiId, error);
       return { name, error, unreachable };
     }
@@ -320,8 +325,11 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
   async function iptvSource({ user, type, id, d, target, resumeMs = 0 }) {
     const srcs = iptv.sourcesFor(user);
     if (!srcs.length) return null;
-    const found = iptv.find(srcs, type, id, d);
+    const prefer = iptvLangs(user);
+    const found = iptv.find(srcs, type, id, d, { prefer });
     if (!found.length) return null;
+    // With a preference and a version in that language, the others go behind "Other languages"; without such a version everything stays as it was.
+    const fold = prefer.length > 0 && found.some((x) => x.rank >= 0);
     const byId = new Map(srcs.map((s) => [s.id, s]));
     const many = srcs.length > 1;
     try {
@@ -333,7 +341,7 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
       };
       const all = await Promise.all(found.map(async (it) => {
         const src = byId.get(it.source_id);
-        const base = { source_id: it.source_id, source: many ? it.source : null, ext_id: it.ext_id, name: it.name, category: it.category };
+        const base = { source_id: it.source_id, source: many ? it.source : null, ext_id: it.ext_id, name: it.name, category: it.category, lang: it.lang || null, ...(fold && it.rank < 0 ? { other: true } : {}) };
         if (type === 'movie') return { ...base, exact: true, ...busy(src, 'movie', it.ext_id), stream: iptv.streamPath(src, 'movie', it.ext_id, it.ext, user, whatOf(type, id)) };
         if (!target) return { ...base, exact: false, stream: null };
         const hit = (await iptv.episodes(src, it.ext_id)).find((e) => e.season === target.season && e.episode === target.episode);
