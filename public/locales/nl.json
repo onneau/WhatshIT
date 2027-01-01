@@ -684,7 +684,9 @@
   "Give season and episode together": "Geef seizoen en aflevering samen op",
   "Playing via Kodi on the TV": "Afspelen via Kodi op de tv",
   "{name} responds after {seconds} s": "{name} antwoordt na {seconds} s",
-  "{name} did not respond within 45 seconds": "{name} antwoordde niet binnen 45 seconden",
+  "{name} did not respond within {seconds} seconds": "{name} antwoordde niet binnen {seconds} seconden",
+  "{name} has its screen ready after {seconds} s": "{name} heeft zijn scherm klaar na {seconds} s",
+  "{name} did not show its home screen in time: playing anyway": "{name} liet zijn beginscherm niet op tijd zien: toch afspelen",
   "Kodi has not been set up.": "Kodi is niet ingesteld.",
   "Give the number at the provider (ext_id)": "Geef het nummer bij de aanbieder op (ext_id)",
   "IPTV playing via Kodi on the TV": "IPTV afspelen via Kodi op de tv",
@@ -2034,5 +2036,6 @@
   "Based on a true story": "Gebaseerd op een waargebeurd verhaal",
   "Nature": "Natuur",
   "Format": "Vorm",
-  "Documentaries only": "Alleen documentaires"
+  "Documentaries only": "Alleen documentaires",
+  "Kodi is still starting on the TV. Playing starts as soon as its screen is ready, this can take up to a minute.": "Kodi is nog aan het starten op de tv. Het afspelen begint zodra het scherm klaar is, dit kan tot een minuut duren."
 }

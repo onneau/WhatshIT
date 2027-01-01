@@ -6161,11 +6161,14 @@
   async function playOnKodi(path, body) {
     if (!kodiOnThisTv(body.kodi)) {
       // The server may have to start Kodi on the TV first (a TV that is paired for opening titles): that takes a while.
+      // A TV that was off, or a Kodi that is slow, can take more than a minute: say that it is still busy, so that it does not look stuck.
       const slow = setTimeout(() => toast(t('One moment, Kodi may have to start on the TV first…')), 3500);
+      const slower = setTimeout(() => toast(t('Kodi is still starting on the TV. Playing starts as soon as its screen is ready, this can take up to a minute.')), 18000);
       try {
         return await api(path, body);
       } finally {
         clearTimeout(slow);
+        clearTimeout(slower);
       }
     }
     try {

@@ -757,6 +757,7 @@ export async function startMocks() {
     const bad = (message) => json(res, { jsonrpc: '2.0', id, error: { code: -32602, message } });
     const props = (x, list) => Object.fromEntries((list || []).filter((k) => k in x).map((k) => [k, x[k]]));
     if (method === 'JSONRPC.Ping') return ok('pong');
+    if (method === 'GUI.GetProperties') return K.noGui ? json(res, { jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found.' } }) : ok({ currentwindow: { id: K.window ?? 10000, label: K.window >= 12000 ? 'Startup' : 'Home' } });
     if (method === 'Application.GetProperties') return ok({ version: { major: 21, minor: 1 } });
     if (method === 'VideoLibrary.GetMovies') {
       const { limits, slice } = kodiList(K.movies, 'movieid', url, params, (x) => ({ label: x.title, ...props(x, params.properties) }));

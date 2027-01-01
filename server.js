@@ -1154,15 +1154,21 @@ route('POST', /^\/api\/kodi\/play$/, async ({ body, user }) => {
   return out;
 });
 
+// Waits until Kodi answers (at most maxMs) and then until its screen is up and has been quiet for a few seconds, and says in the log how that
+// went. A Kodi that has only just started answers before it is ready, and then playing can freeze it (see settle in src/kodi.js).
+const KODI_SETTLE_MS = process.env.KODI_SETTLE_MS === undefined ? 5000 : Number(process.env.KODI_SETTLE_MS) || 0; // only for testing
+async function kodiWait(id, maxMs = 45000) {
+  const t0 = Date.now();
+  const seconds = () => fmtNum((Date.now() - t0) / 1000, 1);
+  const ok = await kodis[id].ready(maxMs).catch(() => false);
+  log.add(ok ? 'info' : 'warn', 'kodi', ok ? t('{name} responds after {seconds} s', { name: kodiName(id), seconds: seconds() }) : t('{name} did not respond within {seconds} seconds', { name: kodiName(id), seconds: Math.round(maxMs / 1000) }));
+  if (!ok) return false;
+  const screen = await kodis[id].settle({ maxMs: Math.max(15000, maxMs / 3), pauseMs: KODI_SETTLE_MS }).catch(() => false);
+  log.add(screen ? 'info' : 'warn', 'kodi', screen ? t('{name} has its screen ready after {seconds} s', { name: kodiName(id), seconds: seconds() }) : t('{name} did not show its home screen in time: playing anyway', { name: kodiName(id) }));
+  return true;
+}
 // The TV app starts Kodi itself before playing and then asks to wait until Kodi answers (wait). With back we watch for Stop, so that the
 // IPTV stream is cut and Kodi closes (see src/kodiwatch.js).
-// Waits until Kodi answers (at most 45 seconds) and says in the log how that went.
-async function kodiWait(id) {
-  const t0 = Date.now();
-  const ok = await kodis[id].ready(45000).catch(() => false);
-  log.add(ok ? 'info' : 'warn', 'kodi', ok ? t('{name} responds after {seconds} s', { name: kodiName(id), seconds: fmtNum((Date.now() - t0) / 1000, 1) }) : t('{name} did not respond within 45 seconds', { name: kodiName(id) }));
-  return ok;
-}
 async function kodiReady(body) {
   if (body?.wait === true && enabled.kodi) await kodiWait(kodiOf(body));
 }
@@ -1185,7 +1191,14 @@ async function kodiStart(body) {
   } catch (e) {
     throw httpError(e.status || 502, t('Kodi is not running, and starting it on the TV failed: {message}', { message: e.message }));
   }
-  await kodiWait(id);
+  // A TV that was off first has to start up itself: that takes longer than Kodi alone.
+  const up2 = await kodiWait(id, 90000);
+  // Kodi has started, but it may not be in front (the TV can have come back to its home screen). Asking for it once more brings it forward, so that
+  // the picture has a screen to go to; when it is in front already that changes nothing.
+  if (up2) {
+    await tvs.startKodi(kodiHost(id), only).catch(() => null);
+    await new Promise((r) => { setTimeout(r, Math.min(2000, KODI_SETTLE_MS)).unref(); }); // the picture gets a moment to settle in front
+  }
 }
 // What happens when playing through Kodi, without saying what or for whom.
 async function kodiPlay(what, body, fn) {

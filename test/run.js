@@ -51,7 +51,7 @@ async function startApp(env, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-te
   const child = spawn(process.execPath, ['server.js'], {
     cwd: root,
     env: {
-      ...process.env, NODE_NO_WARNINGS: '1', PORT: String(port), DATA_DIR: dir, SYNC_INTERVAL_MINUTES: '0', SERVICE_ICONS: '0', IPTV_SCHEDULE_TICK_MS: '3600000', ...TEST_BRAND,
+      ...process.env, NODE_NO_WARNINGS: '1', PORT: String(port), DATA_DIR: dir, SYNC_INTERVAL_MINUTES: '0', SERVICE_ICONS: '0', IPTV_SCHEDULE_TICK_MS: '3600000', KODI_SETTLE_MS: '0', ...TEST_BRAND,
       REGIONS: 'NL,GB,US', TMDB_LANGUAGE: 'nl-NL', // the fake TMDB answers in two languages: titles in Dutch, English as the fallback
       TMDB_BASE_URL: mocks.urls.tmdb, DEFAULT_USER: 'Onno', ...env,
     },
@@ -4881,19 +4881,35 @@ try {
       const pairing = (await b.post('/api/tvs/pair', { name: 'Living room', host: '127.0.0.1' })).data.pairing;
       assert.equal((await b.post(`/api/tvs/pair/${pairing}`, { code: tv.code })).status, 200);
 
-      // Kodi is off and starts when the TV opens it: the request waits, and then plays.
+      // Kodi is off and starts when the TV opens it: the request waits, and then plays. Kodi answers a ping before its screen is there: then it
+      // still does not play (that can freeze Kodi) until the screen shows, and the TV is asked once more to bring Kodi to the front.
       K.opens.length = 0;
+      K.window = 12999; // the start-up animation
       const playing = b.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205 });
       for (let i = 0; i < 100 && !tv.opened.length; i++) await new Promise((res) => setTimeout(res, 50));
       assert.deepEqual(tv.opened, ['market://launch?id=org.xbmc.kodi'], 'Kodi is started on the TV');
-      K.offline = false; // Kodi has started
+      K.offline = false; // Kodi has started, and answers
+      await new Promise((res) => setTimeout(res, 1600));
+      assert.equal(K.opens.length, 0, 'it waits as long as Kodi shows no screen of its own');
+      assert.equal(tv.opened.length, 1, 'and the TV is not asked again yet');
+      K.window = 10000; // the home screen
       r = await playing;
       assert.equal(r.status, 200, JSON.stringify(r.data));
       assert.equal(K.opens.length, 1, 'and then the movie is played');
+      assert.equal(tv.opened.length, 2, 'Kodi was asked for once more, to be in front when the picture starts');
       const logged = (await b.get('/api/log?area=kodi&level=debug&limit=50')).data.entries.map((x) => x.message).join('\n');
       assert.match(logged, /does not answer: Kodi is started on the TV first/);
       assert.match(logged, /responds after/);
+      assert.match(logged, /has its screen ready after/);
       assert.doesNotMatch(logged, /Living room|Inception|27205/, 'no name of the TV or the title in the log');
+
+      // An old Kodi that does not know the question about its screen is played after the pause alone.
+      K.noGui = true;
+      K.window = 12999;
+      r = await b.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205 });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      K.noGui = false;
+      K.window = 10000;
 
       // Kodi that is already on does not get started again, and the TV app (wait) starts Kodi itself.
       tv.opened.length = 0;
@@ -4913,6 +4929,8 @@ try {
       assert.match(r.data.error, /Kodi is not running, and starting it on the TV failed: The TV does not know this server/);
     } finally {
       K.offline = false;
+      K.window = 10000;
+      K.noGui = false;
       tv.stop();
       await b.stop();
     }

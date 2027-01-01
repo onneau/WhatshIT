@@ -246,6 +246,31 @@ export function createKodi(conf) {
       }
     },
 
+    // Kodi already answers a ping while it is still starting up: its web server is there before its screen is. Playing at that moment can
+    // freeze Kodi (no picture, no remote). So after ready() we wait until Kodi shows a window of its own (normally the home screen; the
+    // start-up animation has a number above 12000) and then pauseMs more, because the first moments on screen are busy with add-ons and the
+    // library. A Kodi that does not know the question (an old version) or that wants a password counts as ready after the pause. false = Kodi
+    // did not get there within maxMs, or stopped answering during the pause.
+    async settle({ maxMs = 30000, pauseMs = 5000 } = {}) {
+      const end = Date.now() + maxMs;
+      const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+      for (;;) {
+        let shown = false;
+        try {
+          const r = await rpc('GUI.GetProperties', { properties: ['currentwindow'] });
+          const n = Number(r?.currentwindow?.id);
+          shown = n >= 10000 && n < 12000;
+        } catch (e) {
+          if (e.status === 401 || e.rpc) shown = true; // we cannot ask: go by the pause alone
+        }
+        if (shown) break;
+        if (Date.now() >= end) return false;
+        await sleep(1000);
+      }
+      await sleep(pauseMs);
+      return api.ready(10000);
+    },
+
     // Plays an address, for example a movie from an IPTV provider that is not in Kodi's library.
     async playFile(url) {
       await rpc('Player.Open', { item: { file: url } });
