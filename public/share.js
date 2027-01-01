@@ -1,13 +1,12 @@
 // The page of a list that someone shared with you (/s/<secret>). With an invitation you first enter the code you received; until then this
 // page knows nothing about the list. After that you see it, add titles under the name of your invitation and mark what you watched. With a
 // link without a code (only at the owner's home) you look and suggest, and the owner decides.
-// Nothing is stored on this device except a cookie that says that this device is known, and the name you typed with a link without a code.
+// Nobody types a name here: an invitation already has one. Nothing is stored on this device except a cookie that says that it is known.
 (() => {
   'use strict';
   const token = location.pathname.split('/')[2] || '';
   const root = document.getElementById('share');
   const api = `/api/share/${encodeURIComponent(token)}`;
-  const NAME_KEY = `${i18n.slug}.sharename`;
 
   function el(tag, props, ...kids) {
     const e = document.createElement(tag);
@@ -27,10 +26,6 @@
     if (!res.ok) throw Object.assign(new Error(data?.error || t('Something went wrong. Try again later.')), { needCode: !!data?.needCode });
     return data;
   };
-  const store = {
-    get() { try { return localStorage.getItem(NAME_KEY) || ''; } catch { return ''; } },
-    set(v) { try { localStorage.setItem(NAME_KEY, v); } catch { /* no storage: fine */ } },
-  };
 
   function brand() {
     const word = el('span', { class: 'brand' }, i18n.wordmark[0], i18n.wordmark[1] ? el('b', {}, i18n.wordmark[1]) : null);
@@ -43,12 +38,11 @@
 
   const code2 = (s, e) => `S${String(s).padStart(2, '0')}E${String(e || 1).padStart(2, '0')}`;
 
-  /* ---- about a title ---- */
+  /* ---- a box over the page ---- */
 
-  // Opens over the page. Back, Escape and a tap beside it close it again, and you are where you were.
-  function openInfo(i) {
-    const body = el('div', { class: 'ibody' }, el('h2', { class: 'h' }, i.title || '?'), el('p', { class: 'note', role: 'status' }, t('Loading…')));
-    const box = el('dialog', { class: 'sinfobox', 'aria-label': i.title || '?' },
+  // Back, Escape and a tap beside it close it again, and you are where you were.
+  function openBox(label, body, cls = '') {
+    const box = el('dialog', { class: `sinfobox ${cls}`.trim(), 'aria-label': label },
       el('div', { class: 'iclose' }, el('button', { class: 'dclose', type: 'button', 'aria-label': t('Close'), onclick: () => box.close() }, '✕')), body);
     const back = () => box.close();
     history.pushState({ info: true }, '');
@@ -61,6 +55,27 @@
     });
     document.body.append(box);
     box.showModal();
+    return box;
+  }
+
+  // Thanks for a title, and the question whether that was it. more = on to the next one, done = finished.
+  function thankBox(title, text, { more, done }) {
+    const pick = (fn) => () => { box.close(); fn(); };
+    const next = el('button', { class: 'btn primary', type: 'button', onclick: pick(more) }, t('Another title'));
+    const box = openBox(title, el('div', { class: 'ibody' },
+      el('div', { class: 'big', 'aria-hidden': 'true' }, '🍿'),
+      el('h2', { class: 'h' }, title),
+      el('p', {}, text),
+      el('p', { class: 'ask' }, t('Was that it, or do you have another suggestion?')),
+      el('div', { class: 'uact' }, next, el('button', { class: 'btn', type: 'button', onclick: pick(done) }, t('That was it')))), 'thanks');
+    next.focus();
+  }
+
+  /* ---- about a title ---- */
+
+  function openInfo(i) {
+    const body = el('div', { class: 'ibody' }, el('h2', { class: 'h' }, i.title || '?'), el('p', { class: 'note', role: 'status' }, t('Loading…')));
+    openBox(i.title || '?', body);
     getJson(`${api}/info?type=${i.type}&tmdb_id=${i.tmdb_id}`).then((d) => {
       const hours = Math.floor((d.runtime || 0) / 60);
       const facts = [
@@ -163,7 +178,6 @@
 
   function suggestBox(list, reload) {
     const invited = !!list.invited;
-    const name = invited ? null : el('input', { class: 'field', id: 'who', maxlength: '40', autocomplete: 'nickname', placeholder: t('Your name (optional)'), value: store.get() });
     const q = el('input', { class: 'field', id: 'q', type: 'search', maxlength: '100', placeholder: t('Search a movie or series'), autocomplete: 'off' });
     const out = el('ul', { class: 'sgrid' });
     const msg = el('p', { class: 'note', role: 'status' });
@@ -176,15 +190,33 @@
       try {
         const r = invited
           ? await getJson(`${api}/items`, { type: item.type, tmdb_id: item.tmdb_id, on: true })
-          : await getJson(`${api}/suggest`, { type: item.type, tmdb_id: item.tmdb_id, who: name.value.trim() });
-        if (name) store.set(name.value.trim());
+          : await getJson(`${api}/suggest`, { type: item.type, tmdb_id: item.tmdb_id });
         btn.textContent = r.status === 'added' ? t('Added') : r.status === 'already' ? t('Already in the list') : r.status === 'waiting' ? t('Already suggested') : t('Suggested');
-        msg.textContent = r.status === 'sent' ? t('Thanks! {by} will look at it.', { by: list.by }) : '';
         if (r.status === 'added') await reload();
+        if (r.status === 'added' || r.status === 'sent') {
+          const title = item.title || '?';
+          thankBox(invited ? t('Thanks, {name}!', { name: list.me }) : t('Thank you!'),
+            r.status === 'added' ? t('{title} is on the list now.', { title }) : t('{title} has been suggested. {by} will look at it.', { title, by: list.by }),
+            { more: again, done: finish });
+        }
       } catch (e) {
         btn.disabled = false;
         msg.textContent = e.message;
       }
+    }
+    // The results stay, for a second title from the same search; typing replaces the old search.
+    function again() {
+      q.focus();
+      q.select();
+      // Closing the box goes one step back in the history, and the browser then also puts the page back where it was.
+      window.addEventListener('popstate', () => requestAnimationFrame(() => q.scrollIntoView({ block: 'center' })), { once: true });
+    }
+    function finish() {
+      clearTimeout(timer);
+      seq++;
+      q.value = '';
+      out.replaceChildren();
+      msg.textContent = t('All done. You can close this page, or come back later with the same link.');
     }
     async function run() {
       const text = q.value.trim();
@@ -203,11 +235,10 @@
         msg.textContent = e.message;
       }
     }
-    q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 350); });
+    q.addEventListener('input', () => { msg.textContent = ''; clearTimeout(timer); timer = setTimeout(run, 350); });
     return el('section', { class: 'sharebox2' },
       el('h2', {}, invited && list.direct ? t('Add a title') : t('Suggest a title')),
       invited && list.direct ? null : el('p', { class: 'note' }, t('{by} decides whether it goes in the list.', { by: list.by })),
-      name ? el('label', { class: 'lbl', for: 'who' }, t('Your name'), name) : null,
       el('label', { class: 'lbl', for: 'q' }, t('Search'), q),
       msg, out);
   }
