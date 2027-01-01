@@ -1567,7 +1567,7 @@
   // account, so they are the same on the phone and the TV.
   function suggestView() {
     const root = h('div', { class: 'suggest' });
-    const st = { type: '', genre: 'auto', lang: '', theme: '', wide: false, ...(S.me?.suggest || {}) };
+    const st = { type: '', genre: 'auto', lang: '', theme: '', ...(S.me?.suggest || {}) };
     const chips = h('div', { class: 'suggpick' });
     const why = h('p', { class: 'note' });
     const big = h('div');
@@ -1579,9 +1579,6 @@
     let more = false;
     let seq = 0;
     let shownLater = 0;
-    // Popular titles only (a good score, enough votes), or also the lesser-known ones (a lower score, fewer votes). That is a choice, kept with the
-    // account. "More" at the end of the list does the same for this time only: the next time it starts as chosen.
-    let wide = !!st.wide;
     const SUGG_LATER = 24;
 
     const LANG_FIRST = ['nl', 'en', 'de', 'fr', 'es', 'it', 'da', 'sv', 'no', 'ko', 'ja'];
@@ -1601,20 +1598,19 @@
         select('sg-type', t('Type'), [['', t('Movies and series')], ['movie', t('Movies')], ['tv', t('Series')], ['doc', t('Documentaries')]], st.type, (v) => { st.type = v; drawChoices(); }),
         select('sg-theme', t('Theme'), [['', t('No theme')], ...[...THEMES].sort(byName)], st.theme, (v) => { st.theme = v; drawChoices(); }),
         select('sg-genre', t('Genre'), [...(fixed ? [] : [['auto', t('What I watch a lot')]]), ['', t('All genres')], ...genres.filter((g) => st.type !== 'tv' || g.tv || g.key === st.genre).map((g) => [g.key, g.name]).sort(byName)], fixed && st.genre === 'auto' ? '' : st.genre, (v) => { st.genre = v; }),
-        select('sg-lang', t('Language it was made in'), [['', t('Every language')], ...langs.map((c) => [c, langName(c)])], st.lang, (v) => { st.lang = v; }),
-        select('sg-wide', t('Popularity'), [['', t('Popular titles')], ['1', t('Also lesser-known titles')]], wide ? '1' : '', (v) => { st.wide = v === '1'; wide = st.wide; }));
+        select('sg-lang', t('Language it was made in'), [['', t('Every language')], ...langs.map((c) => [c, langName(c)])], st.lang, (v) => { st.lang = v; }));
     }
-    const save = () => api('/api/me', { suggest: { type: st.type, genre: st.genre, lang: st.lang, theme: st.theme, wide: st.wide } }, 'PUT').then((me) => { S.me = me; }, () => {});
+    const save = () => api('/api/me', { suggest: { type: st.type, genre: st.genre, lang: st.lang, theme: st.theme } }, 'PUT').then((me) => { S.me = me; }, () => {});
 
     async function fetchMore(my) {
-      const p = new URLSearchParams({ type: st.type, genre: st.genre, lang: st.lang, theme: st.theme, page: next, ...(wide ? { wide: '1' } : {}) });
+      const p = new URLSearchParams({ type: st.type, genre: st.genre, lang: st.lang, theme: st.theme, page: next });
       const r = await api(`/api/suggest?${p}`);
       if (my !== seq) return false;
       const have = new Set(items.map((x) => `${x.type}:${x.tmdb_id}`));
       items.push(...r.results.filter((x) => !have.has(`${x.type}:${x.tmdb_id}`)));
       next = r.next;
       more = r.more;
-      why.textContent = st.genre !== 'auto' || st.theme || st.type === 'doc' ? '' : r.because.length ? t('Because you often watch {genres}.', { genres: r.because.join(', ') }) : t('You have not watched much here yet, so these are well-liked titles. Choose a genre for something more to your taste.');
+      why.textContent = st.genre !== 'auto' || st.theme || st.type === 'doc' ? '' : r.because.length ? t('Because you often watch {genres}.', { genres: r.because.join(', ') }) : t('You have not watched much here yet, so these are the most popular titles. Choose a genre for something more to your taste.');
       why.hidden = !why.textContent;
       return true;
     }
@@ -1625,7 +1621,7 @@
       const x = items[at];
       if (!x) {
         return fill(big, empty(items.length ? t('Those were all of them') : t('No suggestion found'), t('Choose another genre, theme or language.')),
-          items.length ? h('button', { class: 'btn', type: 'button', onclick: () => { at = 0; show(true); } }, t('Start again')) : null), fill(rest, widenBlock());
+          items.length ? h('button', { class: 'btn', type: 'button', onclick: () => { at = 0; show(true); } }, t('Start again')) : null), fill(rest);
       }
       const leave = () => { S.kind = 'trending'; saveFilters(); renderView(); };
       const other = h('button', { class: 'btn', type: 'button', onclick: () => step() }, t('Something else'));
@@ -1653,28 +1649,6 @@
       drawRest();
       if (focus) other.focus({ preventScroll: true });
     }
-    // At the end of what fits your choice: say so, and offer "More": the same choice with a lower score and fewer votes. Once that is done too,
-    // that was really all.
-    function widenBlock() {
-      return h('div', { class: 'suggend' },
-        h('p', { class: 'note' }, wide ? t('That was everything for this choice.') : t('That was everything that fits your choice well.')),
-        wide ? null : h('button', { class: 'btn widen', type: 'button', onclick: async (e) => {
-          const b = e.currentTarget;
-          b.disabled = true;
-          const my = seq;
-          try {
-            wide = true;
-            next = 1;
-            more = true;
-            drawChoices();
-            await show();
-          } catch (err) {
-            wide = !!st.wide;
-            drawChoices();
-            if (my === seq) { b.disabled = false; toast(err.message, 'error'); }
-          }
-        } }, t('More')));
-    }
     // The cards below the big one: twelve at a time, and "Load more" for the next twelve.
     function drawRest() {
       const later = items.slice(at + 1, at + 1 + shownLater);
@@ -1690,7 +1664,7 @@
             drawRest();
           } catch (err) { b.disabled = false; toast(err.message, 'error'); }
         } }, t('Load more')) : null;
-      fill(rest, later.length ? [h('h2', { class: 'part-h' }, t('Also something for you')), h('div', { class: 'grid' }, later.map((it) => card(it))), moreBtn] : null, end ? widenBlock() : null);
+      fill(rest, later.length ? [h('h2', { class: 'part-h' }, t('Also something for you')), h('div', { class: 'grid' }, later.map((it) => card(it))), moreBtn] : null, end ? h('p', { class: 'note suggend' }, t('That was everything for this choice.')) : null);
     }
     const step = () => { at++; show(true).catch(failed); };
     const failed = (e) => fill(big, h('div', { class: 'empty' }, h('h2', {}, t('Loading failed')), h('p', {}, e.message),
@@ -1698,7 +1672,6 @@
 
     async function load() {
       seq++;
-      wide = !!st.wide;
       items = [];
       at = 0;
       next = 1;

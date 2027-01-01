@@ -338,9 +338,9 @@ export async function startMocks() {
     // Suggestions by genre and language (they ask for a minimum score; the posters to choose from do not).
     if (p === '/genre/movie/list') return json(res, { genres: [{ id: 878, name: 'Sci-Fi' }, { id: 18, name: 'Drama' }] });
     if (p === '/genre/tv/list') return json(res, { genres: [{ id: 18, name: 'Drama' }, { id: 35, name: 'Comedy' }] });
-    if (/^\/discover\/(movie|tv)$/.test(p) && url.searchParams.get('vote_average.gte')) {
+    if (/^\/discover\/(movie|tv)$/.test(p) && !url.searchParams.get('with_watch_providers') && (url.searchParams.get('primary_release_date.lte') || url.searchParams.get('first_air_date.lte'))) {
       const q = (k) => url.searchParams.get(k) || '';
-      state.suggestCalls = [...(state.suggestCalls || []), `${p}?${q('with_genres')}|${q('with_original_language')}|${q('vote_count.gte')}${q('with_keywords') ? `|k=${q('with_keywords')}` : ''}`];
+      state.suggestCalls = [...(state.suggestCalls || []), `${p}?${q('with_genres')}|${q('with_original_language')}|${q('vote_count.gte')}${q('vote_average.gte')}${q('with_keywords') ? `|k=${q('with_keywords')}` : ''}`];
       const items = p.endsWith('movie') ? [movieItem(603), movieItem(155), movieItem(4242)] : [tvItem(1399), tvItem(1396)];
       return json(res, { page: 1, total_pages: 1, results: items.map(({ media_type, ...r }) => r) });
     }

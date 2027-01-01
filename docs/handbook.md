@@ -591,14 +591,14 @@ This older way only works where WhatshIT itself can be reached, not through the 
 
 ## A suggestion
 
-In **Discover** tap **What shall I watch?** Under **Type** choose movies, series, documentaries, or movies and series together, a theme if you like, a genre and the language you like (the language something was made in), and whether you want only popular titles or also lesser-known ones. You then see one title with a short description; **Something else** gives you the next one. Your choice is kept with your account, so it also applies on your TV.
+In **Discover** tap **What shall I watch?** Under **Type** choose movies, series, documentaries, or movies and series together, a theme if you like, a genre and the language you like (the language something was made in). You then see one title with a short description; **Something else** gives you the next one. Your choice is kept with your account, so it also applies on your TV.
 
 - Genres and themes are sorted by name and do not overlap: documentaries are a type, history and music are themes. You choose one genre and one theme, and a title has to fit both (for example the genre *Comedy* with the theme *Time travel*, or *Documentaries* with the theme *True crime*).
 - With **What I watch a lot** WhatshIT takes the three genres you watched most. If you choose a theme or documentaries, it is not offered: the theme or the type is your choice, and a genre that you choose with it counts as well.
 - The cross at the top right of the big title closes the suggestion and takes you back to Discover; on the TV the button **Close** is among the other buttons. More titles are shown below the big one (twenty-four at first), and **Load more** adds twenty-four.
-- Under **Popularity** you choose **Popular titles** (a good score and enough votes, the standard) or **Also lesser-known titles**. When everything that fits your choice has been shown, it says so, with the button **More**. That sets the same choice to lesser-known titles for this time, with less strict demands on score and number of votes. It helps most with a small language or a theme such as Music, where TMDB has only a few well-known titles.
+- You get everything that fits your choice, the most popular first: also lesser-known titles and titles without a score. Only what still has to come out is left out. TMDB gives at most 10,000 movies and 10,000 series per choice; choose a genre, theme or language to get further.
 - What you watched or started, what is on your watchlist or in a list and what you hid is not in it. What the house has and you did not watch yet is: that you can watch right away.
-- The titles come from TMDB and have enough votes and a good score. TMDB has some genres, such as horror and thriller, only for movies.
+- The titles come from TMDB. TMDB has some genres, such as horror and thriller, only for movies.
 
 ## Release calendar
 
@@ -659,7 +659,7 @@ Everything the site does can also be done through JSON. Always send `Content-Typ
 | `POST /api/watchlist` with `{"type":"movie","tmdb_id":603,"on":true}` | Watchlist on or off |
 | `POST /api/add` with `{"type":"movie","tmdb_id":603}` | Add to Radarr (movie) or Sonarr (series); the title also goes on the requester's watchlist |
 | `GET /api/calendar?scope=lists\|mine\|all&type=movie\|tv&from=2026-11-01&to=2026-12-31` | Release calendar with streaming services. Without the permission for the calendar of the house it is always `lists` |
-| `GET /api/suggest?type=movie\|tv\|doc&genre=drama&theme=heist&lang=nl&wide=1&page=1`, `GET /api/suggest/genres` | A suggestion by type, genre, theme and language. Without `type` movies and series, with `doc` documentaries (movies and series); without `genre` what you watch a lot (not with a `theme` or `doc`), with an empty `genre` everything; without `theme` no theme; with `wide=1` also lesser-known titles. `GET /api/suggest/genres` gives the genres sorted by name |
+| `GET /api/suggest?type=movie\|tv\|doc&genre=drama&theme=heist&lang=nl&page=1`, `GET /api/suggest/genres` | A suggestion by type, genre, theme and language. Without `type` movies and series, with `doc` documentaries (movies and series); without `genre` what you watch a lot (not with a `theme` or `doc`), with an empty `genre` everything; without `theme` no theme. `GET /api/suggest/genres` gives the genres sorted by name |
 | `GET /api/tv/household`, `POST` and `DELETE /api/tv/household/{id}` | The TVs of the household, and putting yourself on one or taking yourself off |
 | `GET /api/search?q=` and `GET /api/discover?kind=trending\|movies\|tv` | Search and discover via TMDB |
 | `POST /api/bulk` with `{"action":"watched"\|"dismiss","on":true,"items":[{"type":"movie","tmdb_id":603}]}` | Several titles at once to watched or not interested (`on: false` undoes it); answers with `done` and `failed` |

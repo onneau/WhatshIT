@@ -952,6 +952,7 @@ const atHome = (s) => s.in_plex || s.in_jellyfin || s.in_kodi || s.in_files || !
 
 // Discover. Titles this user is "not interested" in are filtered out. kind=dismissed shows exactly those titles.
 const DISCOVER_MAX_PAGES = 200; // this many TMDB pages per list, at most
+const SUGGEST_MAX_PAGES = 500; // "What shall I watch?" shows everything: as far as TMDB itself goes
 const DISCOVER_AT_ONCE = 20; // and this many for one answer: with a big library whole pages can be left out
 const DISCOVER_SHOWN = 30; // this many titles at a time, at every service and in every list
 
@@ -1001,24 +1002,24 @@ route('GET', /^\/api\/discover$/, async ({ query, user }) => {
 route('GET', /^\/api\/suggest\/genres$/, async () => ({ genres: genreList() }));
 route('GET', /^\/api\/suggest$/, async ({ query, user }) => {
   const choice = { type: query.get('type') || '', genre: query.get('genre') ?? 'auto', lang: query.get('lang') || '', theme: query.get('theme') || '' };
-  const from = await suggest.reader(user.id, choice, { wide: query.get('wide') === '1' });
+  const from = await suggest.reader(user.id, choice);
   const hidden = queries.dismissedKeys(user.id);
   const r = await fullPage(query.get('page'), (page) => from.page(page), (items) => queries.decorate(user.id,
-    items.filter((x) => !hidden.has(`${x.type}:${x.tmdb_id}`) && (choice.lang || !unwantedLang(user, x)))).filter(({ state: s }) => s.status === 'unseen' && !s.watchlist && !(s.lists > 0)));
+    items.filter((x) => !hidden.has(`${x.type}:${x.tmdb_id}`) && (choice.lang || !unwantedLang(user, x)))).filter(({ state: s }) => s.status === 'unseen' && !s.watchlist && !(s.lists > 0)), SUGGEST_MAX_PAGES);
   return { ...r, because: from.because };
 });
 
 // One answer for Discover: always the same number of titles, however many are left out. It reads on through the pages of the source until
 // there are enough, and one more: only then is it certain that there is something behind "Load more". `from` = where to start: a page, and
 // after a dot how many titles of that page were already looked at. The client passes `next` back.
-async function fullPage(from, read, keep) {
+async function fullPage(from, read, keep, maxPages = DISCOVER_MAX_PAGES) {
   const [, a, b] = /^(\d{1,4})(?:\.(\d{1,4}))?$/.exec(String(from || '')) || [];
-  let page = Math.min(Math.max(Number(a) || 1, 1), DISCOVER_MAX_PAGES + 1);
+  let page = Math.min(Math.max(Number(a) || 1, 1), maxPages + 1);
   let done = Number(b) || 0;
   const results = [];
   const have = new Set();
   for (let n = 0; n < DISCOVER_AT_ONCE; n++) {
-    if (page > DISCOVER_MAX_PAGES) return { results, more: false, next: page };
+    if (page > maxPages) return { results, more: false, next: page };
     const r = await read(page);
     const byKey = new Map(keep(r.items.slice(done)).map((x) => [`${x.type}:${x.tmdb_id}`, x]));
     for (let i = done; i < r.items.length; i++) {
@@ -1032,7 +1033,7 @@ async function fullPage(from, read, keep) {
     done = 0;
     if (!r.more) return { results, more: false, next: page };
   }
-  return { results, more: page <= DISCOVER_MAX_PAGES, next: page };
+  return { results, more: page <= maxPages, next: page };
 }
 
 async function setDismissed(userId, type, id, on) {

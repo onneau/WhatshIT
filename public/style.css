@@ -1430,4 +1430,3 @@ html.insetup :is(.tabs, .subbar, #searchbtn, #searchform) { display: none !impor
 
 /* What shall I watch?: the end of what fits, with a button for the lesser-known titles */
 .suggend { margin: 20px 0 8px; text-align: center; }
-.widen { margin: 12px auto 0; display: flex; }

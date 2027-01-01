@@ -260,19 +260,18 @@ export function createTmdb({ cfg, db }) {
     async genres(kind) {
       return ((await api(`/genre/${kind}/list`, {}, 7 * D))?.genres || []).filter((g) => g.id && g.name);
     },
-    // Well-liked titles by genre (one of these numbers, or all of them with `all`) and by the language they were made in (see suggest.js).
+    // Everything that is out, the most popular first, by genre (one of these numbers, or all of them with `all`) and by the language they were made in (see suggest.js).
     // With keys (keyword numbers, one of them is enough) it is the theme of a suggestion.
-    // With wide the lesser-known ones too: a lower score and fewer votes.
-    async suggest(kind, { genres = [], keys = [], all = false, lang = '', page = 1, wide = false }) {
-      const small = lang && lang !== 'en'; // a film in Dutch never gets the number of votes of one from Hollywood
+    // No demands on score or number of votes: lesser-known titles and titles without a score count too. Only what still has to come out is left out.
+    async suggest(kind, { genres = [], keys = [], all = false, lang = '', page = 1 }) {
       const r = await api(`/discover/${kind}`, {
         include_adult: 'false', sort_by: 'popularity.desc', page,
-        'vote_average.gte': wide ? 5.5 : small ? 6 : 6.5, 'vote_count.gte': wide ? (small ? 5 : 30) : small ? 20 : 300,
+        [`${kind === 'movie' ? 'primary_release_date' : 'first_air_date'}.lte`]: new Date().toISOString().slice(0, 10),
         ...(genres.length ? { with_genres: genres.join(all ? ',' : '|') } : {}),
         ...(keys.length ? { with_keywords: keys.join('|') } : {}),
         ...(lang ? { with_original_language: lang === 'zh' ? 'zh|cn' : lang } : {}), // TMDB has a code of its own for Cantonese
       }, 12 * H);
-      return { items: list(r, kind), more: page < (r?.total_pages || 1) };
+      return { items: list(r, kind), more: page < Math.min(r?.total_pages || 1, 500) }; // TMDB itself stops at page 500
     },
     // The number of a keyword by its exact name (the first that fits), or null.
     async keywordId(name) {

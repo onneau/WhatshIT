@@ -1908,7 +1908,7 @@
   "Language it was made in": "Voorkeurstaal",
   "Every language": "Elke taal",
   "Because you often watch {genres}.": "Omdat je vaak kijkt naar: {genres}.",
-  "You have not watched much here yet, so these are well-liked titles. Choose a genre for something more to your taste.": "Je hebt hier nog weinig gekeken, dus dit zijn goed gewaardeerde titels. Kies een genre voor iets dat beter bij je past.",
+  "You have not watched much here yet, so these are the most popular titles. Choose a genre for something more to your taste.": "Je hebt hier nog weinig gekeken, dus dit zijn de populairste titels. Kies een genre voor iets dat beter bij je past.",
   "Those were all of them": "Dat waren ze allemaal",
   "No suggestion found": "Geen suggestie gevonden",
   "Start again": "Opnieuw beginnen",
@@ -2080,7 +2080,6 @@
   "Other languages ({n})": "Andere talen ({n})",
   "Choose Dutch, English or both.": "Kies Nederlands, Engels of allebei.",
   "That was everything for this choice.": "Dat was alles voor deze keuze.",
-  "That was everything that fits your choice well.": "Dat was alles wat goed bij je keuze past.",
   "Watch on": "Kijken op",
   "Watch on TV": "Kijken op TV",
   "starts Kodi first": "start eerst Kodi",
@@ -2094,8 +2093,5 @@
   "{name} does not answer right now. Press the button to try anyway.": "{name} antwoordt nu niet. Tik op de knop om het toch te proberen.",
   "VLC on an iPhone starts at the beginning. Go to {time} yourself.": "VLC op de iPhone begint vooraan. Spoel zelf naar {time}.",
   "If VLC starts at the beginning anyway, go to {time} yourself.": "Begint VLC toch vooraan? Spoel dan zelf naar {time}.",
-  "Popularity": "Populariteit",
-  "Popular titles": "Populaire titels",
-  "Also lesser-known titles": "Ook minder bekende titels",
   "A suggestion by type, genre, theme and language": "Een suggestie op soort, genre, thema en taal"
 }
