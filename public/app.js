@@ -6280,7 +6280,9 @@
   }
   // A button in a row of the Watch panel that opens an app on the chosen TV.
   function tvButton(tv, x, what, name, after) {
-    const b = h('button', { class: 'btn primary', type: 'button' }, icon('play', 14), t('Open on {tv}', { tv: tv.name }));
+    const app = /^jellyfin/.test(what) ? 'Jellyfin' : /^kodi/.test(what) ? 'Kodi' : /^plex/.test(what) ? 'Plex' : null;
+    const logo = app ? playerLogo(app) : pillIcon('play');
+    const b = h('button', { class: `svc svcbtn has${bare(logo)}`, type: 'button' }, logo, h('span', {}, t('Open on {tv}', { tv: tv.name })));
     b.addEventListener('click', async () => {
       const r = await sendToTv(tv, x, what, name, b);
       if (r && after) after(r, b);
@@ -6294,13 +6296,14 @@
     if (p.error) return sourceRow('Plex', p.error);
     const tv = tvTarget();
     if (tv) return sourceRow('Plex', p.exact ? null : t('This episode is not on Plex; this opens the series.'), tvButton(tv, x, 'plex', 'Plex'));
+    const logo = playerLogo('Plex');
     const open = APP
       ? h('button', {
-        class: 'btn primary', type: 'button',
+        class: `svc svcbtn has${bare(logo)}`, type: 'button',
         onclick: () => openNative({ name: 'Plex', packages: [p.app.package], deep_link: { uri: p.app.uri, extras: p.app.extras }, fallback_url: p.web_url }, looking(x)),
-      }, icon('play', 14), t('Open in Plex'))
+      }, logo, h('span', {}, t('Open in Plex')))
       : null;
-    return sourceRow('Plex', p.exact ? null : t('This episode is not on Plex; this opens the series.'), open, sourceLink('Plex Web', p.web_url, open ? 'btn' : 'btn primary'));
+    return sourceRow('Plex', p.exact ? null : t('This episode is not on Plex; this opens the series.'), open, pillLink(playerLogo('Plex'), 'Plex Web', p.web_url));
   }
 
   // The Jellyfin apps cannot open a title through a link. What does work: the server tells the open app what to play (like a remote
@@ -6346,16 +6349,18 @@
       }));
     }
     const hint = [!j.exact && t('This episode is not on Jellyfin; this opens the series.'), APP && !j.play && t('The Jellyfin app cannot open a title. Search for {v1}.', { v1: looking(x) })].filter(Boolean).join(' ');
+    const jlogo = playerLogo('Jellyfin');
     const open = APP && !j.play
       ? h('button', {
-        class: 'btn', type: 'button',
+        class: `svc svcbtn has${bare(jlogo)}`, type: 'button',
         onclick: () => openNative({ name: 'Jellyfin', packages: [j.app.package], deep_link: null, fallback_url: j.web_url }, looking(x)),
-      }, t('Jellyfin app'))
+      }, jlogo, h('span', {}, t('Jellyfin app')))
       : null;
     let play = null;
     if (j.play) {
       const label = !APP ? t('Play in Jellyfin') : isTvMode() ? t('Play on this TV in Jellyfin') : t('Play in the Jellyfin app');
-      play = h('button', { class: 'btn primary', type: 'button', title: t('Tells the open Jellyfin app what to play') }, label);
+      const plogo = playerLogo('Jellyfin');
+      play = h('button', { class: `svc svcbtn has${bare(plogo)}`, type: 'button', title: t('Tells the open Jellyfin app what to play') }, plogo, h('span', {}, label));
       play.addEventListener('click', async () => {
         play.disabled = true;
         try {
@@ -6370,12 +6375,23 @@
         }
       });
     }
-    return sourceRow(name, hint || null, play, sourceLink(manyJellyfins() ? t('{name} Web', { name }) : 'Jellyfin Web', j.web_url, APP || play ? 'btn' : 'btn primary'), open);
+    return sourceRow(name, hint || null, play, pillLink(playerLogo('Jellyfin'), manyJellyfins() ? t('{name} Web', { name }) : 'Jellyfin Web', j.web_url), open);
   }
 
   // The logo in the button of a player: the one you chose yourself (Kodi), otherwise the one of its own website, otherwise the first letter.
   const playerLogo = (name) => (name === 'Kodi' && brandLogo('kodi', 20)) || serviceLogo({ name, logo_url: S.cfg.player_logos?.[name.toLowerCase()] });
   const bare = (logo) => (logo.tagName === 'IMG' ? '' : ' nologo'); // a letter needs a little more room
+  // Every button of a source has the look of a streaming service: a little picture (the logo of the app, or an icon), the name, and a green
+  // border because it is there and it works. `pillIcon` is the picture for a button without a logo.
+  const pillIcon = (name) => h('span', { class: 'svcph', 'aria-hidden': 'true' }, icon(name, 12));
+  const PILL = 'svc svcbtn has nologo';
+  function pillLink(logo, text, url) {
+    const u = webUrl(url);
+    if (!u) return null;
+    const cls = `svc svcbtn has${bare(logo)}`;
+    if (APP) return h('button', { class: cls, type: 'button', onclick: () => openNative({ url: u }, '') }, logo, h('span', {}, text));
+    return h('a', { class: cls, href: u, target: '_blank', rel: 'noopener noreferrer' }, logo, h('span', {}, text));
+  }
 
   // Kodi is controlled from the server: the app tells Kodi what to play. One row per Kodi that is set up (id = 'kodi', 'kodi2', ...).
   function kodiRow(x, id) {
@@ -6420,8 +6436,9 @@
     try {
       onPhone = !!(APP && String(APP.installed(JSON.stringify({ name: spec.name, packages: spec.packages })) || ''));
     } catch { /* no app */ }
+    const applogo = playerLogo('Kodi');
     const app = onPhone && (!multi || kodiHere() === id)
-      ? h('button', { class: 'btn', type: 'button', title: t('Opens the Kodi app on this device itself (it has its own library)'), onclick: () => { try { APP.open(JSON.stringify(spec)); } catch { /* nothing to open */ } } }, t('Open Kodi here'))
+      ? h('button', { class: `svc svcbtn has${bare(applogo)}`, type: 'button', title: t('Opens the Kodi app on this device itself (it has its own library)'), onclick: () => { try { APP.open(JSON.stringify(spec)); } catch { /* nothing to open */ } } }, applogo, h('span', {}, t('Open Kodi here')))
       : null;
     return sourceRow(name, k.error ? t('Kodi is not running. {app} starts it for you.') : hint, here ? playGroup('here', play, k.error ? null : app) : [playGroup('here', k.error ? null : app), playGroup('away', play)]);
   }
@@ -6516,7 +6533,7 @@
         });
         (kodiOnThisTv(kd.id) ? here : away).push(play);
       }
-      if (APP) here.push(h('button', { class: 'btn', type: 'button', title: t('Choose a player on this device (Kodi, VLC, ...); the stream comes from {app}'), onclick: async () => {
+      if (APP) here.push(h('button', { class: PILL, type: 'button', title: t('Choose a player on this device (Kodi, VLC, ...); the stream comes from {app}'), onclick: async () => {
         if (!dataOk(t('the stream'))) return;
         if (it.guarded) return askThen(() => openNative({ video_url: absolute, chooser_title: t('Play with') }, ''));
         const res = openNative({ video_url: absolute, chooser_title: t('Play with') }, '');
@@ -6524,8 +6541,8 @@
         // On the TV Kodi can be chosen from the list: then too we pay attention to Stop (see playOnKodi).
         const mine = kodiHere();
         if (res === 'ok' && mine && kodiOnThisTv(mine)) api('/api/kodi/watch', { kodi: mine }).catch(() => {});
-      } }, icon('list', 16), h('span', {}, t('Choose a player…'))));
-      else here.push(h('a', { class: 'btn', href: absolute, target: '_blank', rel: 'noopener noreferrer', onclick: linkClick, title: t('Open the stream on this device or in a player you have there') }, icon('play', 14), h('span', {}, t('Open stream here'))));
+      } }, pillIcon('list'), h('span', {}, t('Choose a player…'))));
+      else here.push(h('a', { class: PILL, href: absolute, target: '_blank', rel: 'noopener noreferrer', onclick: linkClick, title: t('Open the stream on this device or in a player you have there') }, pillIcon('play'), h('span', {}, t('Open stream here'))));
       // VLC tells the app where it stopped, so afterwards nothing needs to be asked. It also starts where you left off.
       if (vlcOk()) {
         const logo = playerLogo('VLC');
@@ -6536,7 +6553,10 @@
       }
       // An iPhone or iPad cannot play every format in the browser (no MKV): there VLC and Infuse take over.
       if (!APP && window.Players?.isIos()) {
-        const links = window.Players.links(absolute).map((p) => h('a', { class: 'btn', href: p.href, onclick: linkClick, title: t('Opens the stream in {name}. You need that app on your iPhone or iPad.', { name: p.name }) }, t('Open in {name}', { name: p.name })));
+        const links = window.Players.links(absolute).map((p) => {
+          const logo = playerLogo(p.name);
+          return h('a', { class: `svc svcbtn has${bare(logo)}`, href: p.href, onclick: linkClick, title: t('Opens the stream in {name}. You need that app on your iPhone or iPad.', { name: p.name }) }, logo, h('span', {}, t('Open in {name}', { name: p.name })));
+        });
         here[o.vlcFirst ? 'unshift' : 'push'](...links);
       }
       // A browser on Android often cannot play what an IPTV provider sends (MKV): then it only shows an empty player. VLC can; Chrome starts it

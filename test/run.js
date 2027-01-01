@@ -866,6 +866,19 @@ try {
     assert.ok(js.includes("class: 'qclose suggx'"), 'a cross on the big suggestion');
   });
 
+  await step('the buttons of every source look like a streaming service (logo, name, green border)', async () => {
+    const js = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+    const css = fs.readFileSync(path.join(root, 'public/style.css'), 'utf8');
+    const from = js.indexOf('function tvButton(');
+    const to = js.indexOf('function regionBox(');
+    assert.ok(from > 0 && to > from);
+    // the source rows and the play groups: no plain or primary buttons any more, only pills
+    assert.ok(!/class: 'btn( primary)?'/.test(js.slice(from, to)), 'no plain button in the rows of the sources');
+    assert.ok(js.includes("pillIcon('list')") && js.includes('function pillLink('), 'buttons without a logo get a picture in the place of the logo');
+    assert.ok(!/\.kgroup \.kgb > \.svc/.test(css), 'the play groups have no style of their own for the pills');
+    assert.ok(/\.wrow \{[^}]*display: grid/.test(css), 'the name of a source stands above its buttons, like a country of streaming services');
+  });
+
   await step('calendar for Anna and the library view', async () => {
     assert.equal((await onno.put(`/api/users/${annaMain}`, { house_calendar: true })).data.house_calendar, true);
     assert.equal((await anna.put('/api/me', { house_calendar: false })).data.house_calendar, true, 'a right: not for the user to change');

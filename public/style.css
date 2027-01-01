@@ -522,28 +522,28 @@ select.who { padding: 0 10px; line-height: normal; cursor: pointer; }
 .whead { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .wwhat { margin: 4px 0 0; color: var(--soft); font-size: 14px; }
 .btn.small { min-height: 34px; padding: 0 14px; font-size: 13px; }
-.wrow { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--line); }
+/* a source looks like a country of streaming services (.region): the name above, the buttons under it */
+.wrow { display: grid; gap: 8px; justify-items: start; padding: 12px 0 4px; border-top: 1px solid var(--line); }
 .wname { display: grid; gap: 4px; min-width: 0; flex: 1 1 180px; }
 .wname small { color: var(--muted); font-size: 12px; max-width: 46ch; }
 .kbtns { display: flex; flex-wrap: wrap; gap: 10px 20px; }
-/* Where it plays: on this device, or on a TV. A quiet label, and under it the buttons, all in the same calm style (no boxes, no colours). */
+/* Where it plays: on this device, or on a TV. A quiet label, and under it the buttons. Every button of a source is a pill like the streaming
+   services (.svc, .svcbtn, .has): logo or picture, name, green border. */
 .kgroup { display: grid; gap: 8px; align-content: start; min-width: 0; }
 .kgl { display: flex; align-items: center; gap: 6px; font: 600 12px/1.2 var(--body); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .kgl .ico { flex: none; }
-.kgb { display: flex; flex-wrap: wrap; gap: 8px; }
-.kgroup .kgb > .svc, .kgroup .kgb > .btn { justify-content: flex-start; gap: 10px; min-height: 46px; padding: 0 18px 0 12px; border-color: var(--line); background: var(--panel-2); color: var(--text); font: 600 14px/1.2 var(--body); text-decoration: none; white-space: nowrap; }
-.kgroup .kgb > .svc .ico, .kgroup .kgb > .btn .ico { flex: none; color: var(--soft); }
-.kgroup .kgb > .svc:hover, .kgroup .kgb > .btn:hover { border-color: var(--muted); }
-.kgroup .kgb > .svc small { margin-left: auto; }
+.kgb { display: flex; flex-wrap: wrap; gap: 6px; }
+.kbtns:has(> .svc) { gap: 6px; }
+.wpanel .wrow .wname b { font: 700 14px/1.2 var(--display); color: var(--soft); }
 @media (max-width: 719px) {
   .kbtns:has(.kgroup) { width: 100%; gap: 16px; }
   .kgroup { width: 100%; }
-  .kgroup .kgb > * { flex: 1 1 auto; }
 }
 .kbtns .btn { min-height: 40px; padding: 0 16px; font-size: 13px; text-decoration: none; }
 .wpanel .region h4 .lnk { color: var(--sky); font: 600 13px/1.2 var(--body); background: none; border: 0; padding: 0; text-decoration: underline; }
 .svcbtn { cursor: pointer; min-height: 36px; }
 .svcbtn:hover { border-color: var(--muted); }
+.svcbtn:disabled { opacity: 0.55; cursor: default; }
 a.svc { color: inherit; text-decoration: none; cursor: pointer; min-height: 36px; }
 a.svc:hover { border-color: var(--mint); }
 .svcbtn.has { border-color: var(--mint); }
@@ -779,7 +779,6 @@ html.tv .actb:focus { outline: none; }
 html.tv .actb:focus .ico { border-color: var(--coral); box-shadow: 0 0 0 3px var(--coral); }
 html.tv .kbtns .btn { min-height: 32px; padding: 0 12px; font-size: 12px; }
 html.tv .svcbtn { min-height: 36px; padding-right: 14px; }
-html.tv .kgroup .kgb > .svc, html.tv .kgroup .kgb > .btn { min-height: 38px; padding: 0 14px 0 10px; font-size: 13px; }
 /* The buttons with a logo (Kodi) have a green border of their own. With the focus ring around it that was a double ring, green inside coral:
    the focus now takes the outline away and makes the border itself thick and coral, so there is one clear frame. */
 html.tv .svcbtn:focus, html.tv a.svc:focus { outline: none; border-color: var(--coral); background: var(--panel); box-shadow: 0 0 0 3px var(--coral); }
