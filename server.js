@@ -1333,7 +1333,15 @@ route('DELETE', /^\/api\/title-links\/(\d+)$/, async ({ params, user }) => {
 
 /* ---- open on the TV (src/tvs.js) ---- */
 
-route('GET', /^\/api\/tvs$/, async () => ({ tvs: tvs.listAdmin() }), { access: 'admin' });
+// The paired TVs with what the administrator wants to see at a glance: which Kodi's run on it, and whether the app of this server was seen there.
+route('GET', /^\/api\/tvs$/, async () => {
+  const map = await kodiTvMap();
+  return { tvs: tvs.listAdmin().map((x) => ({
+    ...x,
+    kodis: kodiList().filter((k) => map[k.id] != null && Number(map[k.id]) === x.id).map((k) => ({ id: k.id, name: k.name })),
+    app: tvLogin.appOn(x.host),
+  })) };
+}, { access: 'admin' });
 route('POST', /^\/api\/tvs\/pair$/, async ({ body }) => tvChanged(await tvs.pair(body)), { access: 'admin' });
 route('POST', /^\/api\/tvs\/pair\/([0-9a-f]{24})$/, async ({ params, body }) => tvChanged(await tvs.finish(params[0], body.code)), { access: 'admin' });
 route('PUT', /^\/api\/tvs\/(\d+)$/, async ({ params, body }) => tvChanged(await tvs.rename(params[0], body)), { access: 'admin' });

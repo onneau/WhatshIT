@@ -4229,8 +4229,9 @@
     part(t('My details'), me.name, () => profile);
     if (accounts) part(t('Password'), t('Set'), () => change);
     if (accounts && S.session?.tv_profiles) {
-      part(t('Link a TV'), t('Log in on a TV with your phone'), () => h('div', {}, houseTvBox(),
-        h('p', { class: 'note' }, t('Choose Log in with your phone on the TV. It shows a code: enter it here.')), tvCodeBox()));
+      part(t('Link a TV'), t('Log in on a TV with your phone'), () => h('div', {},
+        h('p', { class: 'note' }, t('Linking a TV is now under Kodi and TV, together with everything else about TVs and Kodi.')),
+        h('a', { class: 'btn small', href: '#settings/kodi' }, t('Open Kodi and TV'))));
     }
     if (accounts && S.session?.tv_profiles) {
       part(t('PIN to switch users'), me.has_pin ? t('Set') : t('Not set'), () => h('div', {},
@@ -4356,7 +4357,7 @@
       if (!box.isConnected) clearInterval(timer);
       else if (document.visibilityState === 'visible') look();
     }, 3000);
-    return append(outer, [h('h2', {}, full ? t('Add-on for Kodi') : t('Kodi on the TV')),
+    return append(outer, [h('h2', {}, full ? t('Add-on for Kodi') : t('Kodi on the TV'), roleBadge(false)),
       h('p', { class: 'lead' }, !full ? t('What you watch in this Kodi is kept up to date for your own account.') : t('With the add-on for Kodi you open your lists on the TV with the remote control, and what you watch in Kodi is kept up to date for your own account. Each person links their own account.')), box]), outer;
   }
 
@@ -4438,7 +4439,7 @@
     let list = [];
     const err = h('p', { class: 'formerr', role: 'alert' });
     const done = async (r, text) => {
-      list = r.tvs;
+      list = (await api('/api/tvs').catch(() => r)).tvs; // (the answer of a change has no status per TV)
       state = null;
       draw();
       if (text) toast(text);
@@ -4487,19 +4488,91 @@
         });
       });
       fill(box,
-        list.length ? h('ul', { class: 'suggs' }, list.map((x) => h('li', { class: 'sugg invite' },
+        list.length ? h('ul', { class: 'suggs' }, list.map((x) => h('li', { class: 'sugg invite tvcard' },
           h('div', { class: 'sinfo' }, h('b', {}, x.name), h('small', {}, x.host)),
-          h('div', { class: 'uact' }, h('button', { class: 'btn small', type: 'button', onclick: async (e) => {
-            const btn = e.currentTarget;
-            if (await askYesNo({ title: t('Remove {name}?', { name: x.name }), text: t('Titles can no longer be opened on this TV until you pair it again.'), yes: t('Remove'), no: t('Cancel') })) run(btn, async () => done(await api(`/api/tvs/${x.id}`, undefined, 'DELETE')));
-          } }, t('Remove')))))) : null,
+          h('ul', { class: 'tvfacts' }, tvFacts(x)),
+          h('div', { class: 'uact' },
+            (x.kodis || []).map((k) => h('button', { class: 'btn small', type: 'button', onclick: (e) => testKodi(e.currentTarget, k) }, (x.kodis.length > 1 ? t('Test {name}', { name: k.name }) : t('Test Kodi')))),
+            h('button', { class: 'btn small', type: 'button', onclick: async (e) => {
+              const btn = e.currentTarget;
+              if (await askYesNo({ title: t('Remove {name}?', { name: x.name }), text: t('Titles can no longer be opened on this TV until you pair it again.'), yes: t('Remove'), no: t('Cancel') })) run(btn, async () => done(await api(`/api/tvs/${x.id}`, undefined, 'DELETE')));
+            } }, t('Remove')))))) : h('p', { class: 'note' }, t('No TV is paired yet.')),
+        h('p', { class: 'note tvresult', role: 'status' }),
         form);
     }
     api('/api/tvs').then((r) => { list = r.tvs; draw(); }).catch((e) => fill(box, h('p', { class: 'formerr' }, e.message)));
-    return h('div', {},
-      h('h2', {}, t('Open on the TV')),
-      h('p', { class: 'lead' }, t('Choose a title on your phone and open it on a Shield or another TV with Android TV or Google TV. Nothing has to be installed on the TV for that. To have Kodi started on the TV as well, the {app} app on the TV helps (version 1.9.3 or newer). Under Users you decide who may do this.')),
-      box);
+    return box;
+  }
+
+  // What the administrator wants to know about a paired TV at a glance: is it paired, does a Kodi run on it, has the app of this server been seen there.
+  function tvFacts(x) {
+    const facts = [h('li', { class: 'ok' }, t('Paired: {app} can switch it on and open titles on it.'))];
+    if (S.cfg.kodi) {
+      facts.push(x.kodis?.length
+        ? h('li', { class: 'ok' }, t('Kodi on this TV: {names}', { names: x.kodis.map((k) => k.name).join(', ') }))
+        : h('li', {}, t('No Kodi runs on this TV, as far as {app} can tell. Give your Kodi the address of this TV and {app} sees that they belong together.')));
+    }
+    facts.push(x.app
+      ? h('li', { class: 'ok' }, t('{app} app on the TV: last used {when}', { when: ago(x.app.seen) }))
+      : h('li', { class: x.kodis?.length ? 'warn' : '' }, x.kodis?.length
+        ? t('The {app} app has not been seen on this TV. Without it, Kodi is started through the Play Store, and since a Play Store update that no longer works on many TVs. Install the app on the TV (Settings, App).')
+        : t('The {app} app has not been seen on this TV.')));
+    return facts;
+  }
+
+  // Tests one Kodi and says what came out next to the TV.
+  async function testKodi(btn, k) {
+    const out = btn.closest('.appbox')?.querySelector('.tvresult');
+    btn.disabled = true;
+    if (out) out.textContent = t('Testing connection…');
+    try {
+      const r = await api('/api/server-settings/test', { group: k.id });
+      if (out) { out.textContent = `${k.name}: ${r.ok ? t('works') : t('does not work')}. ${r.message || ''}`; out.className = `note tvresult${r.ok ? '' : ' warn'}`; }
+    } catch (e) {
+      if (out) { out.textContent = e.message; out.className = 'note tvresult warn'; }
+    }
+    btn.disabled = false;
+  }
+
+  // The badge next to a heading: who this part is for.
+  const roleBadge = (admin) => (admin ? h('span', { class: 'pill role' }, t('Admin')) : h('span', { class: 'pill' }, t('Everyone')));
+
+  // "Kodi and TV": everything about TVs and Kodi in one place, in the order in which it is set up, with for each part who it is for.
+  function tvHub(admin, connBox) {
+    const accounts = S.session?.mode === 'accounts';
+    const login = accounts && !!S.session?.tv_profiles;
+    const block = (title, forAdmin, lead, ...body) => h('div', { class: 'hubblock' },
+      h('h2', {}, title, roleBadge(forAdmin)),
+      lead ? h('p', { class: 'lead' }, lead) : null,
+      ...body);
+    return [
+      h('div', { class: 'hubintro' },
+        h('h2', {}, t('How TVs and Kodi work together')),
+        admin ? h('ol', { class: 'hubsteps' },
+          h('li', {}, h('b', {}, t('Pair the TV.')), ' ', t('Then {app} can switch it on and open a title on it.')),
+          h('li', {}, h('b', {}, t('Set up Kodi.')), ' ', t('When Kodi has the address of a paired TV, {app} sees that they belong together, and can start Kodi on that TV itself.')),
+          h('li', {}, h('b', {}, t('Put the {app} app on the TV.')), ' ', t('It starts Kodi for you, and everybody can log in on the TV with their phone.'))) : null,
+        h('p', { class: 'lead' }, admin
+          ? t('Each part below says who it is for: you as the administrator, or everybody. Everybody else only needs to link their own account to a TV.')
+          : t('Here you link your own account to a TV: on the TV choose Log in with your phone, and enter the code that appears. Pairing TVs and setting up Kodi is done by the administrator.'))),
+      admin ? block(t('Your TVs'), true,
+        t('Choose a title on your phone and open it on a Shield or another TV with Android TV or Google TV. Nothing has to be installed on the TV for that. Under Users you decide who may do this.'),
+        openTvBox()) : null,
+      admin ? block(t("Your Kodi's"), true,
+        t('Give every Kodi in the house a name of its own, such as Living room or Bedroom. Under Watch you then choose where it plays.'),
+        connBox) : null,
+      APP && manyKodis() ? block(t('Kodi on this device'), false,
+        t("You have set up several Kodi's. Which of them runs on this device itself? On a TV, {app} then starts that Kodi for you and brings you back after Stop. This only applies to this device."),
+        kodiHereBox()) : null,
+      accounts ? kodiAddonBox(admin) : null,
+      login ? block(t('Log in on a TV with your phone'), false,
+        t('On the TV choose Log in with your phone: it shows a code. Enter that code here, and the TV is logged in as you.'),
+        houseTvBox(), tvCodeBox()) : null,
+      login && admin ? block(t('Devices that know you'), true,
+        [t("On a TV, and on a phone or computer where somebody added a user, you switch by choosing your profile. With a PIN that takes 4 digits; an admin without a PIN uses the password, or on a TV a code from the phone. "),
+          t('Here you take somebody off a device, or forget a whole device.')],
+        tvDevicesBox()) : null,
+    ];
   }
 
   // Sharing lists over the internet: a port of its own on which nothing but invitations exists.
@@ -4895,8 +4968,9 @@
   // Android app, or a browser where the app can be downloaded).
   function settingsSubs(admin) {
     const subs = [{ id: 'account', label: t('Account') }, { id: 'display', label: t('View') }, { id: 'iptv', label: 'IPTV' }];
-    // For an ordinary user there is only something here on a device with several Kodi's to choose from.
-    if (admin || (APP && manyKodis())) subs.push({ id: 'kodi', label: t('Kodi and TV') });
+    // Everything about TVs and Kodi. The administrator pairs and sets up; everybody else links their own account to a TV (when a TV can log in
+    // with an account) or, on a device with several Kodi's, chooses the one that runs there.
+    if (admin || S.session?.tv_profiles || (APP && manyKodis())) subs.push({ id: 'kodi', label: t('Kodi and TV') });
     if (APP || appInfo.data?.available) subs.push({ id: 'app', label: isTvMode() ? 'App' : t('Android app') }); // on the TV it does not fit on one row otherwise
     if (admin) subs.push({ id: 'users', label: t('Users') }, { id: 'connections', label: t('Connections') }, { id: 'log', label: t('Log') });
     subs.push({ id: 'about', label: t('About') });
@@ -5646,20 +5720,8 @@
           h('h2', {}, t('My account')),
           h('p', { class: 'lead' }, t('You are logged in as {name}. Your watchlist, watch history, resume points and lists are yours.', { name: S.me.name })),
           accountBox()),
-        !admin && S.session.mode === 'accounts' ? kodiAddonBox(false) : null,
       ],
-      kodi: () => [
-        admin ? h('div', {},
-          h('h2', {}, t("Your Kodi's")),
-          h('p', { class: 'lead' }, t('Give every Kodi in the house a name of its own, such as Living room or Bedroom. Under Watch you then choose where it plays.')),
-          connBox) : null,
-        APP && manyKodis() ? h('div', {},
-          h('h2', {}, t('Kodi on this device')),
-          h('p', { class: 'lead' }, t("You have set up several Kodi's. Which of them runs on this device itself? On a TV, {app} then starts that Kodi for you and brings you back after Stop. This only applies to this device.")),
-          kodiHereBox()) : null,
-        admin && S.session.mode === 'accounts' ? kodiAddonBox() : null,
-        admin ? openTvBox() : null,
-      ],
+      kodi: () => tvHub(admin, connBox),
       iptv: () => [
         admin ? h('div', {},
           h('h2', {}, t('IPTV of the household')),
@@ -5696,12 +5758,7 @@
             ? h('p', { class: 'lead' }, t('Your reverse proxy (for example Authelia) determines who you are. The name below must match your login name.'))
             : h('p', { class: 'lead' }, t('A new account gets a one-time code. You pass it on; the user chooses a password with it. You never see a password.')),
           box),
-        S.session?.tv_profiles ? h('div', {},
-          h('h2', {}, t('Devices that know you')),
-          h('p', { class: 'lead' },
-            t("On a TV, and on a phone or computer where somebody added a user, you switch by choosing your profile. With a PIN that takes 4 digits; an admin without a PIN uses the password, or on a TV a code from the phone. "),
-            t('Here you take somebody off a device, or forget a whole device.')),
-          tvDevicesBox()) : null,
+        S.session?.tv_profiles ? h('p', { class: 'note' }, t('Which TVs and devices know people: see Kodi and TV.'), ' ', h('a', { href: '#settings/kodi' }, t('Open Kodi and TV'))) : null,
       ],
       connections: () => [
         h('div', {},

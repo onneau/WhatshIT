@@ -1403,3 +1403,17 @@ html.insetup :is(.tabs, .subbar, #searchbtn, #searchform) { display: none !impor
 @media (max-width: 719px) { html:not(.tv) .totop { bottom: calc(var(--nav-h, 62px) + 14px); } }
 @keyframes totop-in { from { opacity: 0; transform: translateY(8px); } }
 @media (prefers-reduced-motion: reduce) { .totop { animation: none; } }
+
+/* Settings, Kodi and TV: one page for everything about TVs and Kodi, each part with a badge for who it is for */
+.settings h2 .pill { margin-left: 10px; vertical-align: middle; }
+.hubintro, .hubblock { display: grid; gap: 4px; }
+.hubsteps { margin: 0 0 6px; padding-left: 22px; max-width: 62ch; color: var(--soft); font-size: 14px; display: grid; gap: 6px; }
+.hubsteps b { color: var(--text); }
+.tvcard { display: grid; gap: 10px; }
+.tvfacts { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; color: var(--soft); }
+.tvfacts li { padding-left: 16px; position: relative; }
+.tvfacts li::before { content: ""; position: absolute; left: 0; top: 0.55em; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.tvfacts li.ok::before { background: var(--mint, #4fd1a5); }
+.tvfacts li.warn::before { background: var(--sand); }
+.tvfacts li.warn { color: var(--text); }
+.tvresult:empty { display: none; }

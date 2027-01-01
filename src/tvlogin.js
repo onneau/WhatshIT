@@ -302,6 +302,13 @@ export function createTvLogin({ db, auth, users, cfg, now = () => Date.now() }) 
 
     /* ---- beheer ---- */
 
+    // Whether the app of this server has been seen on the TV with this address (the one that is paired for "Open on the TV"), and by how many
+    // people. Only the answer goes out, never the address itself.
+    appOn(ip) {
+      const d = ip ? db.prepare('SELECT id, last_seen FROM tv_devices WHERE last_ip = ? AND is_tv = 1 ORDER BY last_seen DESC LIMIT 1').get(ip) : null;
+      return d ? { seen: d.last_seen, people: profileRows(d.id).length } : null;
+    },
+
     renameDevice(id, name) {
       if (typeof name !== 'string' || !name.trim() || name.trim().length > 40) throw httpError(400, t('Give a name of 1 to 40 characters'));
       if (!db.prepare('UPDATE tv_devices SET name = ? WHERE id = ?').run(name.trim(), id).changes) throw httpError(404, t('This TV does not exist (any more).'));

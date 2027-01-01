@@ -881,6 +881,26 @@ try {
     assert.ok(/\.wrow \{[^}]*display: grid/.test(css), 'the name of a source stands above its buttons, like a country of streaming services');
   });
 
+  await step('Settings, Kodi and TV: one page for everything about TVs and Kodi, each part says who it is for', async () => {
+    const js = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+    const css = fs.readFileSync(path.join(root, 'public/style.css'), 'utf8');
+    assert.match(js, /kodi: \(\) => tvHub\(admin, connBox\)/, 'the page of Kodi and TV is the hub');
+    const hub = js.slice(js.indexOf('function tvHub('), js.indexOf('function tvHub(') + 3500);
+    // the parts, in the order in which it is set up: the TVs, the Kodi's, Kodi on this device, the add-on, logging in on a TV, the devices that know you
+    const order = ["t('Your TVs')", 't("Your Kodi\'s")', "t('Kodi on this device')", 'kodiAddonBox(admin)', "t('Log in on a TV with your phone')", "t('Devices that know you')"];
+    let at = -1;
+    for (const x of order) {
+      const i = hub.indexOf(x);
+      assert.ok(i > at, `${x} comes after the part before it`);
+      at = i;
+    }
+    assert.match(hub, /roleBadge\(forAdmin\)/, 'every part has a badge for who it is for');
+    assert.ok(js.includes('function tvFacts(') && js.includes('function testKodi('), 'a card per TV with its status and a button to test its Kodi');
+    assert.ok(!/tvCodeBox\(\)\)\);/.test(js.slice(js.indexOf("part(t('Link a TV')"), js.indexOf("part(t('PIN to switch users')"))), 'the account no longer has a second way to link a TV');
+    assert.ok(!js.slice(js.indexOf('users: () => ['), js.indexOf('connections: () => [')).includes('tvDevicesBox()'), 'the devices that know you are not under Users any more');
+    assert.ok(/\.tvfacts li\.warn/.test(css));
+  });
+
   await step('calendar for Anna and the library view', async () => {
     assert.equal((await onno.put(`/api/users/${annaMain}`, { house_calendar: true })).data.house_calendar, true);
     assert.equal((await anna.put('/api/me', { house_calendar: false })).data.house_calendar, true, 'a right: not for the user to change');
@@ -6399,11 +6419,18 @@ try {
     assert.equal(await named(), 'Android TV', 'nothing paired: it keeps its own name');
     pairDb.prepare('INSERT INTO open_tvs(name, host, created_at) VALUES(?, ?, ?)').run('Living room', '127.0.0.1', Date.now());
     assert.equal(await named(), 'Living room', 'the name chosen when pairing');
+    // The overview of the administrator (Settings, Kodi and TV): the paired TV says that the app was seen on it, without giving out the address
+    const overview = (await auth.get('/api/tvs')).data.tvs;
+    assert.equal(overview.length, 1);
+    assert.ok(overview[0].app && overview[0].app.people >= 1 && overview[0].app.seen > 0, 'the app was seen on this TV');
+    assert.deepEqual(overview[0].kodis, [], 'no Kodi is set up here');
+    assert.deepEqual(Object.keys(overview[0].app).sort(), ['people', 'seen'], 'nothing but how often and when');
     assert.equal((await auth.get('/api/tv/devices')).data.devices.find((d) => d.id === tvId).name, 'Living room', 'also for the administrator');
     assert.equal(pairDb.prepare('SELECT last_ip FROM tv_devices WHERE id = ?').get(tvId).last_ip, '127.0.0.1', 'without ::ffff:');
     assert.doesNotMatch(JSON.stringify([(await house(A)).data, (await auth.get('/api/tv/devices')).data, (await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie })).data]), /127\.0\.0\.1|last_ip/, 'the address is not given out');
     pairDb.prepare('UPDATE tv_devices SET last_ip = ? WHERE id = ?').run('10.9.9.9', tvId);
     assert.equal(await named(), 'Android TV', 'another address: not the same TV');
+    assert.equal((await auth.get('/api/tvs')).data.tvs[0].app, null, 'and the app was not seen on the TV that is paired');
     await auth.anon.get('/api/tv/profiles', { Cookie: tvCookie }); // the TV starts the app: its address is known again
     assert.equal(await named(), 'Living room');
     assert.equal((await auth.put(`/api/tv/devices/${tvId}`, { name: 'Attic' })).status, 200);
