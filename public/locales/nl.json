@@ -2016,5 +2016,10 @@
   "add a list that somebody sent you and see what changes in it": "voeg een lijst toe die iemand je stuurde en zie wat er in verandert",
   "Everybody keeps their own “watched”. A number on this tab means that something is waiting for your approval.": "Ieder houdt zijn eigen “gezien”. Een cijfer bij dit tabblad betekent dat er iets op je goedkeuring wacht.",
   "asked for at Radarr or Sonarr and not in yet: it is being downloaded": "bij Radarr of Sonarr gevraagd en nog niet binnen: het wordt gedownload",
-  "Opens the stream in VLC on this device. {app} asks afterwards whether you have finished it.": "Opent de stream in VLC op dit apparaat. {app} vraagt daarna of je klaar was met kijken."
+  "Opens the stream in VLC on this device. {app} asks afterwards whether you have finished it.": "Opent de stream in VLC op dit apparaat. {app} vraagt daarna of je klaar was met kijken.",
+  "One moment, Kodi may have to start on the TV first…": "Een moment, Kodi moet misschien eerst op de tv starten…",
+  "Starting Kodi on the TV failed: {message}": "Kodi starten op de tv is niet gelukt: {message}",
+  "{name} does not answer: Kodi is started on the TV first": "{name} antwoordt niet: Kodi wordt eerst op de tv gestart",
+  "Kodi is not running, and starting it on the TV failed: {message}": "Kodi draait niet en starten op de tv is niet gelukt: {message}",
+  "To let {app} start Kodi for you, pair the TV under Settings, Kodi and TV.": "Wil je dat {app} Kodi voor je start, koppel dan de tv bij Instellingen, Kodi en tv."
 }

@@ -125,5 +125,25 @@ export function createTvs({ db, sources, log, brand, ports = PORTS, allowAny = f
     return { tv: tv.name, name, sure: r.link >= 0, direct: direct && (r.link === 0 || r.link === -1) };
   }
 
-  return { list, listAdmin, pair, finish, rename, remove, open };
+  // The TV where a Kodi runs: the one with the same address as Kodi, or the only TV when there is just one Kodi. null: no such TV.
+  const forKodi = (kodiHost, onlyKodi) => {
+    const rows = all.all();
+    return rows.find((x) => x.host === kodiHost) || (onlyKodi && rows.length === 1 ? rows[0] : null);
+  };
+
+  // Starts Kodi on that TV (and wakes the TV if it is off). Whether Kodi then answers is for the caller to wait for.
+  async function startKodi(kodiHost, onlyKodi) {
+    const tv = forKodi(kodiHost, onlyKodi);
+    if (!tv) return null;
+    const links = [{ uri: 'market://launch?id=org.xbmc.kodi', apps: ['org.xbmc.kodi'] }];
+    try {
+      await openOnTv({ host: tv.host, port: ports.remote, ...identity(), links, waitMs });
+    } catch (e) {
+      log.add('warn', 'app', t('Starting Kodi on the TV failed: {message}', { message: e.message }));
+      throw e;
+    }
+    return tv.name;
+  }
+
+  return { list, listAdmin, pair, finish, rename, remove, open, forKodi, startKodi };
 }

@@ -332,7 +332,7 @@ Choose a title on your phone, tablet or computer (also on an iPhone) and open it
 2. **Who may do it?** Only the admin, until you give someone **May open titles on the TV** under **Users**.
 3. **Opening.** Choose **Watch** at a title and then the TV under **Open on**. Tap a streaming service, Plex or Jellyfin and it opens on the TV. WhatshIT remembers your choice on that device.
 
-If the TV is off, WhatshIT switches it on first. With a key for **Streaming links** a service opens on the title itself, if the app on the TV supports that; otherwise the app opens and you see what to search for there. It only works in your own network: your server and the TV have to be able to reach each other. A device only sends which title and which service you choose, never an address of its own. For an Apple TV or an LG TV this does not exist yet.
+If the TV is off, WhatshIT switches it on first. **Play on the TV** (Kodi) also starts Kodi itself when Kodi is not running: if the TV is paired here and has the same address as your Kodi (or it is the only TV with your only Kodi), WhatshIT switches the TV on, starts Kodi, waits until Kodi answers and then plays. That can take half a minute. If no TV is paired, the error message says that you can do that under Settings, Kodi and TV. With a key for **Streaming links** a service opens on the title itself, if the app on the TV supports that; otherwise the app opens and you see what to search for there. It only works in your own network: your server and the TV have to be able to reach each other. A device only sends which title and which service you choose, never an address of its own. For an Apple TV or an LG TV this does not exist yet.
 
 ### Play in VLC (Android)
 

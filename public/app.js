@@ -6108,7 +6108,15 @@
 
   // Plays something on Kodi. On the TV: first bring Kodi to the front (or start it), and let the server wait until Kodi answers.
   async function playOnKodi(path, body) {
-    if (!kodiOnThisTv(body.kodi)) return api(path, body);
+    if (!kodiOnThisTv(body.kodi)) {
+      // The server may have to start Kodi on the TV first (a TV that is paired for opening titles): that takes a while.
+      const slow = setTimeout(() => toast(t('One moment, Kodi may have to start on the TV first…')), 3500);
+      try {
+        return await api(path, body);
+      } finally {
+        clearTimeout(slow);
+      }
+    }
     try {
       APP.open(JSON.stringify(KODI_APP));
     } catch { /* no Kodi app to open: the server then reports that Kodi cannot be reached */ }
@@ -6465,8 +6473,8 @@
         // On the TV Kodi can be chosen from the list: then too we pay attention to Stop (see playOnKodi).
         const mine = kodiHere();
         if (res === 'ok' && mine && kodiOnThisTv(mine)) api('/api/kodi/watch', { kodi: mine }).catch(() => {});
-      } }, t('Choose a player…')));
-      else here.push(h('a', { class: 'btn', href: absolute, target: '_blank', rel: 'noopener noreferrer', onclick: linkClick, title: t('Open the stream on this device or in a player you have there') }, t('Open stream here')));
+      } }, icon('list', 16), h('span', {}, t('Choose a player…'))));
+      else here.push(h('a', { class: 'btn', href: absolute, target: '_blank', rel: 'noopener noreferrer', onclick: linkClick, title: t('Open the stream on this device or in a player you have there') }, icon('play', 14), h('span', {}, t('Open stream here'))));
       // VLC tells the app where it stopped, so afterwards nothing needs to be asked. It also starts where you left off.
       if (vlcOk()) {
         const logo = playerLogo('VLC');

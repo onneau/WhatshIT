@@ -390,7 +390,7 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
     ? t('{name} refuses the username or password. Check them under Settings, Kodi and TV.', { name: kodiName(kodiId) })
     : /fetch failed|ECONN|ENOTFOUND|EHOSTUNREACH|Time-?out/i.test(e.message)
       ? t('{name} is unreachable. Is Kodi on, and is "Allow remote control via HTTP" turned on in Kodi?', { name: kodiName(kodiId) })
-      : e.message);
+      : e.message, /fetch failed|ECONN|ENOTFOUND|EHOSTUNREACH|Time-?out/i.test(e.message) && e.status !== 401 ? { unreachable: true } : undefined);
 
   // Which Kodi does a request mean? Without a choice: the first one that is set up.
   const pickKodi = (kodiId) => {

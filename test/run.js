@@ -4801,6 +4801,73 @@ try {
     }
   });
 
+  await step('Play on the TV: a Kodi that is not running is started on the paired TV first, and without a TV the message says what to do', async () => {
+    const K = mocks.state.kodi;
+    const tv = await startFakeTv({ apps: { 'org.xbmc.kodi': [] } });
+    const b = await startApp({ ...KODI_ENV, TV_TEST_PORTS: tv.ports.join(',') });
+    const syncKodi = async () => {
+      await b.post('/api/sync', { sources: ['kodi'] });
+      for (let i = 0; i < 100; i++) {
+        if (!(await b.get('/api/sync')).data.running) break;
+        await new Promise((res) => setTimeout(res, 100));
+      }
+    };
+    try {
+      await syncKodi();
+      // Kodi is on: nothing is started, it just plays.
+      let r = await b.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205 });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.deepEqual(tv.opened, [], 'a Kodi that answers needs no help');
+
+      // Kodi is off and no TV is paired: the message says what would make it possible.
+      K.offline = true;
+      r = await b.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205 });
+      assert.equal(r.status, 502, JSON.stringify(r.data));
+      assert.match(r.data.error, /unreachable/);
+      assert.match(r.data.error, /pair the TV under Settings, Kodi and TV/);
+      assert.deepEqual(tv.opened, []);
+
+      // Pair the TV (its address is the address of Kodi in the test).
+      const pairing = (await b.post('/api/tvs/pair', { name: 'Living room', host: '127.0.0.1' })).data.pairing;
+      assert.equal((await b.post(`/api/tvs/pair/${pairing}`, { code: tv.code })).status, 200);
+
+      // Kodi is off and starts when the TV opens it: the request waits, and then plays.
+      K.opens.length = 0;
+      const playing = b.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205 });
+      for (let i = 0; i < 100 && !tv.opened.length; i++) await new Promise((res) => setTimeout(res, 50));
+      assert.deepEqual(tv.opened, ['market://launch?id=org.xbmc.kodi'], 'Kodi is started on the TV');
+      K.offline = false; // Kodi has started
+      r = await playing;
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.equal(K.opens.length, 1, 'and then the movie is played');
+      const logged = (await b.get('/api/log?area=kodi&level=debug&limit=50')).data.entries.map((x) => x.message).join('\n');
+      assert.match(logged, /does not answer: Kodi is started on the TV first/);
+      assert.match(logged, /responds after/);
+      assert.doesNotMatch(logged, /Living room|Inception|27205/, 'no name of the TV or the title in the log');
+
+      // Kodi that is already on does not get started again, and the TV app (wait) starts Kodi itself.
+      tv.opened.length = 0;
+      r = await b.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205 });
+      assert.equal(r.status, 200);
+      K.offline = true;
+      setTimeout(() => { K.offline = false; }, 300);
+      r = await b.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205, wait: true });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      assert.deepEqual(tv.opened, [], 'with wait the TV app starts Kodi itself, the server does not');
+
+      // The TV is not reachable or does not know us any more: that is what the message says.
+      K.offline = true;
+      tv.known.clear();
+      r = await b.post('/api/kodi/play', { type: 'movie', tmdb_id: 27205 });
+      assert.equal(r.status, 409, JSON.stringify(r.data));
+      assert.match(r.data.error, /Kodi is not running, and starting it on the TV failed: The TV does not know this server/);
+    } finally {
+      K.offline = false;
+      tv.stop();
+      await b.stop();
+    }
+  });
+
   await step('When a list is read: the last and the next moment, with days and several times', async () => {
     const { lastSlot, nextSlot, normalizeSchedule } = await import('../src/schedule.js');
     const wed = new Date(2026, 11, 30, 12, 0).getTime(); // a Wednesday

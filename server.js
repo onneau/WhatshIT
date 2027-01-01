@@ -1148,24 +1148,50 @@ route('POST', /^\/api\/kodi\/play$/, async ({ body, user }) => {
 
 // The TV app starts Kodi itself before playing and then asks to wait until Kodi answers (wait). With back we watch for Stop, so that the
 // IPTV stream is cut and Kodi closes (see src/kodiwatch.js).
+// Waits until Kodi answers (at most 45 seconds) and says in the log how that went.
+async function kodiWait(id) {
+  const t0 = Date.now();
+  const ok = await kodis[id].ready(45000).catch(() => false);
+  log.add(ok ? 'info' : 'warn', 'kodi', ok ? t('{name} responds after {seconds} s', { name: kodiName(id), seconds: fmtNum((Date.now() - t0) / 1000, 1) }) : t('{name} did not respond within 45 seconds', { name: kodiName(id) }));
+  return ok;
+}
 async function kodiReady(body) {
-  if (body?.wait === true && enabled.kodi) {
-    const id = kodiOf(body);
-    const t0 = Date.now();
-    const ok = await kodis[id].ready(45000).catch(() => false);
-    log.add(ok ? 'info' : 'warn', 'kodi', ok ? t('{name} responds after {seconds} s', { name: kodiName(id), seconds: fmtNum((Date.now() - t0) / 1000, 1) }) : t('{name} did not respond within 45 seconds', { name: kodiName(id) }));
+  if (body?.wait === true && enabled.kodi) await kodiWait(kodiOf(body));
+}
+// The address of a Kodi, without the port: the TV that runs it has the same one.
+const kodiHost = (id) => {
+  try { return new URL(cfg[id].url).hostname; } catch { return ''; }
+};
+// A phone cannot start Kodi on the TV (the TV app can: that is body.wait). If a TV is paired for "Open on the TV" that is the TV of this Kodi and
+// Kodi does not answer, Kodi is started there first and we wait until it answers. Without such a TV nothing changes.
+async function kodiStart(body) {
+  if (body?.wait === true || !enabled.kodi) return;
+  const id = kodiOf(body);
+  const only = kodiIds().length === 1;
+  if (!tvs.forKodi(kodiHost(id), only)) return;
+  const up = await Promise.race([kodis[id].ready(0).catch(() => false), new Promise((r) => { setTimeout(r, 2500, false).unref(); })]);
+  if (up) return;
+  log.add('info', 'kodi', t('{name} does not answer: Kodi is started on the TV first', { name: kodiName(id) }));
+  try {
+    await tvs.startKodi(kodiHost(id), only);
+  } catch (e) {
+    throw httpError(e.status || 502, t('Kodi is not running, and starting it on the TV failed: {message}', { message: e.message }));
   }
+  await kodiWait(id);
 }
 // What happens when playing through Kodi, without saying what or for whom.
 async function kodiPlay(what, body, fn) {
   if (kodiIds().length > 1) what = `${what} (${kodiName(kodiOf(body))})`; // which Kodi, when there are several
   await kodiReady(body);
+  await kodiStart(body);
   try {
     const out = await fn();
     log.add('info', 'kodi', body?.wait === true ? t('{what}: started (the TV app started Kodi first)', { what }) : t('{what}: started', { what }));
     return out;
   } catch (e) {
     log.add('warn', 'kodi', t('{what}: failed: {message}', { what, message: e.message }));
+    // Kodi does not answer and there is no TV that could start it: say what would make that possible.
+    if (e.unreachable && !tvs.forKodi(kodiHost(kodiOf(body)), kodiIds().length === 1)) e.message += ` ${t('To let {app} start Kodi for you, pair the TV under Settings, Kodi and TV.')}`;
     throw e;
   }
 }
