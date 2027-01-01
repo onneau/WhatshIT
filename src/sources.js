@@ -22,20 +22,26 @@ const shown = (part) => (isKodi(part) ? kodiName(part) : isJellyfin(part) ? jell
 // name as the service, so a missing or outdated package name here is no disaster. "search" is a search address that the app may open itself
 // (it is only offered to that one app).
 //
+// "tv" is the app of an Android TV when that is another package than the one of a phone. "web" is the website of the service (with {q}
+// when it has a search page that takes the title in the address): it is where the title can be looked for when there is no app, or no
+// address of the title itself. Without "web" the search address or the front page of a Dutch service is used (webOf below).
+//
 // The Dutch services also have a name, a website (home) and its host names, because no list knows everything they have (KIJK is in neither
 // TMDB nor Streaming Availability): the Watch panel offers to look there yourself (searchAt below). movies: only films.
 export const STREAMERS = [
   { re: /^netflix/i, packages: ['com.netflix.mediaclient'], tv: 'com.netflix.ninja', tvUri: 'https://www.netflix.com/title', search: 'https://www.netflix.com/search?q={q}' },
-  { re: /prime video|^amazon (prime|video)/i, packages: ['com.amazon.avod.thirdpartyclient'], tv: 'com.amazon.amazonvideo.livingroom', tvUri: 'https://app.primevideo.com' },
-  { re: /disney/i, packages: ['com.disney.disneyplus'], tvUri: 'https://www.disneyplus.com' },
-  { re: /^(hbo )?max$|^hbo max/i, packages: ['com.wbd.stream', 'com.hbo.hbonow'], tvUri: 'https://play.hbomax.com' },
-  { re: /paramount/i, packages: ['com.cbs.app'], tv: 'com.cbs.ott', tvUri: 'https://www.paramountplus.com/' },
-  { re: /^hulu/i, packages: ['com.hulu.plus'], tv: 'com.hulu.livingroomplus' },
-  { re: /^peacock/i, packages: ['com.peacocktv.peacockandroid'] },
-  { re: /^youtube/i, packages: ['com.google.android.youtube'], tv: 'com.google.android.youtube.tv', tvUri: 'https://www.youtube.com' },
-  { re: /crunchyroll/i, packages: ['com.crunchyroll.crunchyroid'] },
-  { re: /bbc iplayer/i, packages: ['air.uk.co.bbc.android.mediaplayer'] },
-  { re: /^itvx/i, packages: ['air.ITVMobilePlayer'] },
+  { re: /prime video|^amazon (prime|video)/i, packages: ['com.amazon.avod.thirdpartyclient'], tv: 'com.amazon.amazonvideo.livingroom', tvUri: 'https://app.primevideo.com', web: 'https://www.primevideo.com/search/?phrase={q}' },
+  { re: /disney/i, packages: ['com.disney.disneyplus'], tvUri: 'https://www.disneyplus.com', web: 'https://www.disneyplus.com/' },
+  { re: /^(hbo )?max$|^hbo max/i, packages: ['com.wbd.stream', 'com.wbd.hbomax', 'com.hbo.hbonow'], tvUri: 'https://play.hbomax.com', web: 'https://www.hbomax.com/' },
+  { re: /paramount/i, packages: ['com.cbs.app'], tv: 'com.cbs.ott', tvUri: 'https://www.paramountplus.com/', web: 'https://www.paramountplus.com/' },
+  { re: /^hulu/i, packages: ['com.hulu.plus'], tv: 'com.hulu.livingroomplus', web: 'https://www.hulu.com/search?q={q}' },
+  { re: /^peacock/i, packages: ['com.peacocktv.peacockandroid'], web: 'https://www.peacocktv.com/' },
+  { re: /^youtube/i, packages: ['com.google.android.youtube'], tv: 'com.google.android.youtube.tv', tvUri: 'https://www.youtube.com', web: 'https://www.youtube.com/results?search_query={q}' },
+  { re: /crunchyroll/i, packages: ['com.crunchyroll.crunchyroid'], web: 'https://www.crunchyroll.com/search?q={q}' },
+  { re: /bbc iplayer/i, packages: ['air.uk.co.bbc.android.mediaplayer'], web: 'https://www.bbc.co.uk/iplayer/search?q={q}' },
+  { re: /^itvx/i, packages: ['air.ITVMobilePlayer'], web: 'https://www.itv.com/watch' },
+  // The Apple TV app (Apple TV+, and what you buy or rent there) is one app on a phone and on a TV.
+  { re: /^apple tv/i, packages: ['com.apple.atve.androidtv.appletv'], tvUri: 'https://tv.apple.com', web: 'https://tv.apple.com/' },
   { re: /^npo/i, packages: ['nl.uitzendinggemist'], search: 'https://npo.nl/start/zoeken?zoekTerm={q}', name: 'NPO Start', home: 'https://npo.nl/start', hosts: [] },
   { re: /^kijk(\.nl)?$/i, packages: ['nl.sbs.kijk', 'com.talpa.kijk'], name: 'KIJK', home: 'https://www.kijk.nl/', hosts: ['kijk.nl'] },
   { re: /^videoland/i, packages: ['nl.rtl.videoland.v2'], tv: 'nl.rtl.videoland', tvUri: 'videoland-v2://', name: 'Videoland', home: 'https://www.videoland.com/', hosts: ['videoland.com'] },
@@ -51,7 +57,7 @@ export const STREAMERS = [
 // On a TV an app often has another package name (tv) than on a phone. Unknown services can only be opened with the page of the title.
 export function onTv(name, url) {
   const s = streamerFor(name);
-  const apps = s ? [...new Set([s.tv, ...s.packages].filter(Boolean))] : [];
+  const apps = s ? [...new Set([s.tv, ...s.packages].filter(Boolean))] : []; // the one for a TV first
   return [
     ...(url ? [{ uri: url, apps }] : []),
     ...(s?.tvUri ? [{ uri: s.tvUri, apps }] : []),
@@ -61,13 +67,25 @@ export function onTv(name, url) {
 
 export const streamerFor = (name) => STREAMERS.find((s) => s.re.test(name)) || null;
 
+// The apps that the Android app may try for a service: the one of a phone and the one of a TV (it only takes what is installed).
+const appsFor = (s) => (s ? [...new Set([...s.packages, s.tv].filter(Boolean))] : []);
+export const appsOf = (name) => appsFor(streamerFor(name));
+
+// The website of a service, for when there is no app and no address of the title itself: a search for the title where the website has one
+// (web or search), otherwise its front page. null = not known.
+export const webOf = (name, title) => {
+  const s = streamerFor(name);
+  const w = s && (s.web || s.search || s.home);
+  return w ? w.replace('{q}', encodeURIComponent(title)) : null;
+};
+
 // The Dutch services where you can look for a title yourself, without the ones in `known` (names that a list already gave for the
 // Netherlands). direct: the address already searches for the title; otherwise it is the front page.
 export function searchAt(type, title, known) {
   if (!REGIONS.includes('NL')) return [];
   const have = new Set((known || []).map(streamerFor));
   return STREAMERS.filter((s) => s.home && !have.has(s) && !(s.movies && type === 'tv')).map((s) => ({
-    name: s.name, packages: s.packages, direct: !!s.search, url: s.search ? s.search.replace('{q}', encodeURIComponent(title)) : s.home,
+    name: s.name, packages: appsFor(s), direct: !!s.search, url: s.search ? s.search.replace('{q}', encodeURIComponent(title)) : s.home,
   }));
 }
 
@@ -417,8 +435,9 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
             logo: s.logo,
             priority: s.priority,
             kinds: [],
-            packages: streamerFor(s.name)?.packages || [],
+            packages: appsOf(s.name),
             search_url: streamerFor(s.name)?.search?.replace('{q}', q) || null,
+            web_url: webOf(s.name, searchText),
           };
           if (!row.kinds.includes(kind)) row.kinds.push(kind);
           byId.set(s.id, row);
@@ -445,8 +464,9 @@ export function createSources({ serviceLogos = { of: () => ({}) }, db, cfg, enab
       logo: null,
       priority: 900,
       kinds: o.kinds,
-      packages: streamerFor(o.name)?.packages || [],
+      packages: appsOf(o.name),
       search_url: streamerFor(o.name)?.search?.replace('{q}', q) || null,
+      web_url: webOf(o.name, searchText),
       open_url: o.url,
       open_level: 'show',
       extra: true,

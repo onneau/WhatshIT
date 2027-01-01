@@ -1,10 +1,13 @@
 import { t } from './i18n.js';
+import { themeKeys } from './themes.js';
 
 // "What shall I watch?" (Discover): suggestions by genre and by the language something was made in, for films, series or both.
 //
 //  - The genre is one you choose, or "auto": the genres you watched most. TMDB has other genres for series than for films, so a genre here is
 //    a name of our own with the number for each of them. A genre that TMDB does not have for series gives films only.
 //  - Only titles with enough votes count, so that the score means something. For another language than English that is a lot fewer votes.
+//  - A theme (documentaries, heists, ...; see themes.js) narrows it down: it goes together with the genre you choose. Without a genre choice
+//    "what I watch a lot" does not count then: the theme is the choice.
 //  - What you have handled already is left out by the caller, just like in the other lists of Discover.
 
 // key, name, number for films, number for series
@@ -21,7 +24,7 @@ const TYPES = ['movie', 'tv'];
 
 export const genreList = () => GENRES.map(([key, name, movie, tv]) => ({ key, name: name(), movie: movie !== null, tv: tv !== null }));
 
-// A choice as it is stored and sent, checked. type '' = both, genre '' = every genre, lang '' = every language.
+// A choice as it is stored and sent, checked. type '' = both, genre '' = every genre, lang '' = every language, theme '' = none.
 export function cleanChoice(v) {
   let x = v;
   try {
@@ -32,10 +35,11 @@ export function cleanChoice(v) {
     type: TYPES.includes(x?.type) ? x.type : '',
     genre,
     lang: typeof x?.lang === 'string' && /^[a-z]{2}$/.test(x.lang) ? x.lang : '',
+    theme: themeKeys().includes(x?.theme) ? x.theme : '',
   };
 }
 
-export function createSuggest({ db, tmdb }) {
+export function createSuggest({ db, tmdb, themes }) {
   const watchedGenres = db.prepare(
     `SELECT t.genres FROM titles t WHERE t.type = ?1 AND t.genres IS NOT NULL
        AND EXISTS (SELECT 1 FROM watched w WHERE w.user_id = ?2 AND w.type = t.type AND w.tmdb_id = t.tmdb_id)`,
@@ -59,28 +63,31 @@ export function createSuggest({ db, tmdb }) {
   return {
     // Returns { page(n) -> { items, more }, because }: because = the names of the genres behind "auto".
     async reader(userId, choice) {
-      const { type, genre, lang } = cleanChoice(choice);
+      const { type, genre, lang, theme } = cleanChoice(choice);
       const row = GENRES.find(([k]) => k === genre);
       const plans = [];
       const because = new Set();
       for (const kind of type ? [type] : TYPES) {
+        const tp = theme ? await themes.plan(theme, kind) : null;
+        if (theme && !tp) continue; // this theme has nothing for this kind
         let ids = [];
         if (row) {
           const id = kind === 'movie' ? row[2] : row[3];
           if (id === null) continue; // TMDB does not have this genre for series
           ids = [id];
-        } else if (genre === 'auto') {
+        } else if (genre === 'auto' && !theme) {
           const mine = await favourites(userId, kind);
           for (const g of mine) because.add(g.name);
           ids = mine.map((g) => g.id);
         }
-        plans.push({ kind, ids });
+        // With a theme all of the genres count: the one you chose and the one of the theme.
+        plans.push(theme ? { kind, ids: [...ids, tp.genre].filter((g, i, all) => g && all.indexOf(g) === i), keys: tp.keys, all: true } : { kind, ids, keys: [], all: false });
       }
       return {
         because: [...because].slice(0, TOP),
         // Films and series take turns.
         async page(n) {
-          const got = await Promise.all(plans.map((p) => tmdb.suggest(p.kind, { genres: p.ids, lang, page: n })));
+          const got = await Promise.all(plans.map((p) => tmdb.suggest(p.kind, { genres: p.ids, keys: p.keys, all: p.all, lang, page: n })));
           const longest = Math.max(0, ...got.map((g) => g.items.length));
           return { items: Array.from({ length: longest }, (_, i) => got.map((g) => g.items[i])).flat().filter(Boolean), more: got.some((g) => g.more) };
         },

@@ -147,8 +147,8 @@ const writeback = createWriteback({ db, enabled, plex, jellyfins, kodis, users }
 const userSync = createUserSync({ db, enabled, plex, jellyfins, kodis, writeback, users });
 const watch = createWatch({ db, tmdb, queries, writeback });
 const calendar = createCalendar(db);
-const suggest = createSuggest({ db, tmdb });
 const themes = createThemes({ tmdb });
+const suggest = createSuggest({ db, tmdb, themes });
 const recap = createRecap({ db, tmdb });
 const lists = createLists({ db, tmdb });
 // Inviting people to a list and keeping lists the same on two servers. The port for the internet is made further on, with the server.
@@ -1000,11 +1000,11 @@ route('GET', /^\/api\/discover$/, async ({ query, user }) => {
   }, unhandled);
 });
 
-// "What shall I watch?": by genre and language. Left out: what you watched or started, what is on your watchlist or in a list, and what you hid. What the house
+// "What shall I watch?": by genre, theme and language. Left out: what you watched or started, what is on your watchlist or in a list, and what you hid. What the house
 // has and you did not watch stays in: that you can watch right away. A language you choose here goes before the ones you hide.
 route('GET', /^\/api\/suggest\/genres$/, async () => ({ genres: genreList() }));
 route('GET', /^\/api\/suggest$/, async ({ query, user }) => {
-  const choice = { type: query.get('type') || '', genre: query.get('genre') ?? 'auto', lang: query.get('lang') || '' };
+  const choice = { type: query.get('type') || '', genre: query.get('genre') ?? 'auto', lang: query.get('lang') || '', theme: query.get('theme') || '' };
   const from = await suggest.reader(user.id, choice);
   const hidden = queries.dismissedKeys(user.id);
   const r = await fullPage(query.get('page'), (page) => from.page(page), (items) => queries.decorate(user.id,

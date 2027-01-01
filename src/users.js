@@ -84,7 +84,7 @@ export function createUsers({ db, cfg }) {
     can_tv: u.role === 'admin' || !!u.can_tv, // may open titles on a TV of the house
     can_request: u.role === 'admin' || !!u.can_request, // may request movies and series from Radarr and Sonarr
     house_calendar: u.role === 'admin' || !!u.house_calendar, // sees the calendar of the house, not only the one of their own lists
-    suggest: cleanChoice(u.suggest), // what they chose at "What shall I watch?": { type, genre, lang }
+    suggest: cleanChoice(u.suggest), // what they chose at "What shall I watch?": { type, genre, lang, theme }
     setup: !!u.setup, // a new account that still has to go through "Get started"
     hide_langs: hideLangs(u), // languages left out of Discover: { movie: [], tv: [] }
     avatar: u.avatar || null, // 'icon:<name>:<colour>' or 'img:<number>', empty = the standard picture

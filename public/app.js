@@ -215,7 +215,10 @@
   }
 
   // The themes of Discover (the server knows the same keys, src/themes.js).
-  const THEMES = [['documentary', t('Documentaries')], ['truecrime', t('True crime')], ['history', t('History')], ['truestory', t('Based on a true story')], ['nature', t('Nature')]];
+  const THEMES = [['documentary', t('Documentaries')], ['truecrime', t('True crime')], ['history', t('History')], ['truestory', t('Based on a true story')], ['nature', t('Nature')],
+    ['biography', t('Biographies')], ['worldwar2', t('World War II')], ['space', t('Space')], ['sports', t('Sports')], ['music', t('Music')], ['food', t('Food and cooking')],
+    ['travel', t('Travel')], ['politics', t('Politics')], ['heist', t('Heists')], ['mafia', t('Mafia')], ['timetravel', t('Time travel')], ['dystopia', t('Dystopia')],
+    ['superhero', t('Superheroes')], ['zombie', t('Zombies')]];
 
   // Number of cards side by side: a choice for this device (Settings, Display). Empty = automatic, by screen width.
   const COLS = [3, 4, 5, 6, 7, 8];
@@ -1567,7 +1570,7 @@
   // account, so they are the same on the phone and the TV.
   function suggestView() {
     const root = h('div', { class: 'suggest' });
-    const st = { type: '', genre: 'auto', lang: '', ...(S.me?.suggest || {}) };
+    const st = { type: '', genre: 'auto', lang: '', theme: '', ...(S.me?.suggest || {}) };
     const chips = h('div', { class: 'suggpick' });
     const why = h('p', { class: 'note' });
     const big = h('div');
@@ -1592,20 +1595,22 @@
       if (st.lang && !langs.includes(st.lang)) langs.push(st.lang);
       fill(chips,
         select('sg-type', t('Type'), [['', t('Movies and series')], ['movie', t('Movies')], ['tv', t('Series')]], st.type, (v) => { st.type = v; }),
-        select('sg-genre', t('Genre'), [['auto', t('What I watch a lot')], ['', t('All genres')], ...genres.filter((g) => st.type !== 'tv' || g.tv || g.key === st.genre).map((g) => [g.key, g.name]).sort((a, b) => a[1].localeCompare(b[1], i18n.lang))], st.genre, (v) => { st.genre = v; }),
+        // A theme is the choice already, so "what I watch a lot" is not offered with one (the server leaves it out then as well).
+        select('sg-theme', t('Theme'), [['', t('No theme')], ...THEMES], st.theme, (v) => { st.theme = v; drawChoices(); }),
+        select('sg-genre', t('Genre'), [...(st.theme ? [] : [['auto', t('What I watch a lot')]]), ['', t('All genres')], ...genres.filter((g) => st.type !== 'tv' || g.tv || g.key === st.genre).map((g) => [g.key, g.name]).sort((a, b) => a[1].localeCompare(b[1], i18n.lang))], st.theme && st.genre === 'auto' ? '' : st.genre, (v) => { st.genre = v; }),
         select('sg-lang', t('Language it was made in'), [['', t('Every language')], ...langs.map((c) => [c, langName(c)])], st.lang, (v) => { st.lang = v; }));
     }
-    const save = () => api('/api/me', { suggest: { type: st.type, genre: st.genre, lang: st.lang } }, 'PUT').then((me) => { S.me = me; }, () => {});
+    const save = () => api('/api/me', { suggest: { type: st.type, genre: st.genre, lang: st.lang, theme: st.theme } }, 'PUT').then((me) => { S.me = me; }, () => {});
 
     async function fetchMore(my) {
-      const p = new URLSearchParams({ type: st.type, genre: st.genre, lang: st.lang, page: next });
+      const p = new URLSearchParams({ type: st.type, genre: st.genre, lang: st.lang, theme: st.theme, page: next });
       const r = await api(`/api/suggest?${p}`);
       if (my !== seq) return false;
       const have = new Set(items.map((x) => `${x.type}:${x.tmdb_id}`));
       items.push(...r.results.filter((x) => !have.has(`${x.type}:${x.tmdb_id}`)));
       next = r.next;
       more = r.more;
-      why.textContent = st.genre !== 'auto' ? '' : r.because.length ? t('Because you often watch {genres}.', { genres: r.because.join(', ') }) : t('You have not watched much here yet, so these are well-liked titles. Choose a genre for something more to your taste.');
+      why.textContent = st.genre !== 'auto' || st.theme ? '' : r.because.length ? t('Because you often watch {genres}.', { genres: r.because.join(', ') }) : t('You have not watched much here yet, so these are well-liked titles. Choose a genre for something more to your taste.');
       why.hidden = !why.textContent;
       return true;
     }
@@ -1615,7 +1620,7 @@
       while (at + 1 + SUGG_LATER >= items.length && more) if (!(await fetchMore(my))) return; // also enough for the cards below it
       const x = items[at];
       if (!x) {
-        return fill(big, empty(items.length ? t('Those were all of them') : t('No suggestion found'), t('Choose another genre or language.')),
+        return fill(big, empty(items.length ? t('Those were all of them') : t('No suggestion found'), t('Choose another genre, theme or language.')),
           items.length ? h('button', { class: 'btn', type: 'button', onclick: () => { at = 0; show(true); } }, t('Start again')) : null), fill(rest);
       }
       const leave = () => { S.kind = 'trending'; saveFilters(); renderView(); };
@@ -1731,7 +1736,7 @@
       groups: () => [
         { label: t('Show'), options: kinds, value: S.kind, standard: 'trending', set: pick('kind'), pill: true },
         ...(S.kind === 'theme' ? [
-          { label: t('Theme'), options: THEMES, value: S.theme, standard: 'documentary', set: pick('theme'), pill: true, keep: true },
+          { label: t('Theme'), fold: 8, options: THEMES, value: S.theme, standard: 'documentary', set: pick('theme'), pill: true, keep: true },
           { label: t('Type'), options: [['', t('Movies and series')], ['movie', t('Movies')], ['tv', t('Series')]], value: S.themeType, standard: '', set: pick('themeType') },
           ...(S.theme !== 'documentary' ? [{ label: t('Format'), options: [['', t('All')], ['1', t('Documentaries only')]], value: S.themeDoc, standard: '', set: pick('themeDoc') }] : []),
         ] : []),
@@ -1744,7 +1749,7 @@
       return root;
     }
     root.append(h('button', { class: 'suggbtn', type: 'button', onclick: () => pick('kind')('suggest') }, icon('spark', 20),
-      h('span', {}, h('b', {}, t('What shall I watch?')), h('small', {}, t('A suggestion by genre and language')))));
+      h('span', {}, h('b', {}, t('What shall I watch?')), h('small', {}, t('A suggestion by genre, theme and language')))));
     if (S.kind === 'new') {
       root.append(hint);
       if (!S.services) {
@@ -6682,7 +6687,8 @@
         const chip = serviceChip(it, false);
         // open_url: the page of this movie or episode at the service (if the key for Streaming links is filled in).
         const direct = webUrl(it.open_url);
-        const where = direct ? t(" Opens the title's page right away.") : '';
+        const site = webUrl(it.web_url); // the website of the service: there you look for the title yourself
+        const where = direct ? t(" Opens the title's page right away.") : site ? t(' Opens the website of the service.') : '';
         const tv = tvTarget();
         if (awayOnly()) return h('span', { class: 'svc', title: t('{source} cannot be opened on {name} from here.', { source: it.name, name: playTarget().name }) }, ...chip.childNodes, h('small', {}, how));
         if (tv) {
@@ -6691,8 +6697,8 @@
           return b;
         }
         if (!APP) {
-          if (direct) {
-            return h('a', { class: 'svc svclink', href: direct, target: '_blank', rel: 'noopener noreferrer', onclick: () => noteAway(x), title: `${it.name}: ${how}.${where}` },
+          if (direct || site) {
+            return h('a', { class: 'svc svclink', href: direct || site, target: '_blank', rel: 'noopener noreferrer', onclick: () => noteAway(x), title: `${it.name}: ${how}.${where}` },
               ...chip.childNodes, h('small', {}, how));
           }
           chip.title = `${it.name}: ${how}`;
@@ -6701,12 +6707,12 @@
         const target = direct || it.search_url;
         const b = h('button', {
           class: `svc svcbtn${it.found ? ' has' : ''}`, type: 'button',
-          title: (it.found ? t('{name} is on this phone ({how})', { name: it.name, how }) : t('{name} ({how}), not found on this phone', { name: it.name, how })) + where,
+          title: (it.found ? t('{name} is on this phone ({how})', { name: it.name, how }) : t('{name} ({how}), not found on this phone', { name: it.name, how })) + (direct || (!it.found && site) ? where : ''),
           onclick: () => {
             const spec = {
               name: it.name, packages: it.packages,
               deep_link: target ? { uri: target, extras: {} } : null,
-              fallback_url: direct || webUrl(reg.link),
+              fallback_url: direct || site || webUrl(reg.link), // the page of the title, else the website of the service, else the list of TMDB
             };
             const res = openNative(spec, looking(x));
             if (res === 'ok' || res === 'launched' || res === 'web') noteAway(x, res === 'ok' ? spec : null);

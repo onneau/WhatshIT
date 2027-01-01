@@ -657,13 +657,31 @@ try {
     assert.deepEqual(s.streaming.map((x) => x.region), ['NL', 'GB', 'US'], 'volgorde NL, VK, VS; Duitsland valt weg');
     const nl = s.streaming[0].items[0];
     assert.equal(nl.name, 'Netflix');
-    assert.deepEqual(nl.packages, ['com.netflix.mediaclient']);
+    assert.deepEqual(nl.packages, ['com.netflix.mediaclient', 'com.netflix.ninja'], 'the app of a phone and the one of a TV: the Android app takes what is installed');
     assert.equal(nl.search_url, 'https://www.netflix.com/search?q=The%20Matrix');
+    assert.equal(nl.web_url, 'https://www.netflix.com/search?q=The%20Matrix', 'the website of the service: its search page where it has one');
     assert.equal(s.streaming[0].link, null, 'a link that does not start with https is not taken over');
     const us = s.streaming[2].items;
     assert.deepEqual(us.map((x) => [x.name, x.kinds.join('+')]), [['Apple TV', 'rent'], ['Max', 'flatrate']].sort((a, b) => us.findIndex((x) => x.name === a[0]) - us.findIndex((x) => x.name === b[0])));
-    assert.deepEqual(us.find((x) => x.name === 'Max').packages, ['com.wbd.stream', 'com.hbo.hbonow']);
-    assert.deepEqual(us.find((x) => x.name === 'Apple TV').packages, [], 'unknown app: the Android app looks it up by name itself');
+    assert.deepEqual(us.find((x) => x.name === 'Max').packages, ['com.wbd.stream', 'com.wbd.hbomax', 'com.hbo.hbonow']);
+    assert.equal(us.find((x) => x.name === 'Max').web_url, 'https://www.hbomax.com/', 'no search page known: the front page of the service');
+    assert.deepEqual(us.find((x) => x.name === 'Apple TV').packages, ['com.apple.atve.androidtv.appletv'], 'Apple TV is one app on a phone and on a TV');
+    assert.equal(us.find((x) => x.name === 'Apple TV').web_url, 'https://tv.apple.com/');
+    const { streamerFor, webOf, appsOf, STREAMERS } = await import(new URL('../src/sources.js', import.meta.url));
+    assert.equal(streamerFor('Some Unknown Service'), null);
+    assert.deepEqual([appsOf('Some Unknown Service'), webOf('Some Unknown Service', 'x')], [[], null], 'an unknown app is looked up by its name by the Android app, and there is no website to offer');
+    // Every service that we know has an app and a website where you can look for the title; the addresses are https and take the title in the right place.
+    for (const st of STREAMERS) {
+      const name = st.name || st.re.source.replace(/[^a-z ]/gi, '');
+      assert.ok(st.packages.length > 0, `${name}: an app`);
+      const w = st.web || st.search || st.home;
+      assert.match(w, /^https:\/\/[a-z0-9.-]+\//, `${name}: a website over https`);
+      assert.equal((w.match(/\{q\}/g) || []).length <= 1, true, `${name}: the title goes in once`);
+      for (const pkg of [...st.packages, st.tv].filter(Boolean)) assert.match(pkg, /^[a-z][a-z0-9_]*(\.[a-zA-Z0-9_]+)+$/, `${name}: ${pkg} is a package name`);
+    }
+    assert.equal(webOf('Crunchyroll', 'Attack on Titan'), 'https://www.crunchyroll.com/search?q=Attack%20on%20Titan');
+    assert.equal(webOf('NPO Start', 'Tirza'), 'https://npo.nl/start/zoeken?zoekTerm=Tirza', 'a Dutch service: its search page');
+    assert.equal(webOf('KIJK', 'Tirza'), 'https://www.kijk.nl/', 'and otherwise its front page');
     const blob = JSON.stringify(r.data);
     for (const secret of [KEYS.plex, KEYS.plexAnna, KEYS.jellyfin]) assert.equal(blob.includes(secret), false, 'no tokens in the answer');
   });
@@ -823,10 +841,47 @@ try {
     assert.equal(await has('lang=ko'), true);
     await anna.put('/api/me', { hide_langs: { movie: [], tv: [] } });
     // The choice is kept with the account; nonsense becomes the standard choice.
-    assert.deepEqual((await anna.get('/api/me')).data.suggest, { type: '', genre: 'auto', lang: '' });
-    assert.deepEqual((await anna.put('/api/me', { suggest: { type: 'movie', genre: 'comedy', lang: 'nl' } })).data.suggest, { type: 'movie', genre: 'comedy', lang: 'nl' });
-    assert.deepEqual((await anna.put('/api/me', { suggest: { type: 'x', genre: '18|35', lang: 'nl|en' } })).data.suggest, { type: '', genre: 'auto', lang: '' });
+    assert.deepEqual((await anna.get('/api/me')).data.suggest, { type: '', genre: 'auto', lang: '', theme: '' });
+    assert.deepEqual((await anna.put('/api/me', { suggest: { type: 'movie', genre: 'comedy', lang: 'nl' } })).data.suggest, { type: 'movie', genre: 'comedy', lang: 'nl', theme: '' });
+    assert.deepEqual((await anna.put('/api/me', { suggest: { type: 'tv', genre: '', lang: '', theme: 'heist' } })).data.suggest, { type: 'tv', genre: '', lang: '', theme: 'heist' }, 'the theme is kept with the account');
+    assert.deepEqual((await anna.put('/api/me', { suggest: { type: 'x', genre: '18|35', lang: 'nl|en', theme: 'bogus|heist' } })).data.suggest, { type: '', genre: 'auto', lang: '', theme: '' });
     assert.equal((await anna.get('/api/suggest?genre=bogus&lang=xx%7Cyy&page=abc')).status, 200);
+  });
+
+  await step('suggestions: a theme goes together with the genre and the language', async () => {
+    const calls = () => { const c = S.suggestCalls || []; S.suggestCalls = []; return c.sort(); };
+    calls();
+    const get = async (q) => (await anna.get(`/api/suggest?${q}`)).data;
+    await get('genre=&theme=heist');
+    assert.deepEqual(calls(), ['/discover/movie?||300|k=10051', '/discover/tv?||300|k=10051'], 'a theme by its keyword, for films and series');
+    await get('genre=comedy&theme=documentary&lang=nl');
+    assert.deepEqual(calls(), ['/discover/movie?35,99|nl|20', '/discover/tv?35,99|nl|20'], 'the genre and the genre of the theme: both count');
+    await get('type=tv&theme=documentary');
+    assert.deepEqual(calls(), ['/discover/tv?99||300'], 'with a theme "what I watch a lot" does not count: the theme is the choice');
+    const r = await get('type=tv&theme=documentary');
+    calls();
+    assert.deepEqual(r.because, [], 'and nothing is said about what she watched');
+    await get('genre=&theme=timetravel&type=movie');
+    assert.deepEqual(calls(), ['/discover/movie?||300|k=4379'], 'a keyword that is looked up by its name');
+    await get('genre=&theme=sports&type=movie');
+    assert.deepEqual(calls(), ['/discover/movie?||300|k=6075|6076'], 'several names: one of them is enough');
+    await get('genre=&theme=zombie');
+    assert.deepEqual(calls(), [], 'a keyword that TMDB does not know gives nothing, and no question');
+    await get('genre=horror&theme=history&type=tv');
+    assert.deepEqual(calls(), [], 'no horror for series, with or without a theme');
+    // (TMDB answers are kept for a while, so each of these asks something that was not asked before.)
+    await get('genre=&theme=bogus&lang=it');
+    assert.deepEqual(calls().sort(), ['/discover/movie?|it|20', '/discover/tv?|it|20'], 'nonsense is no theme');
+    await get('genre=drama&theme=&lang=sv');
+    assert.deepEqual(calls().sort(), ['/discover/movie?18|sv|20', '/discover/tv?18|sv|20'], 'without a theme everything is as before');
+    // The website offers the same themes as the server knows, at Discover and at "What shall I watch?".
+    const { themeKeys } = await import(new URL('../src/themes.js', import.meta.url));
+    const js = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+    const list = js.slice(js.indexOf('  const THEMES = [['), js.indexOf(']];', js.indexOf('  const THEMES = [[')) + 2);
+    assert.deepEqual([...list.matchAll(/\['(\w+)', t\('/g)].map((m) => m[1]), themeKeys(), 'the same themes, in the same order');
+    assert.match(js, /select\('sg-theme', t\('Theme'\), \[\['', t\('No theme'\)\], \.\.\.THEMES\]/, 'a theme can be chosen at "What shall I watch?"');
+    assert.match(js, /theme: st\.theme, page: next/, 'and is sent with the question');
+    assert.match(js, /\.\.\.\(st\.theme \? \[\] : \[\['auto', t\('What I watch a lot'\)\]\]\)/, 'with a theme "what I watch a lot" is not offered');
   });
 
   await step('themes in Discover: documentaries, true crime, history, true story, nature', async () => {
@@ -849,6 +904,16 @@ try {
     assert.deepEqual(calls(), [], 'the genre is not given twice: the same question as before, and TMDB answers are kept');
     await get('theme=bogus&type=x');
     assert.deepEqual(calls(), [], 'nonsense becomes the standard choice: the same questions as for documentaries');
+    await get('theme=heist');
+    assert.deepEqual(calls(), ['/discover/movie?g=|k=10051', '/discover/tv?g=|k=10051']);
+    await get('theme=music');
+    assert.deepEqual(calls(), ['/discover/movie?g=10402|k='], 'music: a genre for films; the keywords for series are not known here, so nothing for series');
+    await get('theme=mafia&type=tv');
+    assert.deepEqual(calls(), ['/discover/tv?g=|k=10291'], 'a fixed keyword, and a name that is not known does not matter');
+    await get('theme=sports&type=tv');
+    assert.deepEqual(calls(), ['/discover/tv?g=|k=6075|6076']);
+    await get('theme=space');
+    assert.deepEqual(calls(), [], 'every keyword unknown: nothing to ask');
     const r = await get('theme=documentary');
     const keys = r.results.map((x) => `${x.type}:${x.tmdb_id}`);
     assert.equal(new Set(keys).size, keys.length);

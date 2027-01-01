@@ -605,7 +605,7 @@ function ensureColumns(db) {
     const keep = db.prepare('UPDATE users SET house_calendar = 1 WHERE name = ? COLLATE NOCASE');
     for (const name of brand.houseCalendar) keep.run(name);
   }
-  // What somebody chose at "What shall I watch?" (3.36.0): JSON, { type, genre, lang }. See suggest.js.
+  // What somebody chose at "What shall I watch?" (3.36.0): JSON, { type, genre, lang } and since 3.40.0 theme. See suggest.js.
   if (!hasColumn(db, 'users', 'suggest')) db.exec('ALTER TABLE users ADD COLUMN suggest TEXT');
   // 1 = a new account that still has to go through "Get started" (3.36.0).
   if (!hasColumn(db, 'users', 'setup')) db.exec('ALTER TABLE users ADD COLUMN setup INTEGER NOT NULL DEFAULT 0');
