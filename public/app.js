@@ -2872,7 +2872,7 @@
         : t('another Jellyfin, for example at your parents or in a holiday house: library, watch status and playing'),
       fields: [
         [`${P}_NAME`, { ph: t('For example Parents'), hint: t('The name you see in the library, under Watch and under Users. Empty = {name}.', { name: plain }) }],
-        [`${P}_URL`, { ph: `http://192.168.2.${11 + i}:8096`, hint: t('Every service has its own IP address and port. Use the IP address, not localhost.') }],
+        [`${P}_URL`, { ph: `http://192.168.2.${11 + i}:8096`, hint: t('Every service has its own IP address and port. Use the IP address, not localhost. Without a port, the usual port is added.') }],
         [`${P}_API_KEY`, { ph: t('API key'), hint: t('{app} uses this key to read and write for every user. Which Jellyfin user belongs to whom is set above, per person.') }],
         [`${P}_PUBLIC_URL`, { ph: t('Empty = same address'), hint: t('Only fill this in if your phone reaches Jellyfin at a different address than {app} does.') }],
       ],
@@ -2898,7 +2898,7 @@
     {
       id: 'plex', name: 'Plex', what: t('library, watch status and resume points'),
       fields: [
-        ['PLEX_URL', { ph: 'http://192.168.2.10:32400', hint: t('Every service has its own IP address and port. Use the IP address, not localhost.') }],
+        ['PLEX_URL', { ph: 'http://192.168.2.10:32400', hint: t('Every service has its own IP address and port. Use the IP address, not localhost. Without a port, the usual port is added.') }],
         ['PLEX_TOKEN', { ph: t('Token of the owner of the Plex server'), hint: t("This token also applies to the first user. Enter every other person's token above, under that person.") }],
         ['PLEX_PUBLIC_URL', { ph: t('Empty = same address'), hint: t('Only fill this in if your phone reaches Plex at a different address than {app} does (for the Watch button).') }],
       ],
@@ -2925,7 +2925,7 @@
     {
       id: 'radarr', name: 'Radarr', what: t('add and follow movies'),
       fields: [
-        ['RADARR_URL', { ph: 'http://192.168.2.10:7878', hint: t('Every service has its own IP address and port. Use the IP address, not localhost.') }],
+        ['RADARR_URL', { ph: 'http://192.168.2.10:7878', hint: t('Every service has its own IP address and port. Use the IP address, not localhost. Without a port, the usual port is added.') }],
         ['RADARR_API_KEY', { ph: t('API key') }],
         ['RADARR_QUALITY_PROFILE_ID', { ph: t('Empty = the first profile'), hint: t("A number. After Save and test you'll see which numbers Radarr knows.") }],
         ['RADARR_ROOT_FOLDER', { ph: t('Empty = the first folder, for example /movies') }],
@@ -2935,7 +2935,7 @@
     {
       id: 'sonarr', name: 'Sonarr', what: t('add and follow series'),
       fields: [
-        ['SONARR_URL', { ph: 'http://192.168.2.10:8989', hint: t('Every service has its own IP address and port. Use the IP address, not localhost.') }],
+        ['SONARR_URL', { ph: 'http://192.168.2.10:8989', hint: t('Every service has its own IP address and port. Use the IP address, not localhost. Without a port, the usual port is added.') }],
         ['SONARR_API_KEY', { ph: t('API key') }],
         ['SONARR_QUALITY_PROFILE_ID', { ph: t('Empty = the first profile'), hint: t("A number. After Save and test you'll see which numbers Sonarr knows.") }],
         ['SONARR_ROOT_FOLDER', { ph: t('Empty = the first folder, for example /tv') }],
@@ -5370,14 +5370,16 @@
         }
         submit.disabled = true;
         try {
+          let note = '';
           if (Object.keys(values).length || clear.length) {
             ST.srv = await api('/api/server-settings', { values, clear }, 'PUT');
+            note = ST.srv.notes?.join(' ') || '';
             ST.srvResults.delete(svc.id);
             await afterSave();
           }
           ST.srvEditing = null;
           drawConns();
-          toast(t('Saved'));
+          toast(note || t('Saved'));
           // A setting that changes nothing at the service itself (soft) is no reason to knock on the provider's door.
           const changed = [...Object.keys(values), ...clear];
           const soft = changed.length > 0 && changed.every((n) => svc.fields.some(([fn, fo]) => fn === n && fo.soft));

@@ -9,7 +9,8 @@ import { t } from './i18n.js';
 
 const known = new Map(FIELDS.map((f) => [f.name, f]));
 
-function normalize(f, raw) {
+// notes: gets a sentence for everything that was changed for the person (the port that was added), for the answer to the website.
+function normalize(f, raw, notes = []) {
   if (raw !== undefined && raw !== null && typeof raw !== 'string' && typeof raw !== 'number') {
     throw httpError(400, t('{label}: invalid value', { label: f.label }));
   }
@@ -37,7 +38,15 @@ function normalize(f, raw) {
     if (u.search || u.hash) {
       throw httpError(400, t('{label}: enter only the address up to and including the port, for example http://192.168.2.10:8080, without a ? and whatever follows it. A username and password have their own fields.', { label: f.label }));
     }
-    return full.replace(/\/+$/, '');
+    const out = full.replace(/\/+$/, '');
+    // Only an IP address without a port (http://192.168.2.10) is completed: that can only be port 80, and a service on its own machine hardly
+    // ever listens there. A name, https or a path may be a reverse proxy and stays as typed, and so does a port typed on purpose (also :80).
+    const bare = out.replace(/^http:\/\//i, '');
+    if (f.port && u.protocol === 'http:' && u.pathname === '/' && /^\d{1,3}(\.\d{1,3}){3}$/.test(u.hostname) && bare === u.hostname) {
+      notes.push(t('Saved. Port {port} was added to "{label}", because that is the usual port.', { port: f.port, label: f.label }));
+      return `http://${u.hostname}:${f.port}`;
+    }
+    return out;
   }
   if (f.kind === 'name') {
     if (v.length > 40) throw httpError(400, t('{label}: at most 40 characters', { label: f.label }));
@@ -105,9 +114,10 @@ export function createSettings({ db, onChange = () => {} }) {
         return f;
       };
       const next = rows();
+      const notes = [];
       for (const [name, raw] of Object.entries(values)) {
         const f = field(name);
-        const v = normalize(f, raw);
+        const v = normalize(f, raw, notes);
         if (f.secret && !v) continue;
         if (v) next[name] = v;
         else delete next[name];
@@ -126,7 +136,7 @@ export function createSettings({ db, onChange = () => {} }) {
       const after = snapshot();
       const changed = new Set(FIELDS.filter((f) => !f.soft && before[f.name] !== after[f.name]).map((f) => f.group));
       if (changed.size) onChange(changed);
-      return view();
+      return notes.length ? { ...view(), notes } : view();
     },
   };
 }

@@ -1,4 +1,4 @@
-import { http } from './http.js';
+import { http, httpError } from './http.js';
 import { t } from './i18n.js';
 
 // Plex and Jellyfin return the same shape, so the rest of the app does not have to adapt to them.
@@ -142,7 +142,15 @@ export function createPlex(conf) {
     setOffset: (token, ref, ms) =>
       call('/:/progress', { identifier: PLEX_ID, key: ref, time: Math.round(ms), state: 'stopped' }, token),
 
-    sectionCount: async (token) => (await sections(token)).length,
+    // How many libraries this token sees. An answer that does not come from Plex (a web page, a proxy, another service) is not "no libraries":
+    // that is an address problem, and the message says so.
+    sectionCount: async (token) => {
+      const r = await call('/library/sections', {}, token);
+      if (!r || typeof r !== 'object' || !r.MediaContainer) {
+        throw Object.assign(httpError(502, t('This address answers, but not like Plex. Check the address and the port')), { friendly: true });
+      }
+      return (r.MediaContainer.Directory || []).length;
+    },
 
     // The ID of the server itself, needed for links to a title. This address asks for no access.
     async machineId() {

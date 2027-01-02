@@ -179,6 +179,7 @@ export async function startMocks() {
   const state = {
     plexWriteDown: false,
     plexIdentityDown: false,
+    plexSections: null, // 'html' = an answer that is not from Plex, 'empty' = Plex without libraries
     jellyfinDown: false,
     jfSessions: [], // open Jellyfin apps: { id, user, client, device, remote, last }
     jfPlays: [], // what the server told an app to play
@@ -475,6 +476,8 @@ export async function startMocks() {
       return;
     }
     if (p === '/library/sections') {
+      if (state.plexSections === 'html') return void res.writeHead(200, { 'Content-Type': 'text/html' }).end('<html><body>Welcome</body></html>');
+      if (state.plexSections === 'empty') return json(res, { MediaContainer: { size: 0, title1: 'Plex Library' } });
       return json(res, { MediaContainer: { Directory: [
         { key: '1', type: 'movie', title: 'Movies' }, { key: '2', type: 'show', title: 'Series' }, { key: '3', type: 'artist', title: 'Muziek' },
       ] } });

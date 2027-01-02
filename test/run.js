@@ -1773,6 +1773,52 @@ try {
     await b.stop();
   });
 
+  await step('an address typed without a port gets the usual port; the Plex test tells an address problem from a token problem', async () => {
+    const b = await startApp({ TMDB_API_KEY: KEYS.tmdb });
+    const val = async (values) => {
+      const r = await put(b, values);
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      return r;
+    };
+    const addr = async (name) => field((await b.get('/api/server-settings')).data, name).value;
+    // only a bare IP address is completed, and the answer says so
+    let r = await val({ PLEX_URL: 'http://192.168.2.20', RADARR_URL: '192.168.2.21', SONARR_URL: 'http://192.168.2.22/', JELLYFIN_URL: 'http://192.168.2.23', KODI_URL: 'http://192.168.2.24' });
+    assert.equal(await addr('PLEX_URL'), 'http://192.168.2.20:32400');
+    assert.equal(await addr('RADARR_URL'), 'http://192.168.2.21:7878', 'also without http://');
+    assert.equal(await addr('SONARR_URL'), 'http://192.168.2.22:8989', 'a trailing slash does not matter');
+    assert.equal(await addr('JELLYFIN_URL'), 'http://192.168.2.23:8096');
+    assert.equal(await addr('KODI_URL'), 'http://192.168.2.24:8080');
+    assert.equal(r.data.notes.length, 5);
+    assert.match(r.data.notes[0], /Port 32400 was added to "Plex address"/);
+    // what is typed on purpose stays: a port (also :80), a name, https, a path
+    r = await val({ PLEX_URL: 'http://192.168.2.20:80', RADARR_URL: 'http://radarr.home', SONARR_URL: 'https://192.168.2.22', JELLYFIN_URL: 'http://192.168.2.23/jellyfin', KODI_URL: 'http://192.168.2.24:9090' });
+    assert.equal(await addr('PLEX_URL'), 'http://192.168.2.20:80');
+    assert.equal(await addr('RADARR_URL'), 'http://radarr.home');
+    assert.equal(await addr('SONARR_URL'), 'https://192.168.2.22');
+    assert.equal(await addr('JELLYFIN_URL'), 'http://192.168.2.23/jellyfin');
+    assert.equal(await addr('KODI_URL'), 'http://192.168.2.24:9090');
+    assert.equal(r.data.notes, undefined, 'no note without a change');
+    // the address for the phone and the IPTV provider are left alone (a provider on port 80 is normal)
+    await val({ PLEX_PUBLIC_URL: 'http://192.168.2.20', IPTV_URL: 'http://192.168.2.25' });
+    assert.equal(await addr('PLEX_PUBLIC_URL'), 'http://192.168.2.20');
+    assert.equal(await addr('IPTV_URL'), 'http://192.168.2.25');
+    // the Plex test: an answer that is not from Plex is an address problem, no libraries is a token problem
+    await val({ PLEX_URL: mocks.urls.plex, PLEX_TOKEN: KEYS.plex });
+    let t = (await b.post('/api/server-settings/test', { group: 'plex' })).data;
+    assert.equal(t.ok, true, t.message);
+    mocks.state.plexSections = 'html';
+    t = (await b.post('/api/server-settings/test', { group: 'plex' })).data;
+    assert.equal(t.ok, false);
+    assert.match(t.message, /answers, but not like Plex/);
+    assert.doesNotMatch(t.message, /libraries/);
+    mocks.state.plexSections = 'empty';
+    t = (await b.post('/api/server-settings/test', { group: 'plex' })).data;
+    assert.equal(t.ok, false);
+    assert.match(t.message, /no libraries.*token of the server owner/);
+    mocks.state.plexSections = null;
+    await b.stop();
+  });
+
   await step('streaming links: a streaming app opens on the title or episode, with a safe fallback', async () => {
     const SLK = { STREAMLINKS_BASE_URL: mocks.urls.streamlinks };
     const row = (s, region, name) => s.streaming.find((r) => r.region === region)?.items.find((i) => i.name === name);
@@ -2754,8 +2800,8 @@ try {
     assert.equal(t.ok, false);
     K.down = false;
 
-    // Address without port: a tip with the usual port of Kodi.
-    await put(b, { KODI_URL: 'http://127.0.0.1' });
+    // Address without port: a tip with the usual port of Kodi (a name stays as typed; a bare IP address gets the port added, see the step about ports).
+    await put(b, { KODI_URL: 'http://localhost' });
     t = (await b.post('/api/server-settings/test', { group: 'kodi' })).data;
     assert.equal(t.ok, false);
     assert.match(t.message, /8080/);

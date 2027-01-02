@@ -46,7 +46,7 @@ export const DEFAULT_TMDB_LANGUAGE = NL_LAND ? 'nl-NL' : 'en-US';
 export const FIELDS = [
   { name: 'TMDB_API_KEY', group: 'tmdb', label: t('TMDB key'), secret: true },
   { name: 'TMDB_LANGUAGE', group: 'tmdb', label: t('Language of titles'), kind: 'lang' },
-  { name: 'PLEX_URL', group: 'plex', label: t('Plex address'), kind: 'url' },
+  { name: 'PLEX_URL', group: 'plex', label: t('Plex address'), kind: 'url', port: 32400 },
   { name: 'PLEX_TOKEN', group: 'plex', label: t('Plex token of the server owner'), secret: true },
   { name: 'PLEX_PUBLIC_URL', group: 'plex', label: t('Plex address for your phone'), kind: 'url' },
   // Jellyfin can be set up several times as well: JELLYFIN_*, JELLYFIN2_*, and so on up to JELLYFIN6_* (see src/jellyfin-ids.js).
@@ -54,7 +54,7 @@ export const FIELDS = [
     const p = jellyfinEnvPrefix(id);
     return [
       { name: `${p}_NAME`, group: id, label: t('Jellyfin name'), kind: 'name' },
-      { name: `${p}_URL`, group: id, label: t('Jellyfin address'), kind: 'url' },
+      { name: `${p}_URL`, group: id, label: t('Jellyfin address'), kind: 'url', port: 8096 },
       { name: `${p}_API_KEY`, group: id, label: t('Jellyfin API key'), secret: true },
       { name: `${p}_PUBLIC_URL`, group: id, label: t('Jellyfin address for your phone'), kind: 'url' },
     ];
@@ -64,16 +64,16 @@ export const FIELDS = [
     const p = kodiEnvPrefix(id);
     return [
       { name: `${p}_NAME`, group: id, label: t('Kodi name'), kind: 'name' },
-      { name: `${p}_URL`, group: id, label: t('Kodi address'), kind: 'url' },
+      { name: `${p}_URL`, group: id, label: t('Kodi address'), kind: 'url', port: 8080 },
       { name: `${p}_USER`, group: id, label: t('Kodi username') },
       { name: `${p}_PASSWORD`, group: id, label: t('Kodi password'), secret: true },
     ];
   }),
-  { name: 'RADARR_URL', group: 'radarr', label: t('Radarr address'), kind: 'url' },
+  { name: 'RADARR_URL', group: 'radarr', label: t('Radarr address'), kind: 'url', port: 7878 },
   { name: 'RADARR_API_KEY', group: 'radarr', label: t('Radarr API key'), secret: true },
   { name: 'RADARR_QUALITY_PROFILE_ID', group: 'radarr', label: t('Radarr quality profile'), kind: 'int' },
   { name: 'RADARR_ROOT_FOLDER', group: 'radarr', label: t('Radarr root folder') },
-  { name: 'SONARR_URL', group: 'sonarr', label: t('Sonarr address'), kind: 'url' },
+  { name: 'SONARR_URL', group: 'sonarr', label: t('Sonarr address'), kind: 'url', port: 8989 },
   { name: 'SONARR_API_KEY', group: 'sonarr', label: t('Sonarr API key'), secret: true },
   { name: 'SONARR_QUALITY_PROFILE_ID', group: 'sonarr', label: t('Sonarr quality profile'), kind: 'int' },
   { name: 'SONARR_ROOT_FOLDER', group: 'sonarr', label: t('Sonarr root folder') },

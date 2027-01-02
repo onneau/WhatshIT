@@ -333,7 +333,7 @@ route('POST', /^\/api\/server-settings\/test$/, async ({ body }) => {
     }
     if (g === 'plex') {
       const n = await plex.sectionCount(cfg.plex.token);
-      return done(n > 0, n > 0 ? t('Connected, {n} libraries found', { n }) : t('Connected, but this token sees no libraries'));
+      return done(n > 0, n > 0 ? t('Connected, {n} libraries found', { n }) : t('Connected, but this token sees no libraries. Use the token of the server owner and check that Plex itself has libraries'));
     }
     if (g === 'streamlinks') {
       const r = await streamlinks.ping();

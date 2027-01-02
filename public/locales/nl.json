@@ -198,7 +198,6 @@
   "Create a free account at themoviedb.org and go to Settings, API.": "Maak een gratis account op themoviedb.org en ga naar Instellingen, API.",
   "Copy the “API Read Access Token” (long text) or the “API Key” (short text). Both work.": "Kopieer de “API Read Access Token” (lange tekst) of de “API Key” (korte tekst). Beide werken.",
   "library, watch status and resume points": "bibliotheek, kijkstatus en hervatpunten",
-  "Every service has its own IP address and port. Use the IP address, not localhost.": "Elke dienst heeft zijn eigen IP-adres en poort. Gebruik het IP-adres, niet localhost.",
   "Token of the owner of the Plex server": "Token van de eigenaar van de Plex-server",
   "This token also applies to the first user. Enter every other person's token above, under that person.": "Dit token geldt ook voor de eerste gebruiker. Het token van elke andere persoon vul je hierboven in bij die persoon.",
   "Empty = same address": "Leeg = hetzelfde adres",
@@ -626,7 +625,6 @@
   "Enter the address and key of {v1}": "Vul het adres en de sleutel van {v1} in",
   "The key is accepted by TMDB": "De sleutel wordt door TMDB geaccepteerd",
   "Connected, {n} libraries found": "Verbonden, {n} bibliotheken gevonden",
-  "Connected, but this token sees no libraries": "Verbonden, maar dit token ziet geen bibliotheken",
   "Connected. For a test movie {options} links were found. The free plan allows 100 requests a day; {app} remembers every answer for a day.": "Verbonden. Voor een testfilm zijn {options} links gevonden. Het gratis abonnement heeft 100 aanvragen per dag; {app} onthoudt elk antwoord een dag.",
   "Connected, but the test movie was not found": "Verbonden, maar de testfilm werd niet gevonden",
   "Connected{v1}: {movies} movies and {shows} series in the library. {v4}": "Verbonden{v1}: {movies} films en {shows} series in de bibliotheek. {v4}",
@@ -2099,5 +2097,9 @@
   "{name} does not answer right now. Press the button to try anyway.": "{name} antwoordt nu niet. Tik op de knop om het toch te proberen.",
   "VLC on an iPhone starts at the beginning. Go to {time} yourself.": "VLC op de iPhone begint vooraan. Spoel zelf naar {time}.",
   "If VLC starts at the beginning anyway, go to {time} yourself.": "Begint VLC toch vooraan? Spoel dan zelf naar {time}.",
-  "A suggestion by type, genre, theme and language": "Een suggestie op soort, genre, thema en taal"
+  "A suggestion by type, genre, theme and language": "Een suggestie op soort, genre, thema en taal",
+  "Every service has its own IP address and port. Use the IP address, not localhost. Without a port, the usual port is added.": "Elke dienst heeft zijn eigen IP-adres en poort. Gebruik het IP-adres, niet localhost. Zonder poort wordt de gebruikelijke poort toegevoegd.",
+  "Connected, but this token sees no libraries. Use the token of the server owner and check that Plex itself has libraries": "Verbonden, maar dit token ziet geen bibliotheken. Gebruik het token van de eigenaar van de server en controleer of Plex zelf bibliotheken heeft",
+  "This address answers, but not like Plex. Check the address and the port": "Dit adres antwoordt, maar niet als Plex. Controleer het adres en de poort",
+  "Saved. Port {port} was added to \"{label}\", because that is the usual port.": "Opgeslagen. Poort {port} is toegevoegd aan \"{label}\", want dat is de gebruikelijke poort."
 }
