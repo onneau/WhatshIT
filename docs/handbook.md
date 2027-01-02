@@ -244,7 +244,7 @@ Without a name this creates a code for the first admin; with a name after it (`-
 
 **Disabling a user** (under **Edit**, Disable account) logs them out everywhere at once and stops them logging in; nothing is deleted. **Deleting** takes the watch history, watchlist and resume points with it.
 
-**Finding a person's Plex token.** Log in to Plex Web as that person, open a movie or episode, choose ⋯ and then "Get Info", then "View XML". The address contains `X-Plex-Token=...`. Everything after the = sign is the token. The server owner's token is already in `.env` (`PLEX_TOKEN`) and applies to the first user. Tokens are never shown to the website or returned through the API.
+**Finding a person's Plex token.** Log in to Plex Web as that person, open a movie or episode, choose ⋯ and then "Get Info", then "View XML". The address contains `X-Plex-Token=...`. Everything after the = sign is the token. The server owner's token is already in `.env` (`PLEX_TOKEN`) and applies to the first user. Tokens are never shown to the website or returned through the API. Enter the token at **Settings, Account** (for someone else at **Settings, Users, Edit**) and never paste it into a chat or an email: it gives access to the Plex account. If `X-Plex-Token` is not in the address, it cannot be found this way in your version of Plex Web; see the Plex page *Finding an authentication token / X-Plex-Token*.
 
 ### Safely over the internet
 
